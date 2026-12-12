@@ -1,0 +1,32 @@
+name: OmniMindAI
+options:
+  bundleIdPrefix: com.zhenya.omnimind
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "16.0"
+
+packages:
+  LLM:
+    url: https://github.com/eastriverlee/LLM.swift.git
+    from: 1.7.0
+
+targets:
+  OmniMindAI:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: OmniMindAI
+    dependencies:
+      - package: LLM
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.zhenya.omnimind.app
+        INFOPLIST_FILE: OmniMindAI/Resources/Info.plist
+        CODE_SIGN_IDENTITY: ""
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGNING_ALLOWED: "NO"
+        SWIFT_VERSION: "5.10"
+        TARGETED_DEVICE_FAMILY: "1"
+        IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+        ENABLE_BITCODE: "NO"
