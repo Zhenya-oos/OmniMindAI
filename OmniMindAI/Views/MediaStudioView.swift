@@ -3,156 +3,172 @@ import AVKit
 
 struct MediaStudioView: View {
     @EnvironmentObject var appState: AppViewModel
-    @State private var mediaType: Int = 0
-    @State private var prompt: String = ""
-    @State private var aspectRatio: String = "1:1"
-    @State private var isWorking: Bool = false
-    @State private var statusText: String = ""
-    @State private var generatedImage: UIImage? = nil
-    @State private var generatedVideoURL: URL? = nil
-    @State private var errorMessage: String? = nil
-
-    let ratios = ["1:1", "16:9", "9:16", "4:3"]
-
+    @FocusState private var isPromptFocused: Bool
+    @State private var selectedTab: Int = 0 // 0 = Изображение, 1 = Видео
+    @State private var savedAlertMessage: String?
+    
+    private let aspectRatios = ["1:1", "16:9", "9:16", "4:3", "3:4"]
+    
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
-                    Picker("Тип генерации", selection: $mediaType) {
-                        Text("Изображение (Imagen 3)").tag(0)
-                        Text("Видео (Veo 2)").tag(1)
+                    // Переключатель Фото / Видео
+                    Picker("Тип медиа", selection: $selectedTab) {
+                        Text("🖼 Изображение").tag(0)
+                        Text("🎬 Видео (Veo)").tag(1)
                     }
                     .pickerStyle(.segmented)
-
-                    TextField("Опиши сцену детально (на английском или русском)...", text: $prompt, axis: .vertical)
-                        .lineLimit(3...6)
-                        .padding(12)
-                        .background(Color(.secondarySystemBackground))
-                        .cornerRadius(12)
-
-                    if mediaType == 0 {
-                        HStack {
-                            Text("Формат:")
-                                .font(.subheadline)
-                                .foregroundColor(.secondary)
-                            Spacer()
-                            Picker("Формат", selection: $aspectRatio) {
-                                ForEach(ratios, id: \.self) { r in
-                                    Text(r).tag(r)
-                                }
-                            }
-                            .pickerStyle(.menu)
-                        }
-                        .padding(.horizontal, 4)
+                    
+                    // Текущая выбранная модель из Настроек
+                    HStack {
+                        Image(systemName: "cpu")
+                            .foregroundColor(.blue)
+                        Text(selectedTab == 0 ? "Модель: \(appState.selectedImageModel)" : "Модель: \(appState.selectedVideoModel)")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        Spacer()
                     }
-
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Color(.secondarySystemBackground))
+                    .cornerRadius(10)
+                    
+                    // Выбор соотношения сторон
+                    HStack {
+                        Text("Формат кадра:")
+                            .font(.subheadline)
+                        Spacer()
+                        Picker("Формат", selection: $appState.studioAspectRatio) {
+                            ForEach(aspectRatios, id: \.self) { ratio in
+                                Text(ratio).tag(ratio)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color(.secondarySystemBackground))
+                    .cornerRadius(10)
+                    
+                    // Поле ввода промпта
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Описание сцены (Промпт)")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        
+                        TextField("Опиши детально, что нужно сгенерировать...", text: $appState.studioPrompt, axis: .vertical)
+                            .lineLimit(3...6)
+                            .padding(12)
+                            .background(Color(.secondarySystemBackground))
+                            .cornerRadius(12)
+                            .focused($isPromptFocused)
+                    }
+                    
+                    // Кнопка запуска генерации
                     Button {
-                        Task { await runGeneration() }
+                        isPromptFocused = false
+                        Task {
+                            if selectedTab == 0 {
+                                await appState.createImageInStudio()
+                            } else {
+                                await appState.createVideoInStudio()
+                            }
+                        }
                     } label: {
                         HStack {
-                            if isWorking {
-                                ProgressView().tint(.white)
+                            if appState.isGeneratingMedia {
+                                ProgressView()
+                                    .tint(.white)
+                                    .padding(.trailing, 6)
+                                Text(selectedTab == 0 ? "Рисуем изображение..." : "Рендерим видео (до 2 мин)...")
                             } else {
-                                Image(systemName: mediaType == 0 ? "photo.artframe" : "video.fill")
+                                Image(systemName: selectedTab == 0 ? "wand.and.stars" : "film")
+                                Text(selectedTab == 0 ? "Сгенерировать фото" : "Сгенерировать видео")
                             }
-                            Text(isWorking ? "Генерация..." : (mediaType == 0 ? "Создать изображение" : "Создать видео"))
-                                .bold()
                         }
+                        .font(.headline)
                         .frame(maxWidth: .infinity)
                         .padding()
-                        .background(prompt.isEmpty || isWorking ? Color.gray : Color.indigo)
+                        .background(canGenerate ? Color.blue : Color.gray)
                         .foregroundColor(.white)
                         .cornerRadius(14)
                     }
-                    .disabled(prompt.isEmpty || isWorking)
-
-                    if !statusText.isEmpty {
-                        Text(statusText)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-
-                    if let err = errorMessage {
-                        Text(err)
+                    .disabled(!canGenerate || appState.isGeneratingMedia)
+                    
+                    // Вывод ошибки, если API вернул отказ
+                    if let error = appState.studioError {
+                        Text("⚠️ \(error)")
                             .font(.caption)
                             .foregroundColor(.red)
                             .padding()
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .background(Color.red.opacity(0.1))
-                            .cornerRadius(10)
+                            .cornerRadius(12)
                     }
-
-                    if let img = generatedImage, mediaType == 0 {
+                    
+                    // Результат: Сгенерированное изображение
+                    if let image = appState.generatedImage {
                         VStack(spacing: 12) {
-                            Image(uiImage: img)
+                            Image(uiImage: image)
                                 .resizable()
                                 .scaledToFit()
                                 .cornerRadius(16)
-
-                            Button {
-                                UIImageWriteToSavedPhotosAlbum(img, nil, nil, nil)
-                                statusText = "Сохранено в Фото!"
-                            } label: {
-                                Label("Сохранить в галерею", systemImage: "square.and.arrow.down")
-                                    .frame(maxWidth: .infinity)
-                                    .padding(12)
-                                    .background(Color(.secondarySystemBackground))
-                                    .cornerRadius(12)
+                                .shadow(radius: 4)
+                            
+                            HStack(spacing: 12) {
+                                Button {
+                                    UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil)
+                                    savedAlertMessage = "Изображение сохранено в Фотоплёнку!"
+                                } label: {
+                                    Label("В Галерею", systemImage: "square.and.arrow.down")
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                
+                                ShareLink(item: Image(uiImage: image), preview: SharePreview("OmniMind AI Art", image: Image(uiImage: image))) {
+                                    Label("Поделиться", systemImage: "square.and.arrow.up")
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.bordered)
                             }
                         }
                     }
-
-                    if let vidURL = generatedVideoURL, mediaType == 1 {
+                    
+                    // Результат: Сгенерированное видео
+                    if let videoURL = appState.generatedVideoURL {
                         VStack(spacing: 12) {
-                            VideoPlayer(player: AVPlayer(url: vidURL))
-                                .frame(height: 240)
+                            VideoPlayer(player: AVPlayer(url: videoURL))
+                                .frame(height: 260)
                                 .cornerRadius(16)
-
-                            ShareLink(item: vidURL) {
-                                Label("Экспортировать / Сохранить MP4", systemImage: "square.and.arrow.up")
+                            
+                            ShareLink(item: videoURL) {
+                                Label("Сохранить или отправить видео", systemImage: "square.and.arrow.up")
                                     .frame(maxWidth: .infinity)
-                                    .padding(12)
-                                    .background(Color(.secondarySystemBackground))
-                                    .cornerRadius(12)
                             }
+                            .buttonStyle(.borderedProminent)
                         }
                     }
                 }
                 .padding()
             }
+            .scrollDismissesKeyboard(.interactively)
+            .onTapGesture {
+                isPromptFocused = false
+            }
             .navigationTitle("Медиа-студия")
+            .alert("Медиа-студия", isPresented: Binding(
+                get: { savedAlertMessage != nil },
+                set: { if !$0 { savedAlertMessage = nil } }
+            )) {
+                Button("ОК", role: .cancel) { savedAlertMessage = nil }
+            } message: {
+                Text(savedAlertMessage ?? "")
+            }
         }
     }
-
-    private func runGeneration() async {
-        isWorking = true
-        errorMessage = nil
-        statusText = ""
-
-        do {
-            if mediaType == 0 {
-                statusText = "Генерация изображения через Imagen 3..."
-                let img = try await GeminiService.shared.generateImage(
-                    prompt: prompt,
-                    aspectRatio: aspectRatio,
-                    apiKey: appState.geminiAPIKey
-                )
-                generatedImage = img
-                statusText = "Готово!"
-            } else {
-                let url = try await GeminiService.shared.generateVideo(
-                    prompt: prompt,
-                    apiKey: appState.geminiAPIKey
-                ) { st in
-                    statusText = st
-                }
-                generatedVideoURL = url
-                statusText = "Видео готово!"
-            }
-        } catch {
-            errorMessage = error.localizedDescription
-            statusText = ""
-        }
-
-        isWorking = false
+    
+    private var canGenerate: Bool {
+        !appState.studioPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 }
