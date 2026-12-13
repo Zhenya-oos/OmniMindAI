@@ -1,128 +1,405 @@
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 
 @MainActor
 final class AppViewModel: ObservableObject {
-    @Published var messages: [ChatMessage] = [
-        ChatMessage(
-            role: .assistant,
-            content: "Привет! Я **OmniMind AI** — твой персональный ИИ-центр на iPhone 16 Pro Max.\n\nВыбери режим вверху:\n• **Локальный ИИ** — офлайн-генерация прямо на чипе A18 Pro\n• **Gemini Cloud** — облачный интеллект + живой поиск в интернете\n• **Консилиум ИИ** — спор трёх нейроагентов для максимально точных ответов",
-            agentBadge: "Система готова"
-        )
-    ]
-
+    // MARK: - Чаты и история диалогов
+    @Published var sessions: [ChatSession] = []
+    @Published var currentSessionID: UUID = UUID()
+    
+    var currentMessages: [ChatMessage] {
+        sessions.first(where: { $0.id == currentSessionID })?.messages ?? []
+    }
+    
+    var currentSessionTitle: String {
+        sessions.first(where: { $0.id == currentSessionID })?.title ?? "OmniMind AI"
+    }
+    
+    // MARK: - Режим работы и ввод
     @Published var selectedMode: AIMode = .cloud
-    @Published var useWebSearch: Bool = true
     @Published var inputText: String = ""
-    @Published var isGenerating: Bool = false
-    @Published var statusBanner: String? = nil
-
-    @Published var geminiAPIKey: String = KeychainService.shared.get(.geminiAPIKey)
-    @Published var tavilyAPIKey: String = KeychainService.shared.get(.tavilyAPIKey)
-    @Published var selectedGeminiModel: String = "gemini-2.5-flash"
-
-    func saveKeys() {
-        KeychainService.shared.save(geminiAPIKey, for: .geminiAPIKey)
-        KeychainService.shared.save(tavilyAPIKey, for: .tavilyAPIKey)
+    @Published var isWebSearchEnabled: Bool = true
+    @Published var isSending: Bool = false
+    @Published var pendingAttachments: [ChatAttachment] = []
+    
+    // MARK: - API Ключи и Долгосрочная память
+    @Published var geminiApiKey: String = ""
+    @Published var tavilyApiKey: String = ""
+    @Published var userProfile: String = ""
+    
+    // MARK: - Актуальные модели Google
+    @Published var selectedTextModel: String = "gemini-3.5-flash-lite"
+    @Published var selectedImageModel: String = "imagen-3.0-generate-002"
+    @Published var selectedVideoModel: String = "veo-2.0-generate-001"
+    
+    @Published var availableTextModels: [String] = [
+        "gemini-3.5-flash-lite",
+        "gemini-2.5-flash",
+        "gemini-2.5-pro",
+        "gemini-2.0-flash"
+    ]
+    @Published var availableImageModels: [String] = [
+        "imagen-3.0-generate-002",
+        "gemini-2.5-flash-image"
+    ]
+    @Published var availableVideoModels: [String] = [
+        "veo-2.0-generate-001"
+    ]
+    @Published var isRefreshingModels: Bool = false
+    @Published var modelsStatusMessage: String?
+    
+    // MARK: - Медиа-студия
+    @Published var studioPrompt: String = ""
+    @Published var studioAspectRatio: String = "1:1"
+    @Published var generatedImage: UIImage?
+    @Published var generatedVideoURL: URL?
+    @Published var isGeneratingMedia: Bool = false
+    @Published var studioError: String?
+    
+    private let sessionsFileURL: URL = {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return docs.appendingPathComponent("omnimind_sessions.json")
+    }()
+    
+    init() {
+        loadSettings()
+        loadSessions()
     }
-
-    func clearChat() {
-        messages.removeAll()
-    }
-
-    func sendMessage() async {
-        let query = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty, !isGenerating else { return }
-
-        inputText = ""
-        isGenerating = true
-        statusBanner = nil
-
-        let userMsg = ChatMessage(role: .user, content: query)
-        messages.append(userMsg)
-
-        var assistantMsg = ChatMessage(role: .assistant, content: "", isStreaming: true)
-        messages.append(assistantMsg)
-        let assistantIndex = messages.count - 1
-
-        do {
-            var webContext: String? = nil
-            var foundSources: [SearchSource] = []
-
-            if useWebSearch && selectedMode != .local {
-                statusBanner = "Поиск актуальных данных в сети (Tavily)..."
-                if !tavilyAPIKey.isEmpty {
-                    let searchRes = try await TavilyService.shared.search(query: query, apiKey: tavilyAPIKey)
-                    webContext = searchRes.context
-                    foundSources = searchRes.sources
-                }
-            }
-
-            switch selectedMode {
-            case .local:
-                statusBanner = "Генерация на чипе A18 Pro..."
-                messages[assistantIndex].agentBadge = LocalLLMService.shared.loadedModelName ?? "Локальная модель"
-                let response = try await LocalLLMService.shared.generate(prompt: query) { partial in
-                    self.messages[assistantIndex].content = partial
-                }
-                messages[assistantIndex].content = response
-                messages[assistantIndex].isStreaming = false
-
-            case .cloud:
-                statusBanner = "Генерация ответа (\(selectedGeminiModel))..."
-                messages[assistantIndex].agentBadge = selectedGeminiModel
-                let finalPrompt: String
-                if let ctx = webContext {
-                    finalPrompt = "Используй приведенные ниже свежие данные из интернета для точного ответа.\n\n\(ctx)\n\nВопрос пользователя: \(query)"
-                } else {
-                    finalPrompt = query
-                }
-
-                let response = try await GeminiService.shared.generateText(
-                    prompt: finalPrompt,
-                    systemInstruction: "Ты — продвинутый ИИ-ассистент OmniMind. Отвечай четко, по делу, с использованием Markdown, на русском языке.",
-                    model: selectedGeminiModel,
-                    apiKey: geminiAPIKey
-                )
-                messages[assistantIndex].content = response
-                messages[assistantIndex].sources = foundSources
-                messages[assistantIndex].isStreaming = false
-
-            case .council:
-                messages[assistantIndex].agentBadge = "Консилиум 3 агентов"
-                let council = try await GeminiService.shared.runCouncil(
-                    userQuery: query,
-                    webContext: webContext,
-                    apiKey: geminiAPIKey
-                ) { stage in
-                    self.statusBanner = stage
-                }
-
-                let formatted = """
-                ### Итоговый вердикт Синтезатора
-                \(council.synthesizer)
-
-                ---
-                <details>
-                <summary>Позиция Архитектора и замечания Критика</summary>
-
-                **Архитектор:**
-                \(council.architect)
-
-                **Критик:**
-                \(council.critic)
-                </details>
-                """
-                messages[assistantIndex].content = formatted
-                messages[assistantIndex].sources = foundSources
-                messages[assistantIndex].isStreaming = false
-            }
-        } catch {
-            messages[assistantIndex].content = "⚠️ Ошибка: \(error.localizedDescription)"
-            messages[assistantIndex].isStreaming = false
+    
+    // MARK: - Настройки и KeychainService
+    func loadSettings() {
+        geminiApiKey = KeychainService.shared.load(for: .gemini) ?? ""
+        tavilyApiKey = KeychainService.shared.load(for: .tavily) ?? ""
+        userProfile = UserDefaults.standard.string(forKey: "omnimind_user_profile") ?? ""
+        
+        if let savedText = UserDefaults.standard.string(forKey: "omnimind_text_model"), !savedText.isEmpty {
+            selectedTextModel = savedText
         }
-
-        statusBanner = nil
-        isGenerating = false
+        if let savedImg = UserDefaults.standard.string(forKey: "omnimind_image_model"), !savedImg.isEmpty {
+            selectedImageModel = savedImg
+        }
+        if let savedVid = UserDefaults.standard.string(forKey: "omnimind_video_model"), !savedVid.isEmpty {
+            selectedVideoModel = savedVid
+        }
+        if let savedTextList = UserDefaults.standard.stringArray(forKey: "omnimind_text_models_list"), !savedTextList.isEmpty {
+            availableTextModels = savedTextList
+        }
+        if let savedImgList = UserDefaults.standard.stringArray(forKey: "omnimind_image_models_list"), !savedImgList.isEmpty {
+            availableImageModels = savedImgList
+        }
+        if let savedVidList = UserDefaults.standard.stringArray(forKey: "omnimind_video_models_list"), !savedVidList.isEmpty {
+            availableVideoModels = savedVidList
+        }
+    }
+    
+    func saveSettings() {
+        KeychainService.shared.save(geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines), for: .gemini)
+        KeychainService.shared.save(tavilyApiKey.trimmingCharacters(in: .whitespacesAndNewlines), for: .tavily)
+        UserDefaults.standard.set(userProfile, forKey: "omnimind_user_profile")
+        UserDefaults.standard.set(selectedTextModel, forKey: "omnimind_text_model")
+        UserDefaults.standard.set(selectedImageModel, forKey: "omnimind_image_model")
+        UserDefaults.standard.set(selectedVideoModel, forKey: "omnimind_video_model")
+    }
+    
+    func refreshGoogleModels() async {
+        saveSettings()
+        isRefreshingModels = true
+        modelsStatusMessage = nil
+        defer { isRefreshingModels = false }
+        
+        do {
+            let result = try await GeminiService.shared.fetchAvailableModels(apiKey: geminiApiKey)
+            availableTextModels = result.textModels
+            availableImageModels = result.imageModels
+            availableVideoModels = result.videoModels
+            
+            if !availableTextModels.contains(selectedTextModel), let first = availableTextModels.first {
+                selectedTextModel = first
+            }
+            if !availableImageModels.contains(selectedImageModel), let first = availableImageModels.first {
+                selectedImageModel = first
+            }
+            if !availableVideoModels.contains(selectedVideoModel), let first = availableVideoModels.first {
+                selectedVideoModel = first
+            }
+            
+            UserDefaults.standard.set(availableTextModels, forKey: "omnimind_text_models_list")
+            UserDefaults.standard.set(availableImageModels, forKey: "omnimind_image_models_list")
+            UserDefaults.standard.set(availableVideoModels, forKey: "omnimind_video_models_list")
+            saveSettings()
+            
+            modelsStatusMessage = "Загружено моделей: \(availableTextModels.count) чат, \(availableImageModels.count) фото, \(availableVideoModels.count) видео."
+        } catch {
+            modelsStatusMessage = "Ошибка: \(error.localizedDescription)"
+        }
+    }
+    
+    // MARK: - Управление историей чатов
+    func loadSessions() {
+        if let data = try? Data(contentsOf: sessionsFileURL),
+           let decoded = try? JSONDecoder().decode([ChatSession].self, from: data),
+           !decoded.isEmpty {
+            sessions = decoded.sorted(by: { $0.updatedAt > $1.updatedAt })
+            currentSessionID = sessions[0].id
+        } else {
+            let initial = ChatSession(title: "Новый диалог")
+            sessions = [initial]
+            currentSessionID = initial.id
+            saveSessions()
+        }
+    }
+    
+    func saveSessions() {
+        if let data = try? JSONEncoder().encode(sessions) {
+            try? data.write(to: sessionsFileURL, options: .atomic)
+        }
+    }
+    
+    func createNewChat() {
+        if let current = sessions.first(where: { $0.id == currentSessionID }), current.messages.isEmpty {
+            pendingAttachments.removeAll()
+            return
+        }
+        let newSession = ChatSession(title: "Новый диалог")
+        sessions.insert(newSession, at: 0)
+        currentSessionID = newSession.id
+        pendingAttachments.removeAll()
+        saveSessions()
+    }
+    
+    func selectChat(_ session: ChatSession) {
+        currentSessionID = session.id
+        pendingAttachments.removeAll()
+    }
+    
+    func deleteChat(_ session: ChatSession) {
+        sessions.removeAll { $0.id == session.id }
+        if sessions.isEmpty {
+            let fresh = ChatSession(title: "Новый диалог")
+            sessions = [fresh]
+            currentSessionID = fresh.id
+        } else if currentSessionID == session.id {
+            currentSessionID = sessions[0].id
+        }
+        saveSessions()
+    }
+    
+    private func appendMessage(_ message: ChatMessage) {
+        guard let idx = sessions.firstIndex(where: { $0.id == currentSessionID }) else { return }
+        if sessions[idx].messages.isEmpty && message.role == .user {
+            let cleanTitle = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanTitle.isEmpty {
+                sessions[idx].title = String(cleanTitle.prefix(42))
+            } else if let firstFile = message.attachments?.first?.fileName {
+                sessions[idx].title = "📎 \(firstFile)"
+            }
+        }
+        sessions[idx].messages.append(message)
+        sessions[idx].updatedAt = Date()
+        
+        let updated = sessions.remove(at: idx)
+        sessions.insert(updated, at: 0)
+        saveSessions()
+    }
+    
+    // MARK: - Работа с вложениями (Фото, PDF, файлы)
+    func addImageAttachment(data: Data) {
+        guard let uiImage = UIImage(data: data),
+              let jpegData = uiImage.jpegData(compressionQuality: 0.8) else { return }
+        let attachment = ChatAttachment(
+            fileName: "Фото_\(Int(Date().timeIntervalSince1970)).jpg",
+            mimeType: "image/jpeg",
+            base64Data: jpegData.base64EncodedString(),
+            textContent: nil
+        )
+        pendingAttachments.append(attachment)
+    }
+    
+    func addFileAttachment(url: URL) {
+        let secured = url.startAccessingSecurityScopedResource()
+        defer {
+            if secured { url.stopAccessingSecurityScopedResource() }
+        }
+        
+        guard let data = try? Data(contentsOf: url) else { return }
+        let fileName = url.lastPathComponent
+        let ext = url.pathExtension.lowercased()
+        
+        if ext == "pdf" {
+            let attachment = ChatAttachment(
+                fileName: fileName,
+                mimeType: "application/pdf",
+                base64Data: data.base64EncodedString(),
+                textContent: nil
+            )
+            pendingAttachments.append(attachment)
+        } else if ["jpg", "jpeg", "png", "webp", "heic"].contains(ext) {
+            addImageAttachment(data: data)
+        } else {
+            let text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+            let trimmedText = String(text.prefix(120_000))
+            let attachment = ChatAttachment(
+                fileName: fileName,
+                mimeType: "text/plain",
+                base64Data: nil,
+                textContent: trimmedText
+            )
+            pendingAttachments.append(attachment)
+        }
+    }
+    
+    func removeAttachment(_ attachment: ChatAttachment) {
+        pendingAttachments.removeAll { $0.id == attachment.id }
+    }
+    
+    // MARK: - Отправка сообщения
+    func sendMessage() async {
+        let text = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let attachmentsToSend = pendingAttachments
+        guard !text.isEmpty || !attachmentsToSend.isEmpty else { return }
+        guard !isSending else { return }
+        
+        inputText = ""
+        pendingAttachments.removeAll()
+        isSending = true
+        defer { isSending = false }
+        
+        let userMsg = ChatMessage(
+            role: .user,
+            content: text.isEmpty ? "Проанализируй прикреплённые файлы." : text,
+            attachments: attachmentsToSend.isEmpty ? nil : attachmentsToSend
+        )
+        appendMessage(userMsg)
+        
+        let historyForContext = currentMessages
+        
+        switch selectedMode {
+        case .local:
+            do {
+                let reply = try await LocalLLMService.shared.generateResponse(
+                    messages: historyForContext,
+                    userProfile: userProfile
+                )
+                appendMessage(ChatMessage(role: .assistant, content: reply, agentName: "Локальный ИИ"))
+            } catch {
+                appendMessage(ChatMessage(role: .assistant, content: "⚠️ \(error.localizedDescription)"))
+            }
+            
+        case .cloud:
+            do {
+                var searchContext: String? = nil
+                var foundSources: [SearchSource]? = nil
+                
+                if isWebSearchEnabled && !tavilyApiKey.isEmpty && !text.isEmpty {
+                    let results = try await TavilyService.shared.search(query: text, apiKey: tavilyApiKey)
+                    if !results.isEmpty {
+                        foundSources = results
+                        searchContext = results.enumerated().map { idx, src in
+                            "[\(idx + 1)] \(src.title) (\(src.url)): \(src.snippet)"
+                        }.joined(separator: "\n")
+                    }
+                }
+                
+                let reply = try await GeminiService.shared.generateChatResponse(
+                    messages: historyForContext,
+                    model: selectedTextModel,
+                    apiKey: geminiApiKey,
+                    userProfile: userProfile,
+                    searchContext: searchContext
+                )
+                appendMessage(ChatMessage(
+                    role: .assistant,
+                    content: reply,
+                    agentName: selectedTextModel,
+                    sources: foundSources
+                ))
+            } catch {
+                appendMessage(ChatMessage(role: .assistant, content: "⚠️ Ошибка: \(error.localizedDescription)"))
+            }
+            
+        case .council:
+            do {
+                let architectReply = try await GeminiService.shared.generateChatResponse(
+                    messages: historyForContext,
+                    model: selectedTextModel,
+                    apiKey: geminiApiKey,
+                    userProfile: userProfile,
+                    extraSystemPrompt: "Ты — Агент 1 (Архитектор). Дай глубокий, структурированный и практичный разбор задачи пользователя с учётом контекста диалога и вложений."
+                )
+                appendMessage(ChatMessage(role: .assistant, content: architectReply, agentName: "🏛 Архитектор"))
+                
+                var criticHistory = historyForContext
+                criticHistory.append(ChatMessage(role: .assistant, content: "Мнение Архитектора:\n\(architectReply)"))
+                criticHistory.append(ChatMessage(role: .user, content: "Проанализируй ответ Архитектора выше. Найди слабые места, риски, упущенные детали и предложи улучшения."))
+                
+                let criticReply = try await GeminiService.shared.generateChatResponse(
+                    messages: criticHistory,
+                    model: selectedTextModel,
+                    apiKey: geminiApiKey,
+                    userProfile: userProfile,
+                    extraSystemPrompt: "Ты — Агент 2 (Критик). Твоя задача — конструктивно выявить риски, ошибки и слепые зоны в предложении Архитектора."
+                )
+                appendMessage(ChatMessage(role: .assistant, content: criticReply, agentName: "🔍 Критик"))
+                
+                var synthHistory = historyForContext
+                synthHistory.append(ChatMessage(role: .assistant, content: "Архитектор:\n\(architectReply)\n\nКритик:\n\(criticReply)"))
+                synthHistory.append(ChatMessage(role: .user, content: "Объедини лучшие идеи Архитектора и замечания Критика в единый, выверенный финальный ответ."))
+                
+                let finalReply = try await GeminiService.shared.generateChatResponse(
+                    messages: synthHistory,
+                    model: selectedTextModel,
+                    apiKey: geminiApiKey,
+                    userProfile: userProfile,
+                    extraSystemPrompt: "Ты — Агент 3 (Синтезатор). Сформируй окончательное, чёткое и максимально полезное решение для пользователя."
+                )
+                appendMessage(ChatMessage(role: .assistant, content: finalReply, agentName: "⚡️ Синтезатор (Итог)"))
+            } catch {
+                appendMessage(ChatMessage(role: .assistant, content: "⚠️ Ошибка Консилиума: \(error.localizedDescription)"))
+            }
+        }
+    }
+    
+    // MARK: - Медиа-студия
+    func createImageInStudio() async {
+        let prompt = studioPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prompt.isEmpty else { return }
+        isGeneratingMedia = true
+        studioError = nil
+        generatedVideoURL = nil
+        defer { isGeneratingMedia = false }
+        
+        do {
+            let img = try await GeminiService.shared.generateImage(
+                prompt: prompt,
+                aspectRatio: studioAspectRatio,
+                model: selectedImageModel,
+                apiKey: geminiApiKey
+            )
+            generatedImage = img
+        } catch {
+            studioError = error.localizedDescription
+        }
+    }
+    
+    func createVideoInStudio() async {
+        let prompt = studioPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prompt.isEmpty else { return }
+        isGeneratingMedia = true
+        studioError = nil
+        generatedImage = nil
+        defer { isGeneratingMedia = false }
+        
+        do {
+            let url = try await GeminiService.shared.generateVideo(
+                prompt: prompt,
+                aspectRatio: studioAspectRatio,
+                model: selectedVideoModel,
+                apiKey: geminiApiKey
+            )
+            generatedVideoURL = url
+        } catch {
+            studioError = error.localizedDescription
+        }
     }
 }
