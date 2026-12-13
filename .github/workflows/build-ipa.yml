@@ -2,52 +2,158 @@ name: Build Unsigned IPA for iOS
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main ]
   workflow_dispatch:
 
 jobs:
   build:
     name: Build OmniMindAI IPA
-    runs-on: macos-15
+    runs-on: macos-latest
 
     steps:
-      - name: Checkout Repository
+      - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Select Latest Xcode
-        run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
 
       - name: Install XcodeGen
         run: brew install xcodegen
 
-      - name: Generate Xcode Project
-        run: xcodegen generate
+      - name: Generate App Icon (1024x1024)
+        run: |
+          mkdir -p OmniMindAI/Assets.xcassets/AppIcon.appiconset
+          cat << 'EOF' > make_icon.swift
+          import Cocoa
 
-      - name: Resolve Swift Packages
-        run: xcodebuild -resolvePackageDependencies -project OmniMindAI.xcodeproj -scheme OmniMindAI
+          let size = CGSize(width: 1024, height: 1024)
+          let image = NSImage(size: size)
+          image.lockFocus()
+
+          let ctx = NSGraphicsContext.current!.cgContext
+
+          // Dark cosmic background gradient
+          let colors = [
+              NSColor(red: 0.05, green: 0.07, blue: 0.14, alpha: 1.0).cgColor,
+              NSColor(red: 0.11, green: 0.16, blue: 0.34, alpha: 1.0).cgColor
+          ] as CFArray
+          let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0.0, 1.0])!
+          ctx.drawLinearGradient(gradient, start: CGPoint(x: 0, y: 1024), end: CGPoint(x: 1024, y: 0), options: [])
+
+          // Outer neon ring
+          ctx.setStrokeColor(NSColor(red: 0.32, green: 0.65, blue: 1.0, alpha: 0.85).cgColor)
+          ctx.setLineWidth(26)
+          ctx.strokeEllipse(in: CGRect(x: 172, y: 172, width: 680, height: 680))
+
+          // Inner glowing ring
+          ctx.setStrokeColor(NSColor(red: 0.62, green: 0.38, blue: 1.0, alpha: 0.9).cgColor)
+          ctx.setLineWidth(14)
+          ctx.strokeEllipse(in: CGRect(x: 245, y: 245, width: 534, height: 534))
+
+          // Center neural core
+          ctx.setFillColor(NSColor(red: 0.38, green: 0.78, blue: 1.0, alpha: 1.0).cgColor)
+          ctx.fillEllipse(in: CGRect(x: 412, y: 412, width: 200, height: 200))
+
+          // Orbital nodes
+          let nodes: [(CGFloat, CGFloat)] = [(512, 852), (512, 172), (172, 512), (852, 512)]
+          ctx.setFillColor(NSColor.white.cgColor)
+          for (nx, ny) in nodes {
+              ctx.fillEllipse(in: CGRect(x: nx - 28, y: ny - 28, width: 56, height: 56))
+          }
+
+          image.unlockFocus()
+
+          if let tiff = image.tiffRepresentation,
+             let bitmap = NSBitmapImageRep(data: tiff),
+             let pngData = bitmap.representation(using: .png, properties: [:]) {
+              try! pngData.write(to: URL(fileURLWithPath: "OmniMindAI/Assets.xcassets/AppIcon.appiconset/AppIcon.png"))
+          }
+          EOF
+          swift make_icon.swift
+
+          cat << 'EOF' > OmniMindAI/Assets.xcassets/Contents.json
+          {
+            "info" : {
+              "author" : "xcode",
+              "version" : 1
+            }
+          }
+          EOF
+
+          cat << 'EOF' > OmniMindAI/Assets.xcassets/AppIcon.appiconset/Contents.json
+          {
+            "images" : [
+              {
+                "filename" : "AppIcon.png",
+                "idiom" : "universal",
+                "platform" : "ios",
+                "size" : "1024x1024"
+              }
+            ],
+            "info" : {
+              "author" : "xcode",
+              "version" : 1
+            }
+          }
+          EOF
+
+      - name: Generate project.yml & Xcode Project
+        run: |
+          cat << 'EOF' > project.yml
+          name: OmniMindAI
+          options:
+            bundleIdPrefix: com.omnimind
+            deploymentTarget:
+              iOS: "17.0"
+          packages:
+            LLM:
+              url: https://github.com/eastriverlee/LLM.swift.git
+              from: "1.5.0"
+          targets:
+            OmniMindAI:
+              type: application
+              platform: iOS
+              sources:
+                - path: OmniMindAI
+              settings:
+                base:
+                  PRODUCT_BUNDLE_IDENTIFIER: com.omnimind.ai
+                  MARKETING_VERSION: "1.1"
+                  CURRENT_PROJECT_VERSION: "2"
+                  GENERATE_INFOPLIST_FILE: YES
+                  INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+                  INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+                  INFOPLIST_KEY_UILaunchScreen_Generation: YES
+                  INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait"
+                  INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "Доступ к фото для анализа изображений с помощью ИИ"
+                  ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+                  CODE_SIGNING_ALLOWED: "NO"
+                  CODE_SIGNING_REQUIRED: "NO"
+                  CODE_SIGN_IDENTITY: ""
+              dependencies:
+                - package: LLM
+          EOF
+          xcodegen generate
 
       - name: Build Unsigned .app
         run: |
-          xcodebuild clean build \
+          xcodebuild \
             -project OmniMindAI.xcodeproj \
             -scheme OmniMindAI \
             -configuration Release \
             -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
             -derivedDataPath build \
-            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGN_IDENTITY="" \
+            build
 
-      - name: Package into Unsigned .ipa
+      - name: Package .ipa
         run: |
           mkdir -p Payload
           cp -r build/Build/Products/Release-iphoneos/OmniMindAI.app Payload/
-          zip -r -9 OmniMindAI.ipa Payload
-          rm -rf Payload
+          zip -r OmniMindAI.ipa Payload
 
       - name: Upload IPA Artifact
         uses: actions/upload-artifact@v4
         with:
           name: OmniMindAI-iOS-IPA
           path: OmniMindAI.ipa
-          retention-days: 30
