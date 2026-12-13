@@ -69,8 +69,8 @@ final class AppViewModel: ObservableObject {
     
     // MARK: - Настройки и KeychainService
     func loadSettings() {
-        geminiApiKey = KeychainService.shared.load(for: .gemini) ?? ""
-        tavilyApiKey = KeychainService.shared.load(for: .tavily) ?? ""
+        geminiApiKey = KeychainService.shared.read(for: .geminiAPIKey) ?? ""
+        tavilyApiKey = KeychainService.shared.read(for: .tavilyAPIKey) ?? ""
         userProfile = UserDefaults.standard.string(forKey: "omnimind_user_profile") ?? ""
         
         if let savedText = UserDefaults.standard.string(forKey: "omnimind_text_model"), !savedText.isEmpty {
@@ -94,8 +94,8 @@ final class AppViewModel: ObservableObject {
     }
     
     func saveSettings() {
-        KeychainService.shared.save(geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines), for: .gemini)
-        KeychainService.shared.save(tavilyApiKey.trimmingCharacters(in: .whitespacesAndNewlines), for: .tavily)
+        KeychainService.shared.save(geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines), for: .geminiAPIKey)
+        KeychainService.shared.save(tavilyApiKey.trimmingCharacters(in: .whitespacesAndNewlines), for: .tavilyAPIKey)
         UserDefaults.standard.set(userProfile, forKey: "omnimind_user_profile")
         UserDefaults.standard.set(selectedTextModel, forKey: "omnimind_text_model")
         UserDefaults.standard.set(selectedImageModel, forKey: "omnimind_image_model")
@@ -292,12 +292,12 @@ final class AppViewModel: ObservableObject {
                 var foundSources: [SearchSource]? = nil
                 
                 if isWebSearchEnabled && !tavilyApiKey.isEmpty && !text.isEmpty {
-                    let results = try await TavilyService.shared.search(query: text, apiKey: tavilyApiKey)
-                    if !results.isEmpty {
-                        foundSources = results
-                        searchContext = results.enumerated().map { idx, src in
-                            "[\(idx + 1)] \(src.title) (\(src.url)): \(src.snippet)"
-                        }.joined(separator: "\n")
+                    let searchResult = try await TavilyService.shared.search(query: text, apiKey: tavilyApiKey)
+                    if !searchResult.context.isEmpty {
+                        searchContext = searchResult.context
+                    }
+                    if !searchResult.sources.isEmpty {
+                        foundSources = searchResult.sources
                     }
                 }
                 
