@@ -34,6 +34,7 @@ final class AppViewModel: ObservableObject {
         }
     }
     @Published var isSending: Bool = false
+    @Published var councilStatusText: String? = nil
     @Published var pendingAttachments: [ChatAttachment] = []
     
     // MARK: - API Ключи и Долгосрочная память
@@ -64,14 +65,14 @@ final class AppViewModel: ObservableObject {
     @Published var modelsStatusMessage: String?
     
     // MARK: - OpenRouter и Консилиум (3 настраиваемые роли)
-    @Published var availableOpenRouterModels: [String] = OpenRouterService.defaultFreeModels + OpenRouterService.defaultProModels
+    @Published var availableOpenRouterModels: [String] = ["openrouter/free"] + OpenRouterService.defaultFreeModels + OpenRouterService.defaultProModels
     @Published var isConnectingOpenRouter: Bool = false
     @Published var openRouterStatusMessage: String?
     
-    // По умолчанию стоят бесплатные модели (:free), чтобы Консилиум работал даже с $0 на балансе
-    @Published var councilArchitectModel: String = "google/gemma-3-27b-it:free"
-    @Published var councilCriticModel: String = "meta-llama/llama-3.3-70b-instruct:free"
-    @Published var councilSynthesizerModel: String = "qwen/qwen3-32b:free"
+    // Надёжный бесплатный пул (:free + openrouter/free)
+    @Published var councilArchitectModel: String = "nvidia/nemotron-3-super-120b-a12b:free"
+    @Published var councilCriticModel: String = "nvidia/nemotron-3-nano-30b-a3b:free"
+    @Published var councilSynthesizerModel: String = "openrouter/free"
     
     // MARK: - Медиа-студия
     @Published var studioPrompt: String = ""
@@ -126,7 +127,6 @@ final class AppViewModel: ObservableObject {
             availableVideoModels = savedVidList
         }
         
-        // Настройки ролей Консилиума
         if let arch = UserDefaults.standard.string(forKey: "omnimind_council_architect"), !arch.isEmpty {
             councilArchitectModel = arch
         }
@@ -137,7 +137,7 @@ final class AppViewModel: ObservableObject {
             councilSynthesizerModel = synth
         }
         if let orList = UserDefaults.standard.stringArray(forKey: "omnimind_openrouter_models_list"), !orList.isEmpty {
-            availableOpenRouterModels = orList
+            availableOpenRouterModels = orList.contains("openrouter/free") ? orList : (["openrouter/free"] + orList)
         }
     }
     
@@ -156,18 +156,20 @@ final class AppViewModel: ObservableObject {
     
     // MARK: - OpenRouter OAuth PKCE и пресеты Консилиума
     func connectOpenRouterInOneClick() async {
+        guard !isConnectingOpenRouter else { return }
         isConnectingOpenRouter = true
         openRouterStatusMessage = nil
-        defer { isConnectingOpenRouter = false }
         
         do {
             let key = try await OpenRouterService.shared.authenticateWithPKCE()
             openRouterApiKey = key
             saveSettings()
             openRouterStatusMessage = "OpenRouter успешно подключён! Ключ сохранён в Keychain."
+            isConnectingOpenRouter = false
             await refreshOpenRouterModels()
         } catch {
-            openRouterStatusMessage = "Ошибка входа: \(error.localizedDescription)"
+            isConnectingOpenRouter = false
+            openRouterStatusMessage = APIErrorMapper.humanReadable(error)
         }
     }
     
@@ -178,27 +180,29 @@ final class AppViewModel: ObservableObject {
     }
     
     func refreshOpenRouterModels() async {
+        guard !isConnectingOpenRouter else { return }
         isConnectingOpenRouter = true
         defer { isConnectingOpenRouter = false }
         
         do {
             let fetched = try await OpenRouterService.shared.fetchAvailableModels()
             if !fetched.isEmpty {
-                availableOpenRouterModels = fetched
-                UserDefaults.standard.set(fetched, forKey: "omnimind_openrouter_models_list")
-                openRouterStatusMessage = "Загружено \(fetched.count) моделей OpenRouter (бесплатные :free в начале списка)."
+                let merged = fetched.contains("openrouter/free") ? fetched : (["openrouter/free"] + fetched)
+                availableOpenRouterModels = merged
+                UserDefaults.standard.set(merged, forKey: "omnimind_openrouter_models_list")
+                openRouterStatusMessage = "Загружено \(merged.count) моделей OpenRouter (бесплатные :free в начале списка)."
             }
         } catch {
-            openRouterStatusMessage = "Ошибка загрузки моделей: \(error.localizedDescription)"
+            openRouterStatusMessage = APIErrorMapper.humanReadable(error)
         }
     }
     
     func applyFreeCouncilPreset() {
-        councilArchitectModel = "google/gemma-3-27b-it:free"
-        councilCriticModel = "meta-llama/llama-3.3-70b-instruct:free"
-        councilSynthesizerModel = "qwen/qwen3-32b:free"
+        councilArchitectModel = "nvidia/nemotron-3-super-120b-a12b:free"
+        councilCriticModel = "nvidia/nemotron-3-nano-30b-a3b:free"
+        councilSynthesizerModel = "openrouter/free"
         saveSettings()
-        openRouterStatusMessage = "Установлен бесплатный состав ($0): Gemma 3 + Llama 3.3 + Qwen 3."
+        openRouterStatusMessage = "Установлен бесплатный состав ($0): Nemotron Super + Nemotron Nano + Авто-выбор."
     }
     
     func applyProCouncilPreset() {
@@ -210,6 +214,7 @@ final class AppViewModel: ObservableObject {
     }
     
     func refreshGoogleModels() async {
+        guard !isRefreshingModels else { return }
         saveSettings()
         isRefreshingModels = true
         modelsStatusMessage = nil
@@ -228,7 +233,7 @@ final class AppViewModel: ObservableObject {
                 selectedImageModel = first
             }
             if !availableVideoModels.contains(selectedVideoModel), let first = availableVideoModels.first {
-                selectedVideoModel = first
+                selectedVideoModels = first
             }
             
             UserDefaults.standard.set(availableTextModels, forKey: "omnimind_text_models_list")
@@ -238,28 +243,39 @@ final class AppViewModel: ObservableObject {
             
             modelsStatusMessage = "Загружено моделей: \(availableTextModels.count) чат, \(availableImageModels.count) фото, \(availableVideoModels.count) видео."
         } catch {
-            modelsStatusMessage = "Ошибка: \(error.localizedDescription)"
+            modelsStatusMessage = APIErrorMapper.humanReadable(error)
         }
     }
     
-    // MARK: - Управление историей чатов
+    // MARK: - Управление историей чатов (с защитой резервной копии и фоновой записью)
     func loadSessions() {
-        if let data = try? Data(contentsOf: sessionsFileURL),
-           let decoded = try? JSONDecoder().decode([ChatSession].self, from: data),
-           !decoded.isEmpty {
-            sessions = decoded.sorted(by: { $0.updatedAt > $1.updatedAt })
-            currentSessionID = sessions[0].id
-        } else {
-            let initial = ChatSession(title: "Новый диалог")
-            sessions = [initial]
-            currentSessionID = initial.id
-            saveSessions()
+        let fileExists = FileManager.default.fileExists(atPath: sessionsFileURL.path)
+        if fileExists, let data = try? Data(contentsOf: sessionsFileURL) {
+            if let decoded = try? JSONDecoder().decode([ChatSession].self, from: data), !decoded.isEmpty {
+                sessions = decoded.sorted(by: { $0.updatedAt > $1.updatedAt })
+                currentSessionID = sessions[0].id
+                return
+            } else if !data.isEmpty {
+                // Сохраняем повреждённый или старый файл в резервную копию, чтобы не потерять историю
+                let backupName = "omnimind_sessions_backup_\(Int(Date().timeIntervalSince1970)).json"
+                let backupURL = sessionsFileURL.deletingLastPathComponent().appendingPathComponent(backupName)
+                try? FileManager.default.copyItem(at: sessionsFileURL, to: backupURL)
+            }
         }
+        
+        let initial = ChatSession(title: "Новый диалог")
+        sessions = [initial]
+        currentSessionID = initial.id
+        saveSessions()
     }
     
     func saveSessions() {
-        if let data = try? JSONEncoder().encode(sessions) {
-            try? data.write(to: sessionsFileURL, options: .atomic)
+        let snapshot = sessions
+        let targetURL = sessionsFileURL
+        Task.detached(priority: .utility) {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: targetURL, options: .atomic)
+            }
         }
     }
     
@@ -292,8 +308,8 @@ final class AppViewModel: ObservableObject {
         saveSessions()
     }
     
-    private func appendMessage(_ message: ChatMessage) {
-        guard let idx = sessions.firstIndex(where: { $0.id == currentSessionID }) else { return }
+    private func appendMessage(_ message: ChatMessage, to sessionID: UUID) {
+        guard let idx = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
         if sessions[idx].messages.isEmpty && message.role == .user {
             let cleanTitle = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
             if !cleanTitle.isEmpty {
@@ -310,10 +326,11 @@ final class AppViewModel: ObservableObject {
         saveSessions()
     }
     
-    // MARK: - Работа с вложениями (Фото, PDF, файлы)
+    // MARK: - Работа с вложениями (Фото с ограничением разрешения, PDF, текст)
     func addImageAttachment(data: Data) {
-        guard let uiImage = UIImage(data: data),
-              let jpegData = uiImage.jpegData(compressionQuality: 0.8) else { return }
+        guard let uiImage = UIImage(data: data) else { return }
+        let resized = resizeImageIfNeeded(uiImage, maxDimension: 1600)
+        guard let jpegData = resized.jpegData(compressionQuality: 0.78) else { return }
         let attachment = ChatAttachment(
             fileName: "Фото_\(Int(Date().timeIntervalSince1970)).jpg",
             mimeType: "image/jpeg",
@@ -323,10 +340,29 @@ final class AppViewModel: ObservableObject {
         pendingAttachments.append(attachment)
     }
     
+    private func resizeImageIfNeeded(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
+        let size = image.size
+        let maxSide = max(size.width, size.height)
+        guard maxSide > maxDimension, maxSide > 0 else { return image }
+        
+        let scale = maxDimension / maxSide
+        let newSize = CGSize(width: size.width * scale, height: size.height * scale)
+        let renderer = UIGraphicsImageRenderer(size: newSize)
+        return renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: newSize))
+        }
+    }
+    
     func addFileAttachment(url: URL) {
         let secured = url.startAccessingSecurityScopedResource()
         defer {
             if secured { url.stopAccessingSecurityScopedResource() }
+        }
+        
+        // Проверяем размер файла до загрузки в ОЗУ (лимит 15 МБ)
+        if let attrs = try? url.resourceValues(forKeys: [.fileSizeKey]),
+           let fileSize = attrs.fileSize, fileSize > 15 * 1024 * 1024 {
+            return
         }
         
         guard let data = try? Data(contentsOf: url) else { return }
@@ -360,7 +396,7 @@ final class AppViewModel: ObservableObject {
         pendingAttachments.removeAll { $0.id == attachment.id }
     }
     
-    // MARK: - Вспомогательные хелперы времени и контекста поиска
+    // MARK: - Вспомогательные хелперы времени, поиска и отказоустойчивости
     private func currentDateSystemInstruction() -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "ru_RU")
@@ -382,35 +418,83 @@ final class AppViewModel: ObservableObject {
         return trimmed
     }
     
-    /// Универсальный вызов агента Консилиума: через OpenRouter (если подключён) или через Google AI Studio (резерв)
+    /// Безопасный веб-поиск Tavily: при ошибке сети или квоты не блокирует ответ нейросети
+    private func performOptionalWebSearch(
+        query: String,
+        history: [ChatMessage],
+        depth: TavilySearchDepth
+    ) async -> (context: String?, sources: [SearchSource]?) {
+        guard isWebSearchEnabled,
+              !tavilyApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !query.isEmpty,
+              !TavilyService.shared.shouldSkipSearch(for: query) else {
+            return (nil, nil)
+        }
+        
+        let contextualQuery = buildContextualSearchQuery(currentQuery: query, history: history)
+        guard let result = try? await TavilyService.shared.search(
+            query: contextualQuery,
+            apiKey: tavilyApiKey,
+            depth: depth
+        ) else {
+            return (nil, nil)
+        }
+        
+        let ctx = result.context.isEmpty ? nil : result.context
+        let srcs = result.sources.isEmpty ? nil : result.sources
+        return (ctx, srcs)
+    }
+    
+    /// Вызов агента Консилиума с авто-повтором при 429 и fallback на openrouter/free при 404/429
     private func runCouncilAgent(
         messages: [ChatMessage],
         openRouterModel: String,
         roleInstruction: String
-    ) async throws -> String {
+    ) async throws -> (text: String, actualModelUsed: String) {
         let trimmedORKey = openRouterApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedORKey.isEmpty {
-            return try await OpenRouterService.shared.generateChatResponse(
-                messages: messages,
-                model: openRouterModel,
-                apiKey: trimmedORKey,
-                userProfile: userProfile,
-                extraSystemPrompt: roleInstruction
-            )
-        } else {
-            return try await GeminiService.shared.generateChatResponse(
+        guard !trimmedORKey.isEmpty else {
+            let reply = try await GeminiService.shared.generateChatResponse(
                 messages: messages,
                 model: selectedTextModel,
                 apiKey: geminiApiKey,
                 userProfile: userProfile,
                 extraSystemPrompt: roleInstruction
             )
+            return (reply, selectedTextModel)
         }
-    }
-    
-    private func shortModelLabel(_ modelID: String) -> String {
-        let raw = modelID.split(separator: "/").last.map(String.init) ?? modelID
-        return raw.replacingOccurrences(of: ":free", with: "")
+        
+        do {
+            let reply = try await OpenRouterService.shared.generateChatResponse(
+                messages: messages,
+                model: openRouterModel,
+                apiKey: trimmedORKey,
+                userProfile: userProfile,
+                extraSystemPrompt: roleInstruction
+            )
+            return (reply, openRouterModel)
+        } catch {
+            try Task.checkCancellation()
+            let rawError = error.localizedDescription.lowercased()
+            let isRetryable = rawError.contains("429") || rawError.contains("404") || rawError.contains("rate-limited") || rawError.contains("overloaded") || rawError.contains("no endpoints")
+            
+            guard isRetryable else { throw error }
+            
+            let waitSec = min(APIErrorMapper.extractRetrySeconds(from: error.localizedDescription) ?? 3, 15)
+            try await Task.sleep(nanoseconds: UInt64(waitSec) * 1_000_000_000)
+            
+            let fallbackModel = (openRouterModel.hasSuffix(":free") && openRouterModel != "openrouter/free")
+                ? "openrouter/free"
+                : openRouterModel
+            
+            let retryReply = try await OpenRouterService.shared.generateChatResponse(
+                messages: messages,
+                model: fallbackModel,
+                apiKey: trimmedORKey,
+                userProfile: userProfile,
+                extraSystemPrompt: roleInstruction
+            )
+            return (retryReply, fallbackModel)
+        }
     }
     
     // MARK: - Отправка сообщения
@@ -420,114 +504,204 @@ final class AppViewModel: ObservableObject {
         guard !text.isEmpty || !attachmentsToSend.isEmpty else { return }
         guard !isSending else { return }
         
+        // Фиксируем ID текущего диалога, чтобы ответ не ушёл в другой чат при переключении
+        let targetSessionID = currentSessionID
+        
         inputText = ""
         pendingAttachments.removeAll()
         isSending = true
-        defer { isSending = false }
+        councilStatusText = nil
+        defer {
+            isSending = false
+            councilStatusText = nil
+        }
         
         let userMsg = ChatMessage(
             role: .user,
             content: text.isEmpty ? "Проанализируй прикреплённые файлы." : text,
             attachments: attachmentsToSend.isEmpty ? nil : attachmentsToSend
         )
-        appendMessage(userMsg)
+        appendMessage(userMsg, to: targetSessionID)
         
-        let historyForContext = currentMessages
+        let historyForContext = sessions.first(where: { $0.id == targetSessionID })?.messages ?? currentMessages
         let dateInstruction = currentDateSystemInstruction()
         
         switch selectedMode {
         case .local:
             do {
+                if isWebSearchEnabled && !tavilyApiKey.isEmpty && !text.isEmpty && !TavilyService.shared.shouldSkipSearch(for: text) {
+                    councilStatusText = "🌐 Поиск актуальных фактов в сети..."
+                }
+                let search = await performOptionalWebSearch(query: text, history: historyForContext, depth: .basic)
+                councilStatusText = nil
+                
+                // Подклеиваем текстовые вложения к контексту для локальной модели
+                var combinedWebAndFilesContext = search.context ?? ""
+                let textAttachments = attachmentsToSend.compactMap { att -> String? in
+                    guard let txt = att.textContent, !txt.isEmpty else { return nil }
+                    return "Содержимое файла «\(att.fileName)»:\n\(String(txt.prefix(1500)))"
+                }
+                if !textAttachments.isEmpty {
+                    let filesBlock = textAttachments.joined(separator: "\n\n")
+                    combinedWebAndFilesContext = combinedWebAndFilesContext.isEmpty
+                        ? filesBlock
+                        : "\(combinedWebAndFilesContext)\n\n\(filesBlock)"
+                }
+                
                 let reply = try await LocalLLMService.shared.generateResponse(
                     messages: historyForContext,
-                    userProfile: userProfile
+                    userProfile: userProfile,
+                    webContext: combinedWebAndFilesContext.isEmpty ? nil : combinedWebAndFilesContext
                 )
-                appendMessage(ChatMessage(role: .assistant, content: reply, agentName: "Локальный ИИ"))
+                let activeLocalModel = LocalLLMService.shared.loadedModelName ?? "Локальный ИИ"
+                appendMessage(ChatMessage(
+                    role: .assistant,
+                    content: reply,
+                    agentName: activeLocalModel,
+                    sources: search.sources
+                ), to: targetSessionID)
             } catch {
-                appendMessage(ChatMessage(role: .assistant, content: "⚠️ \(error.localizedDescription)"))
+                appendMessage(ChatMessage(
+                    role: .assistant,
+                    content: "⚠️ \(APIErrorMapper.humanReadable(error))"
+                ), to: targetSessionID)
             }
             
         case .cloud:
             do {
-                var searchContext: String? = nil
-                var foundSources: [SearchSource]? = nil
-                
-                if isWebSearchEnabled && !tavilyApiKey.isEmpty && !text.isEmpty && !TavilyService.shared.shouldSkipSearch(for: text) {
-                    let contextualQuery = buildContextualSearchQuery(currentQuery: text, history: historyForContext)
-                    let searchResult = try await TavilyService.shared.search(
-                        query: contextualQuery,
-                        apiKey: tavilyApiKey,
-                        depth: tavilySearchDepth
-                    )
-                    if !searchResult.context.isEmpty {
-                        searchContext = searchResult.context
-                    }
-                    if !searchResult.sources.isEmpty {
-                        foundSources = searchResult.sources
-                    }
-                }
+                let search = await performOptionalWebSearch(query: text, history: historyForContext, depth: tavilySearchDepth)
                 
                 let reply = try await GeminiService.shared.generateChatResponse(
                     messages: historyForContext,
                     model: selectedTextModel,
                     apiKey: geminiApiKey,
                     userProfile: userProfile,
-                    searchContext: searchContext,
+                    searchContext: search.context,
                     extraSystemPrompt: dateInstruction
                 )
                 appendMessage(ChatMessage(
                     role: .assistant,
                     content: reply,
                     agentName: selectedTextModel,
-                    sources: foundSources
-                ))
+                    sources: search.sources
+                ), to: targetSessionID)
             } catch {
-                appendMessage(ChatMessage(role: .assistant, content: "⚠️ Ошибка: \(error.localizedDescription)"))
+                appendMessage(ChatMessage(
+                    role: .assistant,
+                    content: "⚠️ \(APIErrorMapper.humanReadable(error))"
+                ), to: targetSessionID)
             }
             
         case .council:
+            var savedArchitect: (text: String, actualModelUsed: String)? = nil
+            var savedCritic: (text: String, actualModelUsed: String)? = nil
+            
             do {
-                let useOR = !openRouterApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                // Шаг 0: При включённом поиске даём Консилиуму свежие факты из Tavily для фактчекинга
+                var searchContextBlock = ""
+                var foundSources: [SearchSource]? = nil
+                if isWebSearchEnabled && !tavilyApiKey.isEmpty && !text.isEmpty && !TavilyService.shared.shouldSkipSearch(for: text) {
+                    councilStatusText = "🌐 Сбор актуальных данных для Консилиума..."
+                    let search = await performOptionalWebSearch(query: text, history: historyForContext, depth: tavilySearchDepth)
+                    foundSources = search.sources
+                    if let ctx = search.context, !ctx.isEmpty {
+                        searchContextBlock = "\n\nАктуальные результаты поиска в интернете (используй для проверки фактов):\n\(ctx)"
+                    }
+                }
                 
-                let archLabel = useOR ? "🏛 Архитектор (\(shortModelLabel(councilArchitectModel)))" : "🏛 Архитектор"
-                let architectReply = try await runCouncilAgent(
+                // Шаг 1: Архитектор (работает под капотом)
+                councilStatusText = "🏛 Архитектор готовит базовое решение..."
+                let architectResult = try await runCouncilAgent(
                     messages: historyForContext,
                     openRouterModel: councilArchitectModel,
-                    roleInstruction: "\(dateInstruction)\nТы — Агент 1 (Архитектор). Дай глубокий, структурированный и практичный разбор задачи пользователя с учётом контекста диалога и вложений."
+                    roleInstruction: "\(dateInstruction)\(searchContextBlock)\nТы — Агент 1 (Архитектор). Дай глубокий, структурированный и практичный разбор задачи пользователя с учётом контекста диалога и вложений."
                 )
-                appendMessage(ChatMessage(role: .assistant, content: architectReply, agentName: archLabel))
+                savedArchitect = architectResult
                 
+                // Шаг 2: Критик (работает под капотом)
+                councilStatusText = "🔍 Критик проверяет факты и ищет слабые места..."
                 var criticHistory = historyForContext
-                criticHistory.append(ChatMessage(role: .assistant, content: "Мнение Архитектора:\n\(architectReply)"))
+                criticHistory.append(ChatMessage(role: .assistant, content: "Мнение Архитектора:\n\(architectResult.text)"))
                 criticHistory.append(ChatMessage(role: .user, content: "Проанализируй ответ Архитектора выше. Найди слабые места, риски, упущенные детали и предложи улучшения."))
                 
-                let critLabel = useOR ? "🔍 Критик (\(shortModelLabel(councilCriticModel)))" : "🔍 Критик"
-                let criticReply = try await runCouncilAgent(
+                let criticResult = try await runCouncilAgent(
                     messages: criticHistory,
                     openRouterModel: councilCriticModel,
-                    roleInstruction: "\(dateInstruction)\nТы — Агент 2 (Критик). Твоя задача — конструктивно выявить риски, ошибки и слепые зоны в предложении Архитектора."
+                    roleInstruction: "\(dateInstruction)\(searchContextBlock)\nТы — Агент 2 (Критик). Твоя задача — конструктивно выявить риски, ошибки и слепые зоны в предложении Архитектора."
                 )
-                appendMessage(ChatMessage(role: .assistant, content: criticReply, agentName: critLabel))
+                savedCritic = criticResult
                 
+                // Шаг 3: Синтезатор (единственный финальный ответ в чате)
+                councilStatusText = "⚡️ Синтезатор объединяет выводы в итоговый ответ..."
                 var synthHistory = historyForContext
-                synthHistory.append(ChatMessage(role: .assistant, content: "Архитектор:\n\(architectReply)\n\nКритик:\n\(criticReply)"))
-                synthHistory.append(ChatMessage(role: .user, content: "Объедини лучшие идеи Архитектора и замечания Критика в единый, выверенный финальный ответ."))
+                synthHistory.append(ChatMessage(role: .assistant, content: "Архитектор:\n\(architectResult.text)\n\nКритик:\n\(criticResult.text)"))
+                synthHistory.append(ChatMessage(role: .user, content: "Объедини лучшие идеи Архитектора и замечания Критика в единый, выверенный финальный ответ для пользователя, не упоминая внутреннюю кухню агентов без необходимости."))
                 
-                let synthLabel = useOR ? "⚡️ Синтезатор (\(shortModelLabel(councilSynthesizerModel)))" : "⚡️ Синтезатор (Итог)"
-                let finalReply = try await runCouncilAgent(
+                let finalResult = try await runCouncilAgent(
                     messages: synthHistory,
                     openRouterModel: councilSynthesizerModel,
-                    roleInstruction: "\(dateInstruction)\nТы — Агент 3 (Синтезатор). Сформируй окончательное, чёткое и максимально полезное решение для пользователя."
+                    roleInstruction: "\(dateInstruction)\(searchContextBlock)\nТы — Агент 3 (Синтезатор). Сформируй окончательное, чёткое и максимально полезное решение для пользователя."
                 )
-                appendMessage(ChatMessage(role: .assistant, content: finalReply, agentName: synthLabel))
+                
+                let thoughts = [
+                    ConsiliumAgentThought(
+                        roleTitle: "🏛 Архитектор",
+                        modelId: architectResult.actualModelUsed,
+                        content: architectResult.text
+                    ),
+                    ConsiliumAgentThought(
+                        roleTitle: "🔍 Критик",
+                        modelId: criticResult.actualModelUsed,
+                        content: criticResult.text
+                    )
+                ]
+                
+                appendMessage(ChatMessage(
+                    role: .assistant,
+                    content: finalResult.text,
+                    agentName: finalResult.actualModelUsed,
+                    sources: foundSources,
+                    consiliumThoughts: thoughts
+                ), to: targetSessionID)
             } catch {
-                appendMessage(ChatMessage(role: .assistant, content: "⚠️ Ошибка Консилиума: \(error.localizedDescription)"))
+                // Если Архитектор (и Критик) уже отработали, не теряем их результаты при сбое следующего шага
+                if let arch = savedArchitect {
+                    var partialThoughts = [
+                        ConsiliumAgentThought(
+                            roleTitle: "🏛 Архитектор",
+                            modelId: arch.actualModelUsed,
+                            content: arch.text
+                        )
+                    ]
+                    if let crit = savedCritic {
+                        partialThoughts.append(
+                            ConsiliumAgentThought(
+                                roleTitle: "🔍 Критик",
+                                modelId: crit.actualModelUsed,
+                                content: crit.text
+                            )
+                        )
+                    }
+                    let fallbackContent = "\(arch.text)\n\n---\n⚠️ *Финальный этап Консилиума прервался: \(APIErrorMapper.humanReadable(error)). Выше сохранён ответ Архитектора\(savedCritic != nil ? " и разбор Критика" : "").*"
+                    appendMessage(ChatMessage(
+                        role: .assistant,
+                        content: fallbackContent,
+                        agentName: arch.actualModelUsed,
+                        consiliumThoughts: partialThoughts
+                    ), to: targetSessionID)
+                } else {
+                    appendMessage(ChatMessage(
+                        role: .assistant,
+                        content: "⚠️ \(APIErrorMapper.humanReadable(error))"
+                    ), to: targetSessionID)
+                }
             }
         }
     }
     
     // MARK: - Медиа-студия
     func createImageInStudio() async {
+        guard !isGeneratingMedia else { return }
         let prompt = studioPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty else { return }
         isGeneratingMedia = true
@@ -544,11 +718,12 @@ final class AppViewModel: ObservableObject {
             )
             generatedImage = img
         } catch {
-            studioError = error.localizedDescription
+            studioError = APIErrorMapper.humanReadable(error)
         }
     }
     
     func createVideoInStudio() async {
+        guard !isGeneratingMedia else { return }
         let prompt = studioPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty else { return }
         isGeneratingMedia = true
@@ -565,7 +740,7 @@ final class AppViewModel: ObservableObject {
             )
             generatedVideoURL = url
         } catch {
-            studioError = error.localizedDescription
+            studioError = APIErrorMapper.humanReadable(error)
         }
     }
 }
