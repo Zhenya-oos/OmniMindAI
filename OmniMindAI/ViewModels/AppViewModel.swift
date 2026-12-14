@@ -39,6 +39,7 @@ final class AppViewModel: ObservableObject {
     // MARK: - API Ключи и Долгосрочная память
     @Published var geminiApiKey: String = ""
     @Published var tavilyApiKey: String = ""
+    @Published var openRouterApiKey: String = ""
     @Published var userProfile: String = ""
     
     // MARK: - Актуальные модели Google
@@ -61,6 +62,16 @@ final class AppViewModel: ObservableObject {
     ]
     @Published var isRefreshingModels: Bool = false
     @Published var modelsStatusMessage: String?
+    
+    // MARK: - OpenRouter и Консилиум (3 настраиваемые роли)
+    @Published var availableOpenRouterModels: [String] = OpenRouterService.defaultFreeModels + OpenRouterService.defaultProModels
+    @Published var isConnectingOpenRouter: Bool = false
+    @Published var openRouterStatusMessage: String?
+    
+    // По умолчанию стоят бесплатные модели (:free), чтобы Консилиум работал даже с $0 на балансе
+    @Published var councilArchitectModel: String = "google/gemma-3-27b-it:free"
+    @Published var councilCriticModel: String = "meta-llama/llama-3.3-70b-instruct:free"
+    @Published var councilSynthesizerModel: String = "qwen/qwen3-32b:free"
     
     // MARK: - Медиа-студия
     @Published var studioPrompt: String = ""
@@ -89,6 +100,7 @@ final class AppViewModel: ObservableObject {
     func loadSettings() {
         geminiApiKey = KeychainService.shared.read(for: .geminiAPIKey) ?? ""
         tavilyApiKey = KeychainService.shared.read(for: .tavilyAPIKey) ?? ""
+        openRouterApiKey = KeychainService.shared.read(for: .openRouterAPIKey) ?? ""
         userProfile = UserDefaults.standard.string(forKey: "omnimind_user_profile") ?? ""
         
         if let savedDepth = UserDefaults.standard.string(forKey: "omnimind_tavily_depth"),
@@ -113,15 +125,88 @@ final class AppViewModel: ObservableObject {
         if let savedVidList = UserDefaults.standard.stringArray(forKey: "omnimind_video_models_list"), !savedVidList.isEmpty {
             availableVideoModels = savedVidList
         }
+        
+        // Настройки ролей Консилиума
+        if let arch = UserDefaults.standard.string(forKey: "omnimind_council_architect"), !arch.isEmpty {
+            councilArchitectModel = arch
+        }
+        if let crit = UserDefaults.standard.string(forKey: "omnimind_council_critic"), !crit.isEmpty {
+            councilCriticModel = crit
+        }
+        if let synth = UserDefaults.standard.string(forKey: "omnimind_council_synthesizer"), !synth.isEmpty {
+            councilSynthesizerModel = synth
+        }
+        if let orList = UserDefaults.standard.stringArray(forKey: "omnimind_openrouter_models_list"), !orList.isEmpty {
+            availableOpenRouterModels = orList
+        }
     }
     
     func saveSettings() {
         KeychainService.shared.save(geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines), for: .geminiAPIKey)
         KeychainService.shared.save(tavilyApiKey.trimmingCharacters(in: .whitespacesAndNewlines), for: .tavilyAPIKey)
+        KeychainService.shared.save(openRouterApiKey.trimmingCharacters(in: .whitespacesAndNewlines), for: .openRouterAPIKey)
         UserDefaults.standard.set(userProfile, forKey: "omnimind_user_profile")
         UserDefaults.standard.set(selectedTextModel, forKey: "omnimind_text_model")
         UserDefaults.standard.set(selectedImageModel, forKey: "omnimind_image_model")
         UserDefaults.standard.set(selectedVideoModel, forKey: "omnimind_video_model")
+        UserDefaults.standard.set(councilArchitectModel, forKey: "omnimind_council_architect")
+        UserDefaults.standard.set(councilCriticModel, forKey: "omnimind_council_critic")
+        UserDefaults.standard.set(councilSynthesizerModel, forKey: "omnimind_council_synthesizer")
+    }
+    
+    // MARK: - OpenRouter OAuth PKCE и пресеты Консилиума
+    func connectOpenRouterInOneClick() async {
+        isConnectingOpenRouter = true
+        openRouterStatusMessage = nil
+        defer { isConnectingOpenRouter = false }
+        
+        do {
+            let key = try await OpenRouterService.shared.authenticateWithPKCE()
+            openRouterApiKey = key
+            saveSettings()
+            openRouterStatusMessage = "OpenRouter успешно подключён! Ключ сохранён в Keychain."
+            await refreshOpenRouterModels()
+        } catch {
+            openRouterStatusMessage = "Ошибка входа: \(error.localizedDescription)"
+        }
+    }
+    
+    func disconnectOpenRouter() {
+        openRouterApiKey = ""
+        KeychainService.shared.delete(for: .openRouterAPIKey)
+        openRouterStatusMessage = "OpenRouter отключён."
+    }
+    
+    func refreshOpenRouterModels() async {
+        isConnectingOpenRouter = true
+        defer { isConnectingOpenRouter = false }
+        
+        do {
+            let fetched = try await OpenRouterService.shared.fetchAvailableModels()
+            if !fetched.isEmpty {
+                availableOpenRouterModels = fetched
+                UserDefaults.standard.set(fetched, forKey: "omnimind_openrouter_models_list")
+                openRouterStatusMessage = "Загружено \(fetched.count) моделей OpenRouter (бесплатные :free в начале списка)."
+            }
+        } catch {
+            openRouterStatusMessage = "Ошибка загрузки моделей: \(error.localizedDescription)"
+        }
+    }
+    
+    func applyFreeCouncilPreset() {
+        councilArchitectModel = "google/gemma-3-27b-it:free"
+        councilCriticModel = "meta-llama/llama-3.3-70b-instruct:free"
+        councilSynthesizerModel = "qwen/qwen3-32b:free"
+        saveSettings()
+        openRouterStatusMessage = "Установлен бесплатный состав ($0): Gemma 3 + Llama 3.3 + Qwen 3."
+    }
+    
+    func applyProCouncilPreset() {
+        councilArchitectModel = "google/gemini-2.5-pro"
+        councilCriticModel = "anthropic/claude-3.7-sonnet"
+        councilSynthesizerModel = "openai/gpt-4o"
+        saveSettings()
+        openRouterStatusMessage = "Установлен Pro-состав: Gemini 2.5 Pro + Claude 3.7 Sonnet + GPT-4o."
     }
     
     func refreshGoogleModels() async {
@@ -285,7 +370,6 @@ final class AppViewModel: ObservableObject {
     
     private func buildContextualSearchQuery(currentQuery: String, history: [ChatMessage]) -> String {
         let trimmed = currentQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Если запрос короткий уточняющий (например: "А сколько стоит?", "Когда выйдет?") и есть прошлый вопрос пользователя
         let previousUserMessages = history.filter { $0.role == .user }
         if trimmed.count < 45, previousUserMessages.count >= 2 {
             let previousTopic = previousUserMessages[previousUserMessages.count - 2].content
@@ -296,6 +380,37 @@ final class AppViewModel: ObservableObject {
             }
         }
         return trimmed
+    }
+    
+    /// Универсальный вызов агента Консилиума: через OpenRouter (если подключён) или через Google AI Studio (резерв)
+    private func runCouncilAgent(
+        messages: [ChatMessage],
+        openRouterModel: String,
+        roleInstruction: String
+    ) async throws -> String {
+        let trimmedORKey = openRouterApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedORKey.isEmpty {
+            return try await OpenRouterService.shared.generateChatResponse(
+                messages: messages,
+                model: openRouterModel,
+                apiKey: trimmedORKey,
+                userProfile: userProfile,
+                extraSystemPrompt: roleInstruction
+            )
+        } else {
+            return try await GeminiService.shared.generateChatResponse(
+                messages: messages,
+                model: selectedTextModel,
+                apiKey: geminiApiKey,
+                userProfile: userProfile,
+                extraSystemPrompt: roleInstruction
+            )
+        }
+    }
+    
+    private func shortModelLabel(_ modelID: String) -> String {
+        let raw = modelID.split(separator: "/").last.map(String.init) ?? modelID
+        return raw.replacingOccurrences(of: ":free", with: "")
     }
     
     // MARK: - Отправка сообщения
@@ -372,40 +487,39 @@ final class AppViewModel: ObservableObject {
             
         case .council:
             do {
-                let architectReply = try await GeminiService.shared.generateChatResponse(
+                let useOR = !openRouterApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                
+                let archLabel = useOR ? "🏛 Архитектор (\(shortModelLabel(councilArchitectModel)))" : "🏛 Архитектор"
+                let architectReply = try await runCouncilAgent(
                     messages: historyForContext,
-                    model: selectedTextModel,
-                    apiKey: geminiApiKey,
-                    userProfile: userProfile,
-                    extraSystemPrompt: "\(dateInstruction)\nТы — Агент 1 (Архитектор). Дай глубокий, структурированный и практичный разбор задачи пользователя с учётом контекста диалога и вложений."
+                    openRouterModel: councilArchitectModel,
+                    roleInstruction: "\(dateInstruction)\nТы — Агент 1 (Архитектор). Дай глубокий, структурированный и практичный разбор задачи пользователя с учётом контекста диалога и вложений."
                 )
-                appendMessage(ChatMessage(role: .assistant, content: architectReply, agentName: "🏛 Архитектор"))
+                appendMessage(ChatMessage(role: .assistant, content: architectReply, agentName: archLabel))
                 
                 var criticHistory = historyForContext
                 criticHistory.append(ChatMessage(role: .assistant, content: "Мнение Архитектора:\n\(architectReply)"))
                 criticHistory.append(ChatMessage(role: .user, content: "Проанализируй ответ Архитектора выше. Найди слабые места, риски, упущенные детали и предложи улучшения."))
                 
-                let criticReply = try await GeminiService.shared.generateChatResponse(
+                let critLabel = useOR ? "🔍 Критик (\(shortModelLabel(councilCriticModel)))" : "🔍 Критик"
+                let criticReply = try await runCouncilAgent(
                     messages: criticHistory,
-                    model: selectedTextModel,
-                    apiKey: geminiApiKey,
-                    userProfile: userProfile,
-                    extraSystemPrompt: "\(dateInstruction)\nТы — Агент 2 (Критик). Твоя задача — конструктивно выявить риски, ошибки и слепые зоны в предложении Архитектора."
+                    openRouterModel: councilCriticModel,
+                    roleInstruction: "\(dateInstruction)\nТы — Агент 2 (Критик). Твоя задача — конструктивно выявить риски, ошибки и слепые зоны в предложении Архитектора."
                 )
-                appendMessage(ChatMessage(role: .assistant, content: criticReply, agentName: "🔍 Критик"))
+                appendMessage(ChatMessage(role: .assistant, content: criticReply, agentName: critLabel))
                 
                 var synthHistory = historyForContext
                 synthHistory.append(ChatMessage(role: .assistant, content: "Архитектор:\n\(architectReply)\n\nКритик:\n\(criticReply)"))
                 synthHistory.append(ChatMessage(role: .user, content: "Объедини лучшие идеи Архитектора и замечания Критика в единый, выверенный финальный ответ."))
                 
-                let finalReply = try await GeminiService.shared.generateChatResponse(
+                let synthLabel = useOR ? "⚡️ Синтезатор (\(shortModelLabel(councilSynthesizerModel)))" : "⚡️ Синтезатор (Итог)"
+                let finalReply = try await runCouncilAgent(
                     messages: synthHistory,
-                    model: selectedTextModel,
-                    apiKey: geminiApiKey,
-                    userProfile: userProfile,
-                    extraSystemPrompt: "\(dateInstruction)\nТы — Агент 3 (Синтезатор). Сформируй окончательное, чёткое и максимально полезное решение для пользователя."
+                    openRouterModel: councilSynthesizerModel,
+                    roleInstruction: "\(dateInstruction)\nТы — Агент 3 (Синтезатор). Сформируй окончательное, чёткое и максимально полезное решение для пользователя."
                 )
-                appendMessage(ChatMessage(role: .assistant, content: finalReply, agentName: "⚡️ Синтезатор (Итог)"))
+                appendMessage(ChatMessage(role: .assistant, content: finalReply, agentName: synthLabel))
             } catch {
                 appendMessage(ChatMessage(role: .assistant, content: "⚠️ Ошибка Консилиума: \(error.localizedDescription)"))
             }
