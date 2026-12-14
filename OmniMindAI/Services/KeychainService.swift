@@ -1,5 +1,8 @@
 import Foundation
 import Security
+import AuthenticationServices
+import CryptoKit
+import UIKit
 
 final class KeychainService {
     static let shared = KeychainService()
@@ -50,5 +53,215 @@ final class KeychainService {
             kSecAttrAccount as String: key.rawValue
         ]
         SecItemDelete(query as CFDictionary)
+    }
+}
+
+// MARK: - OpenRouter Service (OAuth PKCE в 1 клик + Мульти-Консилиум)
+@MainActor
+final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextProviding {
+    static let shared = OpenRouterService()
+    private override init() { super.init() }
+    
+    private var authSession: ASWebAuthenticationSession?
+    
+    static let defaultFreeModels: [String] = [
+        "openrouter/free",
+        "google/gemma-3-27b-it:free",
+        "meta-llama/llama-3.3-70b-instruct:free",
+        "qwen/qwen3-32b:free",
+        "deepseek/deepseek-r1:free"
+    ]
+    
+    static let defaultProModels: [String] = [
+        "google/gemini-2.5-pro",
+        "openai/gpt-4o",
+        "anthropic/claude-3.7-sonnet"
+    ]
+    
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        let scenes = UIApplication.shared.connectedScenes
+        let windowScene = scenes.first { $0.activationState == .foregroundActive } as? UIWindowScene
+            ?? scenes.first as? UIWindowScene
+        return windowScene?.windows.first { $0.isKeyWindow } ?? ASPresentationAnchor()
+    }
+    
+    // MARK: - OAuth PKCE Авторизация в 1 клик
+    func authenticateWithPKCE() async throws -> String {
+        let verifier = generateCodeVerifier()
+        let challenge = generateCodeChallenge(from: verifier)
+        let callbackScheme = "omnimind"
+        let callbackURL = "\(callbackScheme)://openrouter-callback"
+        
+        var components = URLComponents(string: "https://openrouter.ai/auth")!
+        components.queryItems = [
+            URLQueryItem(name: "callback_url", value: callbackURL),
+            URLQueryItem(name: "code_challenge", value: challenge),
+            URLQueryItem(name: "code_challenge_method", value: "S256")
+        ]
+        
+        guard let authURL = components.url else {
+            throw NSError(domain: "OpenRouter", code: -1, userInfo: [NSLocalizedDescriptionKey: "Не удалось сформировать ссылку авторизации."])
+        }
+        
+        let authCode: String = try await withCheckedThrowingContinuation { continuation in
+            let session = ASWebAuthenticationSession(
+                url: authURL,
+                callbackURLScheme: callbackScheme
+            ) { returnedURL, error in
+                if let error = error {
+                    continuation.resume(throwing: error)
+                    return
+                }
+                guard let url = returnedURL,
+                      let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+                      let code = items.first(where: { $0.name == "code" })?.value,
+                      !code.isEmpty else {
+                    continuation.resume(throwing: NSError(
+                        domain: "OpenRouter",
+                        code: -2,
+                        userInfo: [NSLocalizedDescriptionKey: "OpenRouter не вернул код авторизации."]
+                    ))
+                    return
+                }
+                continuation.resume(returning: code)
+            }
+            session.presentationContextProvider = self
+            session.prefersEphemeralWebBrowserSession = false
+            self.authSession = session
+            session.start()
+        }
+        
+        let exchangeURL = URL(string: "https://openrouter.ai/api/v1/auth/keys")!
+        var req = URLRequest(url: exchangeURL)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        
+        let payload: [String: String] = [
+            "code": authCode,
+            "code_verifier": verifier,
+            "code_challenge_method": "S256"
+        ]
+        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let apiKey = json["key"] as? String, !apiKey.isEmpty else {
+            let errText = String(data: data, encoding: .utf8) ?? "Ошибка обмена ключа OpenRouter"
+            throw NSError(domain: "OpenRouter", code: -3, userInfo: [NSLocalizedDescriptionKey: errText])
+        }
+        
+        return apiKey
+    }
+    
+    private func generateCodeVerifier() -> String {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        return Data(bytes).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+    
+    private func generateCodeChallenge(from verifier: String) -> String {
+        let data = Data(verifier.utf8)
+        let hash = SHA256.hash(data: data)
+        return Data(hash).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+    
+    // MARK: - Загрузка актуального списка моделей OpenRouter (бесплатные :free сверху)
+    func fetchAvailableModels() async throws -> [String] {
+        let url = URL(string: "https://openrouter.ai/api/v1/models")!
+        let (data, response) = try await URLSession.shared.data(from: url)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = json["data"] as? [[String: Any]] else {
+            throw NSError(domain: "OpenRouter", code: 500, userInfo: [NSLocalizedDescriptionKey: "Не удалось загрузить каталог моделей OpenRouter."])
+        }
+        
+        var freeIDs: [String] = ["openrouter/free"]
+        var paidIDs: [String] = []
+        
+        for item in list {
+            guard let id = item["id"] as? String else { continue }
+            if id.hasSuffix(":free") {
+                freeIDs.append(id)
+            } else if id.hasPrefix("google/") || id.hasPrefix("openai/") || id.hasPrefix("anthropic/") || id.hasPrefix("deepseek/") || id.hasPrefix("qwen/") || id.hasPrefix("meta-llama/") {
+                paidIDs.append(id)
+            }
+        }
+        
+        return Array(Set(freeIDs)).sorted() + Array(Set(paidIDs)).sorted()
+    }
+    
+    // MARK: - Генерация ответа через OpenRouter (Chat Completions API)
+    func generateChatResponse(
+        messages: [ChatMessage],
+        model: String,
+        apiKey: String,
+        userProfile: String,
+        extraSystemPrompt: String? = nil
+    ) async throws -> String {
+        guard !apiKey.isEmpty else {
+            throw NSError(domain: "OpenRouter", code: 401, userInfo: [NSLocalizedDescriptionKey: "Не задан OpenRouter API Key."])
+        }
+        
+        let url = URL(string: "https://openrouter.ai/api/v1/chat/completions")!
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.setValue("OmniMind AI iOS", forHTTPHeaderField: "X-Title")
+        request.timeoutInterval = 60
+        
+        var systemPrompt = "Ты — полезный ИИ-ассистент OmniMind AI. Отвечай чётко, структурированно и на языке пользователя."
+        let trimmedProfile = userProfile.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedProfile.isEmpty {
+            systemPrompt += "\nИнформация о пользователе: \(trimmedProfile)"
+        }
+        if let extra = extraSystemPrompt, !extra.isEmpty {
+            systemPrompt += "\n\(extra)"
+        }
+        
+        var apiMessages: [[String: String]] = [
+            ["role": "system", "content": systemPrompt]
+        ]
+        
+        for msg in messages.suffix(10) {
+            let role = msg.role == .user ? "user" : "assistant"
+            apiMessages.append(["role": role, "content": msg.content])
+        }
+        
+        let body: [String: Any] = [
+            "model": model,
+            "messages": apiMessages
+        ]
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw NSError(domain: "OpenRouter", code: 500, userInfo: [NSLocalizedDescriptionKey: "Нет ответа от OpenRouter."])
+        }
+        
+        if !(200...299).contains(http.statusCode) {
+            if http.statusCode == 402 {
+                throw NSError(domain: "OpenRouter", code: 402, userInfo: [NSLocalizedDescriptionKey: "Недостаточно средств на балансе OpenRouter для модели \(model). Выбери бесплатную модель с суффиксом :free в Настройках."])
+            }
+            let errText = String(data: data, encoding: .utf8) ?? "Ошибка OpenRouter (\(http.statusCode))"
+            throw NSError(domain: "OpenRouter", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: errText])
+        }
+        
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let choices = json["choices"] as? [[String: Any]],
+              let first = choices.first,
+              let message = first["message"] as? [String: Any],
+              let content = message["content"] as? String else {
+            throw NSError(domain: "OpenRouter", code: 500, userInfo: [NSLocalizedDescriptionKey: "Некорректный формат ответа OpenRouter."])
+        }
+        
+        return content.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
