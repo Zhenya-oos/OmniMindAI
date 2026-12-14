@@ -17,9 +17,22 @@ final class AppViewModel: ObservableObject {
     }
     
     // MARK: - Режим работы и ввод
-    @Published var selectedMode: AIMode = .cloud
+    @Published var selectedMode: AIMode = .cloud {
+        didSet {
+            if selectedMode == .local {
+                Task {
+                    await LocalLLMService.shared.autoLoadLastModelIfNeeded()
+                }
+            }
+        }
+    }
     @Published var inputText: String = ""
     @Published var isWebSearchEnabled: Bool = true
+    @Published var tavilySearchDepth: TavilySearchDepth = .basic {
+        didSet {
+            UserDefaults.standard.set(tavilySearchDepth.rawValue, forKey: "omnimind_tavily_depth")
+        }
+    }
     @Published var isSending: Bool = false
     @Published var pendingAttachments: [ChatAttachment] = []
     
@@ -65,6 +78,11 @@ final class AppViewModel: ObservableObject {
     init() {
         loadSettings()
         loadSessions()
+        if selectedMode == .local {
+            Task {
+                await LocalLLMService.shared.autoLoadLastModelIfNeeded()
+            }
+        }
     }
     
     // MARK: - Настройки и KeychainService
@@ -73,6 +91,10 @@ final class AppViewModel: ObservableObject {
         tavilyApiKey = KeychainService.shared.read(for: .tavilyAPIKey) ?? ""
         userProfile = UserDefaults.standard.string(forKey: "omnimind_user_profile") ?? ""
         
+        if let savedDepth = UserDefaults.standard.string(forKey: "omnimind_tavily_depth"),
+           let parsedDepth = TavilySearchDepth(rawValue: savedDepth) {
+            tavilySearchDepth = parsedDepth
+        }
         if let savedText = UserDefaults.standard.string(forKey: "omnimind_text_model"), !savedText.isEmpty {
             selectedTextModel = savedText
         }
@@ -253,6 +275,29 @@ final class AppViewModel: ObservableObject {
         pendingAttachments.removeAll { $0.id == attachment.id }
     }
     
+    // MARK: - Вспомогательные хелперы времени и контекста поиска
+    private func currentDateSystemInstruction() -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "ru_RU")
+        formatter.dateFormat = "EEEE, d MMMM yyyy 'г.', HH:mm (zzzz)"
+        return "Текущие дата и время на устройстве пользователя: \(formatter.string(from: Date())). Ориентируйся на эту дату как на «сегодня»."
+    }
+    
+    private func buildContextualSearchQuery(currentQuery: String, history: [ChatMessage]) -> String {
+        let trimmed = currentQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Если запрос короткий уточняющий (например: "А сколько стоит?", "Когда выйдет?") и есть прошлый вопрос пользователя
+        let previousUserMessages = history.filter { $0.role == .user }
+        if trimmed.count < 45, previousUserMessages.count >= 2 {
+            let previousTopic = previousUserMessages[previousUserMessages.count - 2].content
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !previousTopic.isEmpty && !TavilyService.shared.shouldSkipSearch(for: previousTopic) {
+                let shortTopic = String(previousTopic.prefix(120))
+                return "\(shortTopic) — \(trimmed)"
+            }
+        }
+        return trimmed
+    }
+    
     // MARK: - Отправка сообщения
     func sendMessage() async {
         let text = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -273,6 +318,7 @@ final class AppViewModel: ObservableObject {
         appendMessage(userMsg)
         
         let historyForContext = currentMessages
+        let dateInstruction = currentDateSystemInstruction()
         
         switch selectedMode {
         case .local:
@@ -291,8 +337,13 @@ final class AppViewModel: ObservableObject {
                 var searchContext: String? = nil
                 var foundSources: [SearchSource]? = nil
                 
-                if isWebSearchEnabled && !tavilyApiKey.isEmpty && !text.isEmpty {
-                    let searchResult = try await TavilyService.shared.search(query: text, apiKey: tavilyApiKey)
+                if isWebSearchEnabled && !tavilyApiKey.isEmpty && !text.isEmpty && !TavilyService.shared.shouldSkipSearch(for: text) {
+                    let contextualQuery = buildContextualSearchQuery(currentQuery: text, history: historyForContext)
+                    let searchResult = try await TavilyService.shared.search(
+                        query: contextualQuery,
+                        apiKey: tavilyApiKey,
+                        depth: tavilySearchDepth
+                    )
                     if !searchResult.context.isEmpty {
                         searchContext = searchResult.context
                     }
@@ -306,7 +357,8 @@ final class AppViewModel: ObservableObject {
                     model: selectedTextModel,
                     apiKey: geminiApiKey,
                     userProfile: userProfile,
-                    searchContext: searchContext
+                    searchContext: searchContext,
+                    extraSystemPrompt: dateInstruction
                 )
                 appendMessage(ChatMessage(
                     role: .assistant,
@@ -325,7 +377,7 @@ final class AppViewModel: ObservableObject {
                     model: selectedTextModel,
                     apiKey: geminiApiKey,
                     userProfile: userProfile,
-                    extraSystemPrompt: "Ты — Агент 1 (Архитектор). Дай глубокий, структурированный и практичный разбор задачи пользователя с учётом контекста диалога и вложений."
+                    extraSystemPrompt: "\(dateInstruction)\nТы — Агент 1 (Архитектор). Дай глубокий, структурированный и практичный разбор задачи пользователя с учётом контекста диалога и вложений."
                 )
                 appendMessage(ChatMessage(role: .assistant, content: architectReply, agentName: "🏛 Архитектор"))
                 
@@ -338,7 +390,7 @@ final class AppViewModel: ObservableObject {
                     model: selectedTextModel,
                     apiKey: geminiApiKey,
                     userProfile: userProfile,
-                    extraSystemPrompt: "Ты — Агент 2 (Критик). Твоя задача — конструктивно выявить риски, ошибки и слепые зоны в предложении Архитектора."
+                    extraSystemPrompt: "\(dateInstruction)\nТы — Агент 2 (Критик). Твоя задача — конструктивно выявить риски, ошибки и слепые зоны в предложении Архитектора."
                 )
                 appendMessage(ChatMessage(role: .assistant, content: criticReply, agentName: "🔍 Критик"))
                 
@@ -351,7 +403,7 @@ final class AppViewModel: ObservableObject {
                     model: selectedTextModel,
                     apiKey: geminiApiKey,
                     userProfile: userProfile,
-                    extraSystemPrompt: "Ты — Агент 3 (Синтезатор). Сформируй окончательное, чёткое и максимально полезное решение для пользователя."
+                    extraSystemPrompt: "\(dateInstruction)\nТы — Агент 3 (Синтезатор). Сформируй окончательное, чёткое и максимально полезное решение для пользователя."
                 )
                 appendMessage(ChatMessage(role: .assistant, content: finalReply, agentName: "⚡️ Синтезатор (Итог)"))
             } catch {
