@@ -18,6 +18,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
     private var llm: LLM?
     private var downloadTask: URLSessionDownloadTask?
     private var activeDestinationURL: URL?
+    private let lastModelDefaultsKey = "OmniMind.lastLoadedLocalModel"
     
     private lazy var urlSession: URLSession = {
         let config = URLSessionConfiguration.default
@@ -168,6 +169,12 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
     
     // MARK: - Импорт и удаление .gguf
     func importModel(from sourceURL: URL) throws {
+        guard sourceURL.pathExtension.lowercased() == "gguf" else {
+            throw NSError(domain: "LocalLLM", code: 415, userInfo: [
+                NSLocalizedDescriptionKey: "Поддерживаются только файлы моделей в формате .gguf"
+            ])
+        }
+        
         let accessed = sourceURL.startAccessingSecurityScopedResource()
         defer {
             if accessed { sourceURL.stopAccessingSecurityScopedResource() }
@@ -184,11 +191,34 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         if loadedModelName == fileName {
             unloadModel()
         }
+        if UserDefaults.standard.string(forKey: lastModelDefaultsKey) == fileName {
+            UserDefaults.standard.removeObject(forKey: lastModelDefaultsKey)
+        }
         let url = modelsDirectory.appendingPathComponent(fileName)
         try? FileManager.default.removeItem(at: url)
     }
     
-    // MARK: - Загрузка в ОЗУ (Metal GPU) и генерация
+    // MARK: - Автоподбор шаблона чата под архитектуру GGUF
+    private func detectTemplate(for fileName: String, systemPrompt: String) -> Template {
+        let lower = fileName.lowercased()
+        
+        if lower.contains("gemma") {
+            // Gemma 2 / 3 / 4 использует <start_of_turn> / <end_of_turn>
+            return .gemma
+        } else if lower.contains("llama-3") || lower.contains("llama3") || lower.contains("llama_3") {
+            // Llama 3 / 3.1 / 3.2 / 3.3 использует <|start_header_id|> / <|eot_id|>
+            return .llama(systemPrompt)
+        } else if lower.contains("mistral") || lower.contains("mixtral") {
+            return .mistral
+        } else if lower.contains("alpaca") {
+            return .alpaca(systemPrompt)
+        } else {
+            // Qwen 2.5 / Qwen 3 / DeepSeek / Yi / Phi используют ChatML (<|im_start|> / <|im_end|>)
+            return .chatML(systemPrompt)
+        }
+    }
+    
+    // MARK: - Загрузка в ОЗУ (Metal GPU) и автоподгрузка
     func loadModel(fileName: String) async throws {
         let url = modelsDirectory.appendingPathComponent(fileName)
         guard FileManager.default.fileExists(atPath: url.path) else {
@@ -197,13 +227,27 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         
         unloadModel()
         
-        guard let instance = LLM(from: url) else {
+        let defaultSystem = "Ты — полезный офлайн-ассистент OmniMind AI на iPhone. Отвечай чётко, по делу и на языке пользователя."
+        let template = detectTemplate(for: fileName, systemPrompt: defaultSystem)
+        
+        guard let instance = LLM(from: url, template: template) else {
             throw NSError(domain: "LocalLLM", code: 500, userInfo: [NSLocalizedDescriptionKey: "Не удалось инициализировать GGUF-модель. Возможно, не хватает свободной ОЗУ или файл повреждён."])
         }
         
         self.llm = instance
         self.loadedModelName = fileName
         self.isModelLoaded = true
+        UserDefaults.standard.set(fileName, forKey: lastModelDefaultsKey)
+    }
+    
+    func autoLoadLastModelIfNeeded() async {
+        guard !isModelLoaded, llm == nil else { return }
+        if let saved = UserDefaults.standard.string(forKey: lastModelDefaultsKey),
+           isModelDownloaded(saved) {
+            try? await loadModel(fileName: saved)
+        } else if let firstAvailable = listDownloadedModels().first {
+            try? await loadModel(fileName: firstAvailable)
+        }
     }
     
     func unloadModel() {
@@ -212,27 +256,52 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         isModelLoaded = false
     }
     
+    // MARK: - Генерация ответа
     func generateResponse(messages: [ChatMessage], userProfile: String) async throws -> String {
-        guard let llm = llm else {
+        if llm == nil {
+            await autoLoadLastModelIfNeeded()
+        }
+        guard let llm = llm, let fileName = loadedModelName else {
             throw NSError(domain: "LocalLLM", code: 400, userInfo: [NSLocalizedDescriptionKey: "Локальная модель не загружена. Откройте вкладку «Модели» и нажмите «Загрузить»."])
         }
         
-        var systemText = "Ты — полезный офлайн-ассистент OmniMind AI на iPhone. Отвечай чётко, по делу и на языке пользователя."
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "ru_RU")
+        formatter.dateFormat = "EEEE, d MMMM yyyy 'г.', HH:mm"
+        let currentDateString = formatter.string(from: Date())
+        
+        var systemText = """
+        Ты — полезный офлайн-ассистент OmniMind AI на iPhone. Отвечай чётко, по делу и на языке пользователя.
+        Текущие дата и время на устройстве пользователя: \(currentDateString).
+        """
         let trimmedProfile = userProfile.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedProfile.isEmpty {
             systemText += "\nИнформация о пользователе: \(trimmedProfile)"
         }
         
-        let recentMessages = messages.suffix(6)
-        var promptBuilder = "<|im_start|>system\n\(systemText)<|im_end|>\n"
-        for msg in recentMessages {
-            let roleTag = msg.role == .user ? "user" : "assistant"
-            promptBuilder += "<|im_start|>\(roleTag)\n\(msg.content)<|im_end|>\n"
-        }
-        promptBuilder += "<|im_start|>assistant\n"
+        // Обновляем шаблон и историю диалога в экземпляре LLM под текущую модель
+        llm.template = detectTemplate(for: fileName, systemPrompt: systemText)
         
-        await llm.respond(to: promptBuilder)
-        let cleaned = llm.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        let allExceptLast = messages.dropLast()
+        let recentHistory = allExceptLast.suffix(6)
+        llm.history = recentHistory.map { msg in
+            Chat(role: msg.role == .user ? .user : .bot, content: msg.content)
+        }
+        
+        guard let lastUserMessage = messages.last(where: { $0.role == .user })?.content else {
+            return "Пустой запрос."
+        }
+        
+        await llm.respond(to: lastUserMessage)
+        
+        var cleaned = llm.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stopArtifacts = ["<|im_end|>", "<|eot_id|>", "<end_of_turn>", "</s>", "<|endoftext|>"]
+        for tag in stopArtifacts {
+            if cleaned.hasSuffix(tag) {
+                cleaned = String(cleaned.dropLast(tag.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        
         return cleaned.isEmpty ? "Локальная модель не вернула текст. Попробуйте переформулировать запрос." : cleaned
     }
 }
