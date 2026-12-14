@@ -24,11 +24,23 @@ struct ChatView: View {
                 .padding(.horizontal)
                 .padding(.top, 8)
                 
-                // Тумблер живого поиска Tavily (только для облачного режима)
+                // Тумблер живого поиска Tavily + выбор глубины 1x / 2x (только для облачного режима)
                 if appState.selectedMode == .cloud {
-                    Toggle(isOn: $appState.isWebSearchEnabled) {
-                        Label("Живой поиск в интернете (Tavily)", systemImage: "globe")
-                            .font(.subheadline)
+                    HStack(spacing: 10) {
+                        Toggle(isOn: $appState.isWebSearchEnabled) {
+                            Label("Живой поиск (Tavily)", systemImage: "globe")
+                                .font(.subheadline)
+                        }
+                        
+                        if appState.isWebSearchEnabled {
+                            Picker("Глубина поиска", selection: $appState.tavilySearchDepth) {
+                                ForEach(TavilySearchDepth.allCases) { depth in
+                                    Text(depth.shortLabel).tag(depth)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .frame(width: 92)
+                        }
                     }
                     .padding(.horizontal)
                     .padding(.vertical, 8)
@@ -38,40 +50,65 @@ struct ChatView: View {
                 
                 // Лента сообщений текущего диалога
                 ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(spacing: 12) {
-                            if appState.currentMessages.isEmpty {
-                                emptyStateView
-                            } else {
-                                ForEach(appState.currentMessages) { message in
-                                    MessageBubbleView(message: message)
-                                        .id(message.id)
+                    ZStack(alignment: .bottomTrailing) {
+                        ScrollView {
+                            LazyVStack(spacing: 12) {
+                                if appState.currentMessages.isEmpty {
+                                    emptyStateView
+                                } else {
+                                    ForEach(appState.currentMessages) { message in
+                                        MessageBubbleView(message: message)
+                                            .id(message.id)
+                                    }
+                                }
+                                
+                                if appState.isSending {
+                                    HStack(spacing: 8) {
+                                        ProgressView()
+                                        Text(appState.selectedMode == .council ? "Консилиум ИИ обсуждает задачу..." : "OmniMind AI думает...")
+                                            .font(.caption)
+                                            .foregroundColor(.secondary)
+                                        Spacer()
+                                    }
+                                    .padding(.horizontal)
+                                    .id("loading_indicator")
                                 }
                             }
-                            
-                            if appState.isSending {
-                                HStack(spacing: 8) {
-                                    ProgressView()
-                                    Text(appState.selectedMode == .council ? "Консилиум ИИ обсуждает задачу..." : "OmniMind AI думает...")
-                                        .font(.caption)
-                                        .foregroundColor(.secondary)
-                                    Spacer()
+                            .padding()
+                        }
+                        .scrollDismissesKeyboard(.interactively)
+                        .onTapGesture {
+                            isInputFocused = false
+                        }
+                        .onChange(of: appState.currentMessages.count) { _, _ in
+                            guard let lastMsg = appState.currentMessages.last else { return }
+                            withAnimation(.easeOut(duration: 0.25)) {
+                                if lastMsg.role == .user {
+                                    // При отправке вопроса прокручиваем вниз к индикатору ожидания
+                                    proxy.scrollTo(lastMsg.id, anchor: .bottom)
+                                } else {
+                                    // При ответе ИИ ставим фокус на НАЧАЛО ответа, чтобы читать сверху вниз
+                                    proxy.scrollTo(lastMsg.id, anchor: .top)
                                 }
-                                .padding(.horizontal)
-                                .id("loading_indicator")
                             }
                         }
-                        .padding()
-                    }
-                    .scrollDismissesKeyboard(.interactively)
-                    .onTapGesture {
-                        isInputFocused = false
-                    }
-                    .onChange(of: appState.currentMessages.count) { _, _ in
-                        if let lastID = appState.currentMessages.last?.id {
-                            withAnimation {
-                                proxy.scrollTo(lastID, anchor: .bottom)
+                        
+                        // Кнопка быстрого перехода в самый низ диалога
+                        if !appState.currentMessages.isEmpty {
+                            Button {
+                                if let lastID = appState.currentMessages.last?.id {
+                                    withAnimation {
+                                        proxy.scrollTo(lastID, anchor: .bottom)
+                                    }
+                                }
+                            } label: {
+                                Image(systemName: "arrow.down.circle.fill")
+                                    .font(.title2)
+                                    .foregroundStyle(.secondary, Color(.systemBackground))
+                                    .shadow(radius: 2)
                             }
+                            .padding(.trailing, 14)
+                            .padding(.bottom, 10)
                         }
                     }
                 }
@@ -293,6 +330,27 @@ struct MessageBubbleView: View {
         message.role == .user
     }
     
+    /// Очищает цифровые сноски вида [1], [2, 4] и парсит Markdown
+    private var formattedContent: AttributedString {
+        var text = message.content
+        if !isUser {
+            // Убираем сырые сноски источников вроде [1] или [2, 3], если модель всё же их вставила
+            text = text.replacingOccurrences(
+                of: #"\s*\[\d+(?:\s*,\s*\d+)*\]"#,
+                with: "",
+                options: .regularExpression
+            )
+        }
+        
+        let options = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .inlineOnlyPreservingWhitespace
+        )
+        if let attributed = try? AttributedString(markdown: text, options: options) {
+            return attributed
+        }
+        return AttributedString(text)
+    }
+    
     var body: some View {
         HStack {
             if isUser { Spacer(minLength: 40) }
@@ -329,7 +387,7 @@ struct MessageBubbleView: View {
                     }
                 }
                 
-                Text(message.content)
+                Text(formattedContent)
                     .font(.body)
                     .textSelection(.enabled)
                     .foregroundColor(isUser ? .white : .primary)
