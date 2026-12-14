@@ -6,6 +6,7 @@ struct LocalModelsView: View {
     
     @State private var downloadedFiles: [String] = []
     @State private var isShowingFileImporter = false
+    @State private var isImportingFile = false
     @State private var isLoadingModel = false
     @State private var loadingFileName: String?
     @State private var statusAlertMessage: String?
@@ -157,12 +158,19 @@ struct LocalModelsView: View {
                     Button {
                         isShowingFileImporter = true
                     } label: {
-                        Label("Импортировать .gguf из «Файлов»", systemImage: "folder.badge.plus")
+                        HStack {
+                            Label("Импортировать .gguf из «Файлов»", systemImage: "folder.badge.plus")
+                            if isImportingFile {
+                                Spacer()
+                                ProgressView()
+                            }
+                        }
                     }
+                    .disabled(isImportingFile)
                 } header: {
                     Text("Установленные модели (\(downloadedFiles.count))")
                 } footer: {
-                    Text("Ты можешь скачать любой .gguf файл через Safari и добавить его сюда через «Файлы».")
+                    Text("Выбирай файл через вкладку «Обзор → На iPhone → Загрузки» или просто перетащи .gguf сюда из приложения «Файлы».")
                 }
                 
                 // MARK: - 4. Каталог быстрой загрузки (Оптимизировано для iPhone 16 Pro Max)
@@ -216,28 +224,31 @@ struct LocalModelsView: View {
                     refreshFilesList()
                 }
             }
+            // Строго [.item] без [.data], чтобы iOS не блокировал неизвестное расширение .gguf
             .fileImporter(
                 isPresented: $isShowingFileImporter,
-                allowedContentTypes: [.data, .item],
+                allowedContentTypes: [.item],
                 allowsMultipleSelection: false
             ) { result in
                 switch result {
                 case .success(let urls):
                     guard let url = urls.first else { return }
-                    guard url.pathExtension.lowercased() == "gguf" else {
-                        statusAlertMessage = "Выбери файл с расширением .gguf"
-                        return
-                    }
-                    do {
-                        try llmService.importModel(from: url)
-                        refreshFilesList()
-                        statusAlertMessage = "Модель «\(url.lastPathComponent)» успешно импортирована!"
-                    } catch {
-                        statusAlertMessage = "Ошибка импорта: \(error.localizedDescription)"
-                    }
+                    handleIncomingFile(url: url)
                 case .failure(let error):
                     statusAlertMessage = "Не удалось открыть файл: \(error.localizedDescription)"
                 }
+            }
+            // Поддержка Drag & Drop из приложения «Файлы»
+            .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+                guard let provider = providers.first else { return false }
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                    if let url {
+                        DispatchQueue.main.async {
+                            handleIncomingFile(url: url)
+                        }
+                    }
+                }
+                return true
             }
             .confirmationDialog(
                 "Удалить модель с устройства?",
@@ -267,6 +278,42 @@ struct LocalModelsView: View {
                 Button("ОК", role: .cancel) { statusAlertMessage = nil }
             } message: {
                 Text(statusAlertMessage ?? "")
+            }
+        }
+    }
+    
+    private func handleIncomingFile(url: URL) {
+        guard url.pathExtension.lowercased() == "gguf" else {
+            statusAlertMessage = "Выбери файл с расширением .gguf"
+            return
+        }
+        
+        isImportingFile = true
+        let fileName = url.lastPathComponent
+        
+        Task.detached(priority: .userInitiated) {
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer {
+                if accessed { url.stopAccessingSecurityScopedResource() }
+            }
+            
+            do {
+                let destination = await LocalLLMService.shared.modelsDirectory.appendingPathComponent(fileName)
+                if FileManager.default.fileExists(atPath: destination.path) {
+                    try FileManager.default.removeItem(at: destination)
+                }
+                try FileManager.default.copyItem(at: url, to: destination)
+                
+                await MainActor.run {
+                    isImportingFile = false
+                    refreshFilesList()
+                    statusAlertMessage = "Модель «\(fileName)» успешно импортирована!"
+                }
+            } catch {
+                await MainActor.run {
+                    isImportingFile = false
+                    statusAlertMessage = "Ошибка импорта: \(error.localizedDescription)"
+                }
             }
         }
     }
