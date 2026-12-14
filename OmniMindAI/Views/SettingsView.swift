@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject var appState: AppViewModel
     @FocusState private var focusedField: Field?
+    @State private var keychainSavedBanner: Bool = false
     
     enum Field: Hashable {
         case geminiKey
@@ -25,28 +26,40 @@ struct SettingsView: View {
                     ZStack(alignment: .topLeading) {
                         if appState.userProfile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             Text("Напиши здесь всё, что ИИ должен помнить о тебе всегда: твои проекты, предпочтения, стек технологий, стиль общения...")
-                                .foregroundColor(.secondary.opacity(0.7))
+                                .foregroundColor(.secondary.opacity(0.75))
                                 .font(.subheadline)
                                 .padding(.top, 8)
-                                .padding(.leading, 4)
+                                .padding(.leading, 5)
+                                .allowsHitTesting(false)
                         }
                         
                         TextEditor(text: $appState.userProfile)
+                            .scrollContentBackground(.hidden)
                             .frame(minHeight: 110)
                             .focused($focusedField, equals: .userProfile)
-                            .onChange(of: appState.userProfile) { _, _ in
-                                appState.saveSettings()
+                            .onChange(of: appState.userProfile) { _, newValue in
+                                UserDefaults.standard.set(newValue, forKey: "omnimind_user_profile")
                             }
+                    }
+                    
+                    if !appState.userProfile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Button(role: .destructive) {
+                            appState.userProfile = ""
+                            UserDefaults.standard.set("", forKey: "omnimind_user_profile")
+                        } label: {
+                            Label("Очистить память о пользователе", systemImage: "trash")
+                                .font(.caption)
+                        }
                     }
                 } header: {
                     Label("О пользователе (Долгосрочная память)", systemImage: "brain.head.profile")
                 } footer: {
-                    Text("Эта информация передаётся в каждый диалог и сохраняется даже при создании нового чата.")
+                    Text("Эта информация передаётся в каждый диалог (включая облачные модели и Консилиум) и сохраняется при создании нового чата.")
                 }
                 
                 // MARK: - 2. OpenRouter (OAuth в 1 клик) и Настройка Консилиума
                 Section {
-                    if appState.openRouterApiKey.isEmpty {
+                    if appState.openRouterApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         Button {
                             focusedField = nil
                             Task {
@@ -67,7 +80,7 @@ struct SettingsView: View {
                         .disabled(appState.isConnectingOpenRouter)
                     } else {
                         HStack {
-                            Label("OpenRouter подключён", systemImage: "checkmark.seal.fill")
+                            Label("Ключ OpenRouter сохранён", systemImage: "checkmark.seal.fill")
                                 .foregroundColor(.green)
                             Spacer()
                             Button("Выйти", role: .destructive) {
@@ -121,80 +134,38 @@ struct SettingsView: View {
                     }
                     
                     // Агент 1: Архитектор
-                    VStack(alignment: .leading, spacing: 4) {
-                        Picker("🏛 Архитектор", selection: $appState.councilArchitectModel) {
-                            ForEach(appState.availableOpenRouterModels, id: \.self) { model in
-                                Text(model).tag(model)
-                            }
-                        }
-                        .onChange(of: appState.councilArchitectModel) { _, _ in
-                            appState.saveSettings()
-                        }
-                        
-                        TextField("ID модели Архитектора (например: google/gemma-3-27b-it:free)", text: $appState.councilArchitectModel)
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .focused($focusedField, equals: .customArchitectModel)
-                            .onChange(of: appState.councilArchitectModel) { _, _ in
-                                appState.saveSettings()
-                            }
-                    }
+                    councilRolePickerRow(
+                        title: "🏛 Архитектор",
+                        placeholder: "ID модели Архитектора (например: openrouter/free)",
+                        selection: $appState.councilArchitectModel,
+                        field: .customArchitectModel
+                    )
                     
                     // Агент 2: Критик
-                    VStack(alignment: .leading, spacing: 4) {
-                        Picker("🔍 Критик", selection: $appState.councilCriticModel) {
-                            ForEach(appState.availableOpenRouterModels, id: \.self) { model in
-                                Text(model).tag(model)
-                            }
-                        }
-                        .onChange(of: appState.councilCriticModel) { _, _ in
-                            appState.saveSettings()
-                        }
-                        
-                        TextField("ID модели Критика", text: $appState.councilCriticModel)
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .focused($focusedField, equals: .customCriticModel)
-                            .onChange(of: appState.councilCriticModel) { _, _ in
-                                appState.saveSettings()
-                            }
-                    }
+                    councilRolePickerRow(
+                        title: "🔍 Критик",
+                        placeholder: "ID модели Критика",
+                        selection: $appState.councilCriticModel,
+                        field: .customCriticModel
+                    )
                     
                     // Агент 3: Синтезатор
-                    VStack(alignment: .leading, spacing: 4) {
-                        Picker("⚡️ Синтезатор", selection: $appState.councilSynthesizerModel) {
-                            ForEach(appState.availableOpenRouterModels, id: \.self) { model in
-                                Text(model).tag(model)
-                            }
-                        }
-                        .onChange(of: appState.councilSynthesizerModel) { _, _ in
-                            appState.saveSettings()
-                        }
-                        
-                        TextField("ID модели Синтезатора", text: $appState.councilSynthesizerModel)
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .focused($focusedField, equals: .customSynthesizerModel)
-                            .onChange(of: appState.councilSynthesizerModel) { _, _ in
-                                appState.saveSettings()
-                            }
-                    }
+                    councilRolePickerRow(
+                        title: "⚡️ Синтезатор",
+                        placeholder: "ID модели Синтезатора",
+                        selection: $appState.councilSynthesizerModel,
+                        field: .customSynthesizerModel
+                    )
                     
                     if let orStatus = appState.openRouterStatusMessage {
                         Text(orStatus)
                             .font(.caption)
-                            .foregroundColor(orStatus.hasPrefix("Ошибка") ? .red : .green)
+                            .foregroundColor(isPositiveStatus(orStatus) ? .green : .orange)
                     }
                 } header: {
                     Label("Консилиум ИИ и OpenRouter", systemImage: "person.3.sequence.fill")
                 } footer: {
-                    Text("Если на балансе OpenRouter $0, выбери модели с окончанием :free — они работают бесплатно. Если OpenRouter не подключён, Консилиум автоматически работает через твой ключ Google AI Studio.")
+                    Text("Модели с пометкой «Бесплатно» (:free) и «Авто-выбор» работают через OpenRouter при балансе $0. Если ключ OpenRouter не указан, Консилиум работает через Google AI Studio.")
                 }
                 
                 // MARK: - 3. Прямые API-ключи (Google AI Studio & Tavily)
@@ -212,8 +183,18 @@ struct SettingsView: View {
                     Button {
                         focusedField = nil
                         appState.saveSettings()
+                        keychainSavedBanner = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                            keychainSavedBanner = false
+                        }
                     } label: {
-                        Label("Сохранить ключи в Keychain", systemImage: "checkmark.shield.fill")
+                        HStack {
+                            Label(
+                                keychainSavedBanner ? "Ключи надёжно сохранены в Keychain" : "Сохранить ключи в Keychain",
+                                systemImage: keychainSavedBanner ? "checkmark.circle.fill" : "checkmark.shield.fill"
+                            )
+                            .foregroundColor(keychainSavedBanner ? .green : .blue)
+                        }
                     }
                 } header: {
                     Text("Прямые API-ключи (Хранятся в iOS Keychain)")
@@ -237,67 +218,40 @@ struct SettingsView: View {
                             }
                         }
                     }
-                    .disabled(appState.isRefreshingModels || appState.geminiApiKey.isEmpty)
+                    .disabled(appState.isRefreshingModels || appState.geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     
                     if let status = appState.modelsStatusMessage {
                         Text(status)
                             .font(.caption)
-                            .foregroundColor(status.hasPrefix("Ошибка") ? .red : .green)
+                            .foregroundColor(isPositiveStatus(status) ? .green : .orange)
                     }
                     
-                    Picker("Модель чата", selection: $appState.selectedTextModel) {
-                        ForEach(appState.availableTextModels, id: \.self) { model in
-                            Text(model).tag(model)
-                        }
-                    }
-                    .onChange(of: appState.selectedTextModel) { _, _ in
-                        appState.saveSettings()
-                    }
+                    googleModelPickerRow(
+                        title: "Модель чата",
+                        placeholder: "Или впиши имя модели чата вручную",
+                        selection: $appState.selectedTextModel,
+                        options: appState.availableTextModels,
+                        useBrandFormatter: true,
+                        field: .customTextModel
+                    )
                     
-                    TextField("Или впиши имя модели чата вручную", text: $appState.selectedTextModel)
-                        .font(.caption)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .focused($focusedField, equals: .customTextModel)
-                        .onChange(of: appState.selectedTextModel) { _, _ in
-                            appState.saveSettings()
-                        }
+                    googleModelPickerRow(
+                        title: "Модель изображений",
+                        placeholder: "Или впиши модель изображений вручную",
+                        selection: $appState.selectedImageModel,
+                        options: appState.availableImageModels,
+                        useBrandFormatter: false,
+                        field: .customImageModel
+                    )
                     
-                    Picker("Модель изображений", selection: $appState.selectedImageModel) {
-                        ForEach(appState.availableImageModels, id: \.self) { model in
-                            Text(model).tag(model)
-                        }
-                    }
-                    .onChange(of: appState.selectedImageModel) { _, _ in
-                        appState.saveSettings()
-                    }
-                    
-                    TextField("Или впиши модель изображений вручную", text: $appState.selectedImageModel)
-                        .font(.caption)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .focused($focusedField, equals: .customImageModel)
-                        .onChange(of: appState.selectedImageModel) { _, _ in
-                            appState.saveSettings()
-                        }
-                    
-                    Picker("Модель видео (Veo)", selection: $appState.selectedVideoModel) {
-                        ForEach(appState.availableVideoModels, id: \.self) { model in
-                            Text(model).tag(model)
-                        }
-                    }
-                    .onChange(of: appState.selectedVideoModel) { _, _ in
-                        appState.saveSettings()
-                    }
-                    
-                    TextField("Или впиши модель видео вручную", text: $appState.selectedVideoModel)
-                        .font(.caption)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .focused($focusedField, equals: .customVideoModel)
-                        .onChange(of: appState.selectedVideoModel) { _, _ in
-                            appState.saveSettings()
-                        }
+                    googleModelPickerRow(
+                        title: "Модель видео (Veo)",
+                        placeholder: "Или впиши модель видео вручную",
+                        selection: $appState.selectedVideoModel,
+                        options: appState.availableVideoModels,
+                        useBrandFormatter: false,
+                        field: .customVideoModel
+                    )
                 } header: {
                     Text("Модели Google AI")
                 } footer: {
@@ -316,5 +270,88 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+    
+    @ViewBuilder
+    private func councilRolePickerRow(
+        title: String,
+        placeholder: String,
+        selection: Binding<String>,
+        field: Field
+    ) -> some View {
+        // Гарантируем, что текущий selection всегда присутствует в списке тегов Picker
+        let effectiveList: [String] = {
+            let current = selection.wrappedValue
+            if current.isEmpty || appState.availableOpenRouterModels.contains(current) {
+                return appState.availableOpenRouterModels
+            }
+            return [current] + appState.availableOpenRouterModels
+        }()
+        
+        VStack(alignment: .leading, spacing: 4) {
+            Picker(title, selection: selection) {
+                ForEach(effectiveList, id: \.self) { model in
+                    let info = ModelBrandFormatter.format(model)
+                    Label {
+                        Text(info.isFreeTier ? "\(info.fullDisplayName) • Бесплатно" : info.fullDisplayName)
+                    } icon: {
+                        Image(systemName: info.iconSystemName)
+                    }
+                    .tag(model)
+                }
+            }
+            .onChange(of: selection.wrappedValue) { _, _ in
+                appState.saveSettings()
+            }
+            
+            TextField(placeholder, text: selection)
+                .font(.caption2)
+                .foregroundColor(.secondary)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .focused($focusedField, equals: field)
+        }
+    }
+    
+    @ViewBuilder
+    private func googleModelPickerRow(
+        title: String,
+        placeholder: String,
+        selection: Binding<String>,
+        options: [String],
+        useBrandFormatter: Bool,
+        field: Field
+    ) -> some View {
+        let effectiveList: [String] = {
+            let current = selection.wrappedValue
+            if current.isEmpty || options.contains(current) {
+                return options
+            }
+            return [current] + options
+        }()
+        
+        Picker(title, selection: selection) {
+            ForEach(effectiveList, id: \.self) { model in
+                Text(useBrandFormatter ? ModelBrandFormatter.format(model).fullDisplayName : model)
+                    .tag(model)
+            }
+        }
+        .onChange(of: selection.wrappedValue) { _, _ in
+            appState.saveSettings()
+        }
+        
+        TextField(placeholder, text: selection)
+            .font(.caption)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .focused($focusedField, equals: field)
+    }
+    
+    private func isPositiveStatus(_ message: String) -> Bool {
+        let lower = message.lowercased()
+        if lower.contains("не ") || lower.contains("ошибк") || lower.contains("сбой") {
+            return false
+        }
+        return lower.contains("успешно") || lower.contains("загружено") || lower.contains("установлен") || lower.contains("отключён")
     }
 }
