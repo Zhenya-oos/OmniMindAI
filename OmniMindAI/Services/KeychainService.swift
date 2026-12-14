@@ -8,6 +8,7 @@ final class KeychainService {
     enum KeyName: String {
         case geminiAPIKey = "com.omnimind.geminiApiKey"
         case tavilyAPIKey = "com.omnimind.tavilyApiKey"
+        case openRouterAPIKey = "com.omnimind.openRouterApiKey"
     }
     
     func save(_ value: String, for key: KeyName) {
