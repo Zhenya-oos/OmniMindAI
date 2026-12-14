@@ -7,10 +7,19 @@ struct LocalModelsView: View {
     @State private var downloadedFiles: [String] = []
     @State private var isShowingFileImporter = false
     @State private var isImportingFile = false
+    @State private var importProgressText: String = "Копирование..."
     @State private var isLoadingModel = false
     @State private var loadingFileName: String?
     @State private var statusAlertMessage: String?
     @State private var modelToDelete: String?
+    
+    private var allowedImportTypes: [UTType] {
+        var types: [UTType] = [.item, .data, .content]
+        if let ggufType = UTType(filenameExtension: "gguf") {
+            types.insert(ggufType, at: 0)
+        }
+        return types
+    }
     
     var body: some View {
         NavigationStack {
@@ -26,7 +35,7 @@ struct LocalModelsView: View {
                                 Text("Активна в памяти (Metal GPU)")
                                     .font(.caption)
                                     .foregroundColor(.secondary)
-                                Text(activeName)
+                                Text(humanReadableGGUFName(activeName))
                                     .font(.subheadline)
                                     .fontWeight(.semibold)
                             }
@@ -109,14 +118,15 @@ struct LocalModelsView: View {
                         ForEach(downloadedFiles, id: \.self) { fileName in
                             HStack(spacing: 10) {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text(fileName)
+                                    Text(humanReadableGGUFName(fileName))
                                         .font(.subheadline)
-                                        .fontWeight(.medium)
-                                        .lineLimit(2)
+                                        .fontWeight(.semibold)
+                                        .lineLimit(1)
                                     
-                                    Text("Размер: \(llmService.fileSizeLabel(for: fileName))")
-                                        .font(.caption)
+                                    Text("\(fileName) • \(llmService.fileSizeLabel(for: fileName))")
+                                        .font(.caption2)
                                         .foregroundColor(.secondary)
+                                        .lineLimit(1)
                                 }
                                 
                                 Spacer()
@@ -159,7 +169,10 @@ struct LocalModelsView: View {
                         isShowingFileImporter = true
                     } label: {
                         HStack {
-                            Label("Импортировать .gguf из «Файлов»", systemImage: "folder.badge.plus")
+                            Label(
+                                isImportingFile ? importProgressText : "Импортировать .gguf из «Файлов»",
+                                systemImage: "folder.badge.plus"
+                            )
                             if isImportingFile {
                                 Spacer()
                                 ProgressView()
@@ -170,10 +183,10 @@ struct LocalModelsView: View {
                 } header: {
                     Text("Установленные модели (\(downloadedFiles.count))")
                 } footer: {
-                    Text("Выбирай файл через вкладку «Обзор → На iPhone → Загрузки» или просто перетащи .gguf сюда из приложения «Файлы».")
+                    Text("Выбирай скачанный файл через «Обзор → На iPhone → Загрузки» или перетащи .gguf прямо в это окно.")
                 }
                 
-                // MARK: - 4. Каталог быстрой загрузки (Оптимизировано для iPhone 16 Pro Max)
+                // MARK: - 4. Каталог быстрой загрузки
                 Section {
                     ForEach(LocalModelPreset.presets) { preset in
                         VStack(alignment: .leading, spacing: 6) {
@@ -224,27 +237,30 @@ struct LocalModelsView: View {
                     refreshFilesList()
                 }
             }
-            // Строго [.item] без [.data], чтобы iOS не блокировал неизвестное расширение .gguf
             .fileImporter(
                 isPresented: $isShowingFileImporter,
-                allowedContentTypes: [.item],
+                allowedContentTypes: allowedImportTypes,
                 allowsMultipleSelection: false
             ) { result in
                 switch result {
                 case .success(let urls):
-                    guard let url = urls.first else { return }
+                    guard let url = urls.first else {
+                        statusAlertMessage = "Файл не был выбран."
+                        return
+                    }
                     handleIncomingFile(url: url)
                 case .failure(let error):
-                    statusAlertMessage = "Не удалось открыть файл: \(error.localizedDescription)"
+                    statusAlertMessage = "Не удалось открыть окно выбора файла: \(error.localizedDescription)"
                 }
             }
-            // Поддержка Drag & Drop из приложения «Файлы»
-            .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-                guard let provider = providers.first else { return false }
-                _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                    if let url {
-                        DispatchQueue.main.async {
+            .onDrop(of: [.fileURL, .item, .data], isTargeted: nil) { providers in
+                guard !isImportingFile, let provider = providers.first else { return false }
+                _ = provider.loadObject(ofClass: URL.self) { url, error in
+                    DispatchQueue.main.async {
+                        if let url {
                             handleIncomingFile(url: url)
+                        } else if let error {
+                            statusAlertMessage = "Ошибка перетаскивания: \(error.localizedDescription)"
                         }
                     }
                 }
@@ -283,13 +299,23 @@ struct LocalModelsView: View {
     }
     
     private func handleIncomingFile(url: URL) {
-        guard url.pathExtension.lowercased() == "gguf" else {
-            statusAlertMessage = "Выбери файл с расширением .gguf"
+        guard !isImportingFile else { return }
+        
+        let rawName = url.lastPathComponent
+        guard rawName.lowercased().contains(".gguf") else {
+            statusAlertMessage = "Выбран неподходящий файл («\(rawName)»). Нужен файл формата .gguf"
             return
         }
         
+        let cleanFileName: String
+        if let range = rawName.range(of: ".gguf", options: .caseInsensitive) {
+            cleanFileName = String(rawName[..<range.upperBound])
+        } else {
+            cleanFileName = rawName
+        }
+        
         isImportingFile = true
-        let fileName = url.lastPathComponent
+        importProgressText = "Подготовка файла..."
         
         Task.detached(priority: .userInitiated) {
             let accessed = url.startAccessingSecurityScopedResource()
@@ -297,25 +323,180 @@ struct LocalModelsView: View {
                 if accessed { url.stopAccessingSecurityScopedResource() }
             }
             
+            let destinationDir = await LocalLLMService.shared.modelsDirectory
             do {
-                let destination = await LocalLLMService.shared.modelsDirectory.appendingPathComponent(fileName)
-                if FileManager.default.fileExists(atPath: destination.path) {
-                    try FileManager.default.removeItem(at: destination)
-                }
-                try FileManager.default.copyItem(at: url, to: destination)
-                
-                await MainActor.run {
-                    isImportingFile = false
-                    refreshFilesList()
-                    statusAlertMessage = "Модель «\(fileName)» успешно импортирована!"
-                }
+                try FileManager.default.createDirectory(at: destinationDir, withIntermediateDirectories: true)
             } catch {
                 await MainActor.run {
                     isImportingFile = false
-                    statusAlertMessage = "Ошибка импорта: \(error.localizedDescription)"
+                    importProgressText = "Копирование..."
+                    statusAlertMessage = "Не удалось подготовить папку моделей: \(error.localizedDescription)"
+                }
+                return
+            }
+            
+            let destination = destinationDir.appendingPathComponent(cleanFileName)
+            let tempDestination = destinationDir.appendingPathComponent(".\(UUID().uuidString).importing")
+            
+            var coordinationError: NSError?
+            var copyError: Error?
+            
+            let coordinator = NSFileCoordinator()
+            coordinator.coordinate(readingItemAt: url, options: [.withoutChanges], error: &coordinationError) { coordinatedURL in
+                do {
+                    if FileManager.default.fileExists(atPath: tempDestination.path) {
+                        try FileManager.default.removeItem(at: tempDestination)
+                    }
+                    
+                    let resourceValues = try? coordinatedURL.resourceValues(forKeys: [.fileSizeKey])
+                    let totalBytes = Int64(resourceValues?.fileSize ?? 0)
+                    
+                    guard let inputStream = InputStream(url: coordinatedURL) else {
+                        throw NSError(
+                            domain: "OmniMindImport",
+                            code: 1,
+                            userInfo: [NSLocalizedDescriptionKey: "Система iOS не разрешила чтение файла. Убедись, что файл полностью загружен на iPhone (не в облаке iCloud)."]
+                        )
+                    }
+                    
+                    guard FileManager.default.createFile(atPath: tempDestination.path, contents: nil),
+                          let outputStream = OutputStream(url: tempDestination, append: false) else {
+                        throw NSError(
+                            domain: "OmniMindImport",
+                            code: 2,
+                            userInfo: [NSLocalizedDescriptionKey: "Не удалось создать файл в памяти приложения. Проверь свободное место на iPhone."]
+                        )
+                    }
+                    
+                    inputStream.open()
+                    outputStream.open()
+                    defer {
+                        inputStream.close()
+                        outputStream.close()
+                    }
+                    
+                    let bufferSize = 4 * 1024 * 1024 // 4 МБ за проход
+                    let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: bufferSize)
+                    defer { buffer.deallocate() }
+                    
+                    var copiedBytes: Int64 = 0
+                    var lastReportedPercent = -1
+                    var headerBytes: [UInt8] = []
+                    
+                    while true {
+                        let bytesRead = inputStream.read(buffer, maxLength: bufferSize)
+                        if bytesRead < 0 {
+                            throw inputStream.streamError ?? NSError(
+                                domain: "OmniMindImport",
+                                code: 3,
+                                userInfo: [NSLocalizedDescriptionKey: "Сбой чтения исходного файла."]
+                            )
+                        }
+                        if bytesRead == 0 { break }
+                        
+                        // Сохраняем первые 4 байта для проверки магической сигнатуры GGUF
+                        if headerBytes.count < 4 {
+                            let needed = min(4 - headerBytes.count, bytesRead)
+                            for i in 0..<needed {
+                                headerBytes.append(buffer[i])
+                            }
+                        }
+                        
+                        var totalWritten = 0
+                        while totalWritten < bytesRead {
+                            let written = outputStream.write(buffer.advanced(by: totalWritten), maxLength: bytesRead - totalWritten)
+                            if written <= 0 {
+                                throw outputStream.streamError ?? NSError(
+                                    domain: "OmniMindImport",
+                                    code: 4,
+                                    userInfo: [NSLocalizedDescriptionKey: "Не удалось записать данные (возможно, закончилось место на iPhone)."]
+                                )
+                            }
+                            totalWritten += written
+                        }
+                        
+                        copiedBytes += Int64(bytesRead)
+                        if totalBytes > 0 {
+                            let percent = Int((Double(copiedBytes) / Double(totalBytes)) * 100)
+                            if percent != lastReportedPercent {
+                                lastReportedPercent = percent
+                                Task { @MainActor in
+                                    importProgressText = "Копирование: \(percent)%"
+                                }
+                            }
+                        } else {
+                            let copiedMB = copiedBytes / (1024 * 1024)
+                            Task { @MainActor in
+                                importProgressText = "Скопировано: \(copiedMB) МБ..."
+                            }
+                        }
+                    }
+                    
+                    // Проверка непустого файла и совпадения размера
+                    guard copiedBytes > 1024 else {
+                        try? FileManager.default.removeItem(at: tempDestination)
+                        throw NSError(
+                            domain: "OmniMindImport",
+                            code: 5,
+                            userInfo: [NSLocalizedDescriptionKey: "Файл оказался пустым (0 Б). Возможно, он ещё не докачался из браузера или iCloud."]
+                        )
+                    }
+                    
+                    if totalBytes > 0 && copiedBytes != totalBytes {
+                        try? FileManager.default.removeItem(at: tempDestination)
+                        throw NSError(
+                            domain: "OmniMindImport",
+                            code: 6,
+                            userInfo: [NSLocalizedDescriptionKey: "Файл скопировался не полностью (\(copiedBytes) из \(totalBytes) Б). Проверь свободное место на iPhone."]
+                        )
+                    }
+                    
+                    // Проверка сигнатуры GGUF ("GGUF" = 0x47, 0x47, 0x55, 0x46)
+                    let ggufMagic: [UInt8] = [0x47, 0x47, 0x55, 0x46]
+                    guard headerBytes == ggufMagic else {
+                        try? FileManager.default.removeItem(at: tempDestination)
+                        throw NSError(
+                            domain: "OmniMindImport",
+                            code: 7,
+                            userInfo: [NSLocalizedDescriptionKey: "Файл повреждён или не является настоящей моделью GGUF (неверная сигнатура заголовка)."]
+                        )
+                    }
+                    
+                    // Атомарная замена существующего файла
+                    if FileManager.default.fileExists(atPath: destination.path) {
+                        _ = try FileManager.default.replaceItemAt(destination, withItemAt: tempDestination)
+                    } else {
+                        try FileManager.default.moveItem(at: tempDestination, to: destination)
+                    }
+                } catch {
+                    try? FileManager.default.removeItem(at: tempDestination)
+                    copyError = error
+                }
+            }
+            
+            await MainActor.run {
+                isImportingFile = false
+                importProgressText = "Копирование..."
+                if let finalError = coordinationError ?? copyError {
+                    statusAlertMessage = "Не удалось импортировать модель: \(finalError.localizedDescription)"
+                } else {
+                    refreshFilesList()
+                    statusAlertMessage = "Модель «\(humanReadableGGUFName(cleanFileName))» успешно добавлена!"
                 }
             }
         }
+    }
+    
+    private func humanReadableGGUFName(_ fileName: String) -> String {
+        var name = fileName
+        if let range = name.range(of: ".gguf", options: .caseInsensitive) {
+            name = String(name[..<range.lowerBound])
+        }
+        let suffixes = ["-Q4_K_M", "-Q4_K_S", "-Q5_K_M", "-Q8_0", "-Q4_0", "-Q3_K_M", "-IQ4_XS", "-Instruct", "-instruct", "-it"]
+        for suffix in suffixes {
+            name = name.replacingOccurrences(of: suffix, with: "")
+        }
+        return name.replacingOccurrences(of: "-", with: " ")
     }
     
     private func refreshFilesList() {
