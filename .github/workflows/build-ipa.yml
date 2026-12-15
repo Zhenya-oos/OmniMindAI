@@ -7,15 +7,28 @@ on:
 
 jobs:
   build:
-    name: Build OmniMindAI IPA
-    runs-on: macos-latest
+    name: Build OmniMindAI IPA (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-latest]
+    runs-on: ${{ matrix.os }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Cache SPM packages
+        uses: actions/cache@v4
+        with:
+          path: build/SourcePackages
+          key: ${{ runner.os }}-spm-llm-1.5.0
+
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: |
+          if ! command -v xcodegen &> /dev/null; then
+            brew install xcodegen
+          fi
 
       - name: Generate App Icon (1024x1024)
         run: |
@@ -112,17 +125,15 @@ jobs:
               platform: iOS
               sources:
                 - path: OmniMindAI
+                  excludes:
+                    - Info.plist
               settings:
                 base:
                   PRODUCT_BUNDLE_IDENTIFIER: com.omnimind.ai
-                  MARKETING_VERSION: "1.1"
-                  CURRENT_PROJECT_VERSION: "2"
-                  GENERATE_INFOPLIST_FILE: YES
-                  INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
-                  INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
-                  INFOPLIST_KEY_UILaunchScreen_Generation: YES
-                  INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait"
-                  INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "Доступ к фото для анализа изображений с помощью ИИ"
+                  MARKETING_VERSION: "1.3.0"
+                  CURRENT_PROJECT_VERSION: "3"
+                  INFOPLIST_FILE: OmniMindAI/Info.plist
+                  GENERATE_INFOPLIST_FILE: NO
                   ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
                   CODE_SIGNING_ALLOWED: "NO"
                   CODE_SIGNING_REQUIRED: "NO"
@@ -150,10 +161,10 @@ jobs:
         run: |
           mkdir -p Payload
           cp -r build/Build/Products/Release-iphoneos/OmniMindAI.app Payload/
-          zip -r OmniMindAI.ipa Payload
+          zip -r OmniMindAI-${{ matrix.os }}.ipa Payload
 
       - name: Upload IPA Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: OmniMindAI-iOS-IPA
-          path: OmniMindAI.ipa
+          name: OmniMindAI-iOS-IPA-${{ matrix.os }}
+          path: OmniMindAI-${{ matrix.os }}.ipa
