@@ -53,11 +53,12 @@ enum MessageRole: String, Codable {
 }
 
 struct ChatAttachment: Identifiable, Codable, Hashable {
-    var id = UUID()
+    var id: UUID
     let fileName: String
     let mimeType: String
     let base64Data: String?
     let textContent: String?
+    var updatedAt: Date
     
     var isImage: Bool {
         mimeType.lowercased().hasPrefix("image/")
@@ -66,63 +67,270 @@ struct ChatAttachment: Identifiable, Codable, Hashable {
     var isPDF: Bool {
         mimeType.lowercased() == "application/pdf"
     }
+    
+    enum CodingKeys: String, CodingKey {
+        case id, fileName, mimeType, base64Data, textContent, updatedAt
+    }
+    
+    init(
+        id: UUID = UUID(),
+        fileName: String,
+        mimeType: String,
+        base64Data: String?,
+        textContent: String?,
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.fileName = fileName
+        self.mimeType = mimeType
+        self.base64Data = base64Data
+        self.textContent = textContent
+        self.updatedAt = updatedAt
+    }
+    
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? container.decode(UUID.self, forKey: .id)) ?? UUID()
+        self.fileName = try container.decode(String.self, forKey: .fileName)
+        self.mimeType = try container.decode(String.self, forKey: .mimeType)
+        self.base64Data = try container.decodeIfPresent(String.self, forKey: .base64Data)
+        self.textContent = try container.decodeIfPresent(String.self, forKey: .textContent)
+        self.updatedAt = (try? container.decode(Date.self, forKey: .updatedAt)) ?? Date()
+    }
+}
+
+// MARK: - Форматы и карточки сгенерированных офисных документов (.docx, .xlsx, .pdf)
+enum ExportFileFormat: String, Codable, CaseIterable, Identifiable, Hashable {
+    case pdf
+    case docx
+    case xlsx
+    
+    var id: String { rawValue }
+    
+    var fileExtension: String { rawValue }
+    
+    var displayName: String {
+        switch self {
+        case .pdf: return "PDF документ"
+        case .docx: return "Word (.docx)"
+        case .xlsx: return "Excel (.xlsx)"
+        }
+    }
+    
+    var shortBadge: String {
+        rawValue.uppercased()
+    }
+    
+    var iconSystemName: String {
+        switch self {
+        case .pdf: return "doc.richtext.fill"
+        case .docx: return "doc.text.fill"
+        case .xlsx: return "tablecells.fill"
+        }
+    }
+    
+    var tintColor: Color {
+        switch self {
+        case .pdf: return .red
+        case .docx: return .blue
+        case .xlsx: return .green
+        }
+    }
+}
+
+struct GeneratedDocument: Identifiable, Codable, Hashable {
+    var id: UUID
+    let fileName: String
+    let displayTitle: String
+    let format: ExportFileFormat
+    let sizeBytes: Int64
+    let createdAt: Date
+    var updatedAt: Date
+    
+    static var documentsDirectory: URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let dir = docs.appendingPathComponent("GeneratedDocuments", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        return dir
+    }
+    
+    var fileURL: URL {
+        Self.documentsDirectory.appendingPathComponent(fileName)
+    }
+    
+    var fileExists: Bool {
+        FileManager.default.fileExists(atPath: fileURL.path)
+    }
+    
+    var formattedSize: String {
+        let formatter = ByteCountFormatter()
+        formatter.allowedUnits = [.useKB, .useMB]
+        formatter.countStyle = .file
+        return formatter.string(fromByteCount: max(sizeBytes, 0))
+    }
+    
+    enum CodingKeys: String, CodingKey {
+        case id, fileName, displayTitle, format, sizeBytes, createdAt, updatedAt
+    }
+    
+    init(
+        id: UUID = UUID(),
+        fileName: String,
+        displayTitle: String,
+        format: ExportFileFormat,
+        sizeBytes: Int64,
+        createdAt: Date = Date(),
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.fileName = fileName
+        self.displayTitle = displayTitle
+        self.format = format
+        self.sizeBytes = sizeBytes
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+    
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? container.decode(UUID.self, forKey: .id)) ?? UUID()
+        self.fileName = try container.decode(String.self, forKey: .fileName)
+        self.displayTitle = (try? container.decode(String.self, forKey: .displayTitle)) ?? fileName
+        self.format = (try? container.decode(ExportFileFormat.self, forKey: .format)) ?? .pdf
+        self.sizeBytes = (try? container.decode(Int64.self, forKey: .sizeBytes)) ?? 0
+        let created = (try? container.decode(Date.self, forKey: .createdAt)) ?? Date()
+        self.createdAt = created
+        self.updatedAt = (try? container.decode(Date.self, forKey: .updatedAt)) ?? created
+    }
 }
 
 // MARK: - Промежуточные ответы агентов Консилиума (скрыты под спойлером)
 struct ConsiliumAgentThought: Identifiable, Codable, Hashable {
-    var id = UUID()
+    var id: UUID
     let roleTitle: String     // Например: "🏛 Архитектор" или "🔍 Критик"
     let modelId: String       // Технический ID модели для отображения красивого бейджа
     let content: String       // Текст черновика или анализа
+    var updatedAt: Date
+    
+    enum CodingKeys: String, CodingKey {
+        case id, roleTitle, modelId, content, updatedAt
+    }
+    
+    init(
+        id: UUID = UUID(),
+        roleTitle: String,
+        modelId: String,
+        content: String,
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.roleTitle = roleTitle
+        self.modelId = modelId
+        self.content = content
+        self.updatedAt = updatedAt
+    }
+    
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? container.decode(UUID.self, forKey: .id)) ?? UUID()
+        self.roleTitle = try container.decode(String.self, forKey: .roleTitle)
+        self.modelId = try container.decode(String.self, forKey: .modelId)
+        self.content = try container.decode(String.self, forKey: .content)
+        self.updatedAt = (try? container.decode(Date.self, forKey: .updatedAt)) ?? Date()
+    }
 }
 
 struct ChatMessage: Identifiable, Codable, Hashable {
-    var id = UUID()
+    var id: UUID
     let role: MessageRole
     var content: String
     let timestamp: Date
+    var updatedAt: Date
     var agentName: String?
     var sources: [SearchSource]?
     var attachments: [ChatAttachment]?
     var consiliumThoughts: [ConsiliumAgentThought]?
+    var generatedDocuments: [GeneratedDocument]?
+    
+    enum CodingKeys: String, CodingKey {
+        case id, role, content, timestamp, updatedAt, agentName, sources, attachments, consiliumThoughts, generatedDocuments
+    }
     
     init(
         id: UUID = UUID(),
         role: MessageRole,
         content: String,
         timestamp: Date = Date(),
+        updatedAt: Date? = nil,
         agentName: String? = nil,
         sources: [SearchSource]? = nil,
         attachments: [ChatAttachment]? = nil,
-        consiliumThoughts: [ConsiliumAgentThought]? = nil
+        consiliumThoughts: [ConsiliumAgentThought]? = nil,
+        generatedDocuments: [GeneratedDocument]? = nil
     ) {
         self.id = id
         self.role = role
         self.content = content
         self.timestamp = timestamp
+        self.updatedAt = updatedAt ?? timestamp
         self.agentName = agentName
         self.sources = sources
         self.attachments = attachments
         self.consiliumThoughts = consiliumThoughts
+        self.generatedDocuments = generatedDocuments
+    }
+    
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? container.decode(UUID.self, forKey: .id)) ?? UUID()
+        self.role = try container.decode(MessageRole.self, forKey: .role)
+        self.content = try container.decode(String.self, forKey: .content)
+        let ts = (try? container.decode(Date.self, forKey: .timestamp)) ?? Date()
+        self.timestamp = ts
+        self.updatedAt = (try? container.decode(Date.self, forKey: .updatedAt)) ?? ts
+        self.agentName = try container.decodeIfPresent(String.self, forKey: .agentName)
+        self.sources = try container.decodeIfPresent([SearchSource].self, forKey: .sources)
+        self.attachments = try container.decodeIfPresent([ChatAttachment].self, forKey: .attachments)
+        self.consiliumThoughts = try container.decodeIfPresent([ConsiliumAgentThought].self, forKey: .consiliumThoughts)
+        self.generatedDocuments = try container.decodeIfPresent([GeneratedDocument].self, forKey: .generatedDocuments)
     }
 }
 
 struct ChatSession: Identifiable, Codable, Hashable {
-    var id = UUID()
+    var id: UUID
     var title: String
+    var createdAt: Date
     var updatedAt: Date
     var messages: [ChatMessage]
+    
+    enum CodingKeys: String, CodingKey {
+        case id, title, createdAt, updatedAt, messages
+    }
     
     init(
         id: UUID = UUID(),
         title: String = "Новый диалог",
+        createdAt: Date = Date(),
         updatedAt: Date = Date(),
         messages: [ChatMessage] = []
     ) {
         self.id = id
         self.title = title
+        self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.messages = messages
+    }
+    
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? container.decode(UUID.self, forKey: .id)) ?? UUID()
+        self.title = (try? container.decode(String.self, forKey: .title)) ?? "Новый диалог"
+        let updated = (try? container.decode(Date.self, forKey: .updatedAt)) ?? Date()
+        self.updatedAt = updated
+        self.createdAt = (try? container.decode(Date.self, forKey: .createdAt)) ?? updated
+        self.messages = (try? container.decode([ChatMessage].self, forKey: .messages)) ?? []
     }
 }
 
@@ -131,6 +339,7 @@ struct LocalModelPreset: Identifiable, Hashable {
     let name: String
     let fileName: String
     let sizeLabel: String
+    let estimatedSizeBytes: Int64
     let description: String
     let downloadURL: String
     
@@ -139,6 +348,7 @@ struct LocalModelPreset: Identifiable, Hashable {
             name: "Qwen 2.5 3B Instruct (Q4_K_M)",
             fileName: "qwen2.5-3b-instruct-q4_k_m.gguf",
             sizeLabel: "~2.1 ГБ",
+            estimatedSizeBytes: 2_100_000_000,
             description: "Оптимальный баланс скорости и логики для A18 Pro",
             downloadURL: "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf?download=true"
         ),
@@ -146,6 +356,7 @@ struct LocalModelPreset: Identifiable, Hashable {
             name: "Llama 3.2 3B Instruct (Q4_K_M)",
             fileName: "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
             sizeLabel: "~2.0 ГБ",
+            estimatedSizeBytes: 2_020_000_000,
             description: "Быстрая компактная модель от Meta",
             downloadURL: "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf?download=true"
         ),
@@ -153,6 +364,7 @@ struct LocalModelPreset: Identifiable, Hashable {
             name: "Qwen 2.5 1.5B Instruct (Q4_K_M)",
             fileName: "qwen2.5-1.5b-instruct-q4_k_m.gguf",
             sizeLabel: "~1.1 ГБ",
+            estimatedSizeBytes: 1_120_000_000,
             description: "Сверхбыстрая лёгкая модель для мгновенных ответов",
             downloadURL: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf?download=true"
         )
@@ -216,7 +428,6 @@ enum ModelBrandFormatter {
             modelSlug = String(modelSlug[..<colonIdx])
         }
         
-        // Разбиваем на токены и отфильтровываем только чистый технический шум (длинные суффиксы перед короткими)
         let ignoredTokens: Set<String> = [
             "instruct", "it", "chat", "gguf", "fp8", "bf16",
             "q4_k_m", "q4_k_s", "q5_k_m", "q8_0", "q4_0", "q3_k_m", "iq4_xs",
@@ -234,7 +445,6 @@ enum ModelBrandFormatter {
             if ignoredTokens.contains(lower) {
                 return nil
             }
-            // Размеры моделей (8b, 30b, 70b) сохраняем в красивом верхнем регистре (8B, 30B, 70B)
             if lower.range(of: #"^\d+(\.\d+)?b$"#, options: .regularExpression) != nil {
                 return lower.uppercased()
             }
@@ -354,38 +564,31 @@ enum APIErrorMapper {
         let retrySeconds = extractRetrySeconds(from: rawMessage)
         let waitHint = retrySeconds.map { " Подождите \($0) сек. и попробуйте снова." } ?? " Подождите пару секунд и повторите запрос."
         
-        // 1. Лимиты / перегрузка (429)
         if statusCode == 429 || lower.contains("\"code\":429") || lower.contains("rate-limited") || lower.contains("rate limit") || lower.contains("overloaded") || lower.contains("quota exceeded") || lower.contains("resource_exhausted") {
             return "Модель временно перегружена запросами.\(waitHint)"
         }
         
-        // 2. Закончился баланс / кредиты (402)
         if statusCode == 402 || lower.contains("\"code\":402") || lower.contains("insufficient credits") || lower.contains("payment required") || lower.contains("more credits") {
             return "На балансе API закончились средства. Пополните счёт или выберите бесплатную модель (:free) в Настройках."
         }
         
-        // 3. Ошибка авторизации / неверный ключ (401 / 403)
         if statusCode == 401 || statusCode == 403 || lower.contains("\"code\":401") || lower.contains("\"code\":403") || lower.contains("invalid api key") || lower.contains("unauthorized") || lower.contains("api_key_invalid") {
             return "Неверный API-ключ или нет доступа к этой модели. Проверьте ключ в разделе «Настройки»."
         }
         
-        // 4. Модель недоступна / удалена (404)
         if statusCode == 404 || lower.contains("\"code\":404") || lower.contains("no endpoints found") || lower.contains("model not found") || lower.contains("is not found") {
             return "Выбранная модель сейчас недоступна у провайдера. Выберите другую модель или «Авто-выбор (Бесплатно)» в Настройках."
         }
         
-        // 5. Слишком длинный запрос / контекст (413)
         if statusCode == 413 || lower.contains("context length") || lower.contains("maximum context") || lower.contains("too many tokens") {
             return "Запрос или прикреплённый файл слишком большой для этой модели. Сократите текст или начните новый диалог."
         }
         
-        // 6. Временный сбой серверов (5xx)
         let isServerStatus = statusCode.map { (500...599).contains($0) } ?? false
         if isServerStatus || lower.contains("bad gateway") || lower.contains("service unavailable") || lower.contains("internal server error") {
             return "Временный сбой на стороне сервера нейросети. Повторите запрос через несколько секунд."
         }
         
-        // 7. Если пришёл сырой JSON без распознанного кода — заменяем на спокойное сообщение
         if rawMessage.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{") {
             return "Сервер нейросети временно отклонил запрос. Попробуйте повторить через пару секунд или сменить модель."
         }
