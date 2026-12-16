@@ -35,7 +35,6 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         if !FileManager.default.fileExists(atPath: dir.path) {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         }
-        // Исключаем папку многогигабайтных моделей из резервных копий iCloud
         var resourceValues = URLResourceValues()
         resourceValues.isExcludedFromBackup = true
         try? dir.setResourceValues(resourceValues)
@@ -65,10 +64,17 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         return FileManager.default.fileExists(atPath: url.path)
     }
     
-    func fileSizeLabel(for fileName: String) -> String {
+    func fileSizeBytes(for fileName: String) -> Int64? {
         let url = modelsDirectory.appendingPathComponent(fileName)
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
               let size = attrs[.size] as? Int64 else {
+            return nil
+        }
+        return size
+    }
+    
+    func fileSizeLabel(for fileName: String) -> String {
+        guard let size = fileSizeBytes(for: fileName) else {
             return "Неизвестно"
         }
         let formatter = ByteCountFormatter()
@@ -79,23 +85,46 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
     
     // MARK: - Загрузка и отмена загрузки (URLSessionDownloadDelegate)
     func downloadModel(preset: LocalModelPreset) {
+        downloadModel(
+            fileName: preset.fileName,
+            downloadURL: preset.downloadURL,
+            expectedSizeBytes: preset.estimatedSizeBytes
+        )
+    }
+    
+    func downloadModel(fileName: String, downloadURL: String, expectedSizeBytes: Int64? = nil) {
         guard !isDownloading else { return }
-        guard let url = URL(string: preset.downloadURL) else {
+        guard let url = URL(string: downloadURL) else {
             downloadError = "Некорректная ссылка на модель."
             return
         }
         
-        let destination = modelsDirectory.appendingPathComponent(preset.fileName)
+        if let expected = expectedSizeBytes, expected > 0 {
+            let freeBytes = DeviceHardwareInfo.availableDiskSpaceBytes()
+            let neededBytes = Int64(Double(expected) * 1.15) + 250_000_000
+            if freeBytes < neededBytes {
+                let needGB = String(format: "%.1f ГБ", Double(neededBytes) / 1_073_741_824.0)
+                let freeGB = String(format: "%.1f ГБ", Double(max(freeBytes, 0)) / 1_073_741_824.0)
+                downloadError = "Недостаточно места на iPhone: нужно ~\(needGB), свободно \(freeGB)."
+                return
+            }
+        }
+        
+        let safeFileName = (fileName as NSString).lastPathComponent
+        let destination = modelsDirectory.appendingPathComponent(safeFileName)
         
         isDownloading = true
         downloadProgress = 0.0
         downloadedMB = 0.0
-        totalMB = 0.0
-        downloadingFileName = preset.fileName
+        totalMB = expectedSizeBytes.map { Double($0) / (1024 * 1024) } ?? 0.0
+        downloadingFileName = safeFileName
         downloadError = nil
         activeDestinationURL = destination
         
-        let task = urlSession.downloadTask(with: url)
+        var request = URLRequest(url: url)
+        request.setValue("OmniMindAI/1.4 (iOS)", forHTTPHeaderField: "User-Agent")
+        
+        let task = urlSession.downloadTask(with: request)
         activeTaskIdentifier = task.taskIdentifier
         downloadTask = task
         task.resume()
@@ -168,7 +197,11 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
             
             if let http = response, !(200...299).contains(http.statusCode) {
                 try? FileManager.default.removeItem(at: tempCopy)
-                self.downloadError = "Сервер вернул код \(http.statusCode). Проверьте интернет или ссылку."
+                if http.statusCode == 401 || http.statusCode == 403 {
+                    self.downloadError = "Эта модель закрыта на Hugging Face (gated repo) и требует авторизации."
+                } else {
+                    self.downloadError = "Сервер вернул код \(http.statusCode). Проверьте интернет или выберите другую модель."
+                }
                 return
             }
             
@@ -177,7 +210,6 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
                 return
             }
             
-            // Проверяем размер и магическую сигнатуру GGUF ("GGUF" = 0x47, 0x47, 0x55, 0x46)
             guard Self.isValidGGUFFile(at: tempCopy) else {
                 try? FileManager.default.removeItem(at: tempCopy)
                 self.downloadError = "Скачанный файл повреждён или не является моделью GGUF (сервер вернул некорректные данные)."
@@ -307,7 +339,6 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         let defaultSystem = "Ты — полезный ИИ-ассистент OmniMind AI на iPhone. Отвечай чётко, по делу и на языке пользователя."
         let template = Self.detectTemplate(for: fileName, systemPrompt: defaultSystem)
         
-        // Инициализируем LLM в фоновом потоке, чтобы не блокировать UI при чтении весов в Metal GPU
         let instance: LLM? = await Task.detached(priority: .userInitiated) {
             return LLM(from: url, template: template)
         }.value
@@ -341,7 +372,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         isModelLoaded = false
     }
     
-    // MARK: - Генерация ответа (с изоляцией от параллельных вызовов и поддержкой Tavily)
+    // MARK: - Генерация ответа
     func generateResponse(
         messages: [ChatMessage],
         userProfile: String,
@@ -394,7 +425,6 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         
         llm.template = Self.detectTemplate(for: fileName, systemPrompt: systemText)
         
-        // Берём историю строго до последнего пользовательского сообщения, чтобы не задвоить запрос
         let priorMessages = messages[..<lastUserIndex]
         let recentHistory = priorMessages.suffix(6)
         llm.history = recentHistory.map { msg in
