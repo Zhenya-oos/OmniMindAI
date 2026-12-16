@@ -1,0 +1,326 @@
+import Foundation
+import SwiftUI
+
+// MARK: - Детектор железа iPhone (ОЗУ + Диск) и вердикты в стиле PocketPal
+enum HardwareFitLevel: Hashable {
+    case comfortable
+    case tight
+    case impossibleDisk
+    case impossibleRAM
+    
+    var badgeTitle: String {
+        switch self {
+        case .comfortable: return "Полетит"
+        case .tight: return "Впритык"
+        case .impossibleDisk: return "Нет места"
+        case .impossibleRAM: return "Не влезет в ОЗУ"
+        }
+    }
+    
+    var iconName: String {
+        switch self {
+        case .comfortable: return "checkmark.seal.fill"
+        case .tight: return "exclamationmark.triangle.fill"
+        case .impossibleDisk: return "externaldrive.badge.xmark"
+        case .impossibleRAM: return "flame.fill"
+        }
+    }
+    
+    var color: Color {
+        switch self {
+        case .comfortable: return .green
+        case .tight: return .orange
+        case .impossibleDisk, .impossibleRAM: return .red
+        }
+    }
+    
+    var isRisky: Bool {
+        self != .comfortable
+    }
+}
+
+struct HardwareFitAssessment: Hashable {
+    let level: HardwareFitLevel
+    let requiredRAMGB: Double
+    let modelSizeGB: Double
+    let warningMessage: String?
+}
+
+struct DeviceHardwareInfo {
+    let totalRAMBytes: UInt64
+    let freeDiskBytes: Int64
+    
+    var totalRAMGB: Double {
+        Double(totalRAMBytes) / 1_073_741_824.0
+    }
+    
+    /// Примерный потолок ОЗУ, который iOS отдаст одному приложению до срабатывания Jetsam
+    var safeAppRAMBudgetGB: Double {
+        if totalRAMGB >= 7.5 {
+            return totalRAMGB * 0.62 // ~4.9 ГБ на 8 ГБ iPhone (15 Pro / 16 / 16 Pro)
+        } else if totalRAMGB >= 5.5 {
+            return totalRAMGB * 0.56 // ~3.3 ГБ на 6 ГБ iPhone
+        } else {
+            return totalRAMGB * 0.48 // ~1.9 ГБ на 4 ГБ iPhone
+        }
+    }
+    
+    var freeDiskGB: Double {
+        Double(max(freeDiskBytes, 0)) / 1_073_741_824.0
+    }
+    
+    var formattedRAM: String {
+        String(format: "%.0f ГБ ОЗУ", totalRAMGB.rounded())
+    }
+    
+    var formattedRAMBudget: String {
+        String(format: "~%.1f ГБ под ИИ", safeAppRAMBudgetGB)
+    }
+    
+    var formattedFreeDisk: String {
+        let formatter = ByteCountFormatter()
+        formatter.allowedUnits = [.useGB, .useMB]
+        formatter.countStyle = .file
+        return formatter.string(fromByteCount: max(freeDiskBytes, 0))
+    }
+    
+    static func current() -> DeviceHardwareInfo {
+        let ram = ProcessInfo.processInfo.physicalMemory
+        let disk = availableDiskSpaceBytes()
+        return DeviceHardwareInfo(totalRAMBytes: ram, freeDiskBytes: disk)
+    }
+    
+    static func availableDiskSpaceBytes() -> Int64 {
+        let homeURL = URL(fileURLWithPath: NSHomeDirectory())
+        if let values = try? homeURL.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
+           let important = values.volumeAvailableCapacityForImportantUsage {
+            return important
+        }
+        if let attrs = try? FileManager.default.attributesOfFileSystem(forPath: NSHomeDirectory()),
+           let free = attrs[.systemFreeSize] as? NSNumber {
+            return free.int64Value
+        }
+        return 0
+    }
+    
+    /// Оценка совместимости модели: учитываем вес файла + ~25% оверхеда под KV-кэш и Metal-буферы
+    func assess(modelSizeBytes: Int64, checkDisk: Bool = true) -> HardwareFitAssessment {
+        let sizeGB = Double(max(modelSizeBytes, 0)) / 1_073_741_824.0
+        let requiredRAM = sizeGB * 1.25 + 0.35
+        let requiredDisk = Int64(Double(modelSizeBytes) * 1.15) + 300_000_000
+        
+        if checkDisk && modelSizeBytes > 0 && freeDiskBytes < requiredDisk {
+            let needStr = String(format: "%.1f ГБ", Double(requiredDisk) / 1_073_741_824.0)
+            return HardwareFitAssessment(
+                level: .impossibleDisk,
+                requiredRAMGB: requiredRAM,
+                modelSizeGB: sizeGB,
+                warningMessage: "На диске тесновато: модели нужно минимум \(needStr) (с запасом под распаковку), а свободно \(formattedFreeDisk). Освободи пару старых видео или возьми квантизацию поменьше."
+            )
+        }
+        
+        if requiredRAM > safeAppRAMBudgetGB * 1.05 {
+            let reqStr = String(format: "%.1f ГБ", requiredRAM)
+            let budgetStr = String(format: "%.1f ГБ", safeAppRAMBudgetGB)
+            return HardwareFitAssessment(
+                level: .impossibleRAM,
+                requiredRAMGB: requiredRAM,
+                modelSizeGB: sizeGB,
+                warningMessage: "Ого, аппетит у модели! Ей нужно ~\(reqStr) ОЗУ, а iOS выделит приложению около \(budgetStr). При запуске сторож Jetsam почти наверняка захлопнет приложение — лучше выбрать Q4 или модель поменьше."
+            )
+        }
+        
+        if requiredRAM > safeAppRAMBudgetGB * 0.80 {
+            let reqStr = String(format: "%.1f ГБ", requiredRAM)
+            return HardwareFitAssessment(
+                level: .tight,
+                requiredRAMGB: requiredRAM,
+                modelSizeGB: sizeGB,
+                warningMessage: "Встанет впритык (~\(reqStr) ОЗУ). iPhone может слегка потеплеть — перед запуском лучше закрыть тяжёлые вкладки и игры."
+            )
+        }
+        
+        return HardwareFitAssessment(
+            level: .comfortable,
+            requiredRAMGB: requiredRAM,
+            modelSizeGB: sizeGB,
+            warningMessage: nil
+        )
+    }
+}
+
+// MARK: - Модели каталога Hugging Face
+struct HFModelRepo: Identifiable, Hashable {
+    let id: String // например "Qwen/Qwen2.5-3B-Instruct-GGUF"
+    let downloads: Int
+    let likes: Int
+    let tags: [String]
+    
+    var author: String {
+        id.split(separator: "/").first.map(String.init) ?? "HuggingFace"
+    }
+    
+    var repoName: String {
+        let parts = id.split(separator: "/", maxSplits: 1)
+        return parts.count == 2 ? String(parts[1]) : id
+    }
+    
+    var formattedDownloads: String {
+        if downloads >= 1_000_000 {
+            return String(format: "%.1fM", Double(downloads) / 1_000_000.0)
+        } else if downloads >= 1_000 {
+            return String(format: "%.1fK", Double(downloads) / 1_000.0)
+        }
+        return "\(downloads)"
+    }
+}
+
+struct HFGGUFFile: Identifiable, Hashable {
+    var id: String { "\(repoId)/\(path)" }
+    let repoId: String
+    let path: String
+    let fileName: String
+    let sizeBytes: Int64
+    let downloadURL: String
+    
+    var quantizationBadge: String {
+        let upper = fileName.uppercased()
+        let knownQuants = [
+            "Q2_K", "Q3_K_S", "Q3_K_M", "Q3_K_L",
+            "IQ3_XS", "IQ3_XXS", "IQ4_XS", "IQ4_NL",
+            "Q4_0", "Q4_K_S", "Q4_K_M",
+            "Q5_0", "Q5_K_S", "Q5_K_M",
+            "Q6_K", "Q8_0", "F16", "BF16"
+        ]
+        for q in knownQuants where upper.contains(q) {
+            return q
+        }
+        return "GGUF"
+    }
+    
+    var formattedSize: String {
+        let formatter = ByteCountFormatter()
+        formatter.allowedUnits = [.useGB, .useMB]
+        formatter.countStyle = .file
+        return formatter.string(fromByteCount: max(sizeBytes, 0))
+    }
+}
+
+// MARK: - Клиент API Hugging Face
+final class HuggingFaceCatalogService {
+    static let shared = HuggingFaceCatalogService()
+    private init() {}
+    
+    private struct RawHFModel: Decodable {
+        let id: String
+        let downloads: Int?
+        let likes: Int?
+        let tags: [String]?
+    }
+    
+    private struct RawTreeEntry: Decodable {
+        struct LFSInfo: Decodable {
+            let size: Int64?
+        }
+        let type: String?
+        let path: String
+        let size: Int64?
+        let lfs: LFSInfo?
+    }
+    
+    /// Поиск GGUF-репозиториев на Hugging Face
+    func searchGGUFRepos(query: String, limit: Int = 25) async throws -> [HFModelRepo] {
+        var components = URLComponents(string: "https://huggingface.co/api/models")!
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "filter", value: "gguf"),
+            URLQueryItem(name: "sort", value: "downloads"),
+            URLQueryItem(name: "direction", value: "-1"),
+            URLQueryItem(name: "limit", value: String(limit))
+        ]
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            items.insert(URLQueryItem(name: "search", value: trimmed), at: 0)
+        }
+        components.queryItems = items
+        
+        guard let url = components.url else {
+            throw URLError(.badURL)
+        }
+        
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 20
+        request.setValue("OmniMindAI/1.4 (iOS)", forHTTPHeaderField: "User-Agent")
+        
+        let (data, response) = try await URLSession.shared.data(for: request)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw NSError(domain: "HTTP", code: http.statusCode, userInfo: [
+                NSLocalizedDescriptionKey: "Hugging Face вернул код \(http.statusCode)."
+            ])
+        }
+        
+        let decoded = try JSONDecoder().decode([RawHFModel].self, from: data)
+        return decoded.map { raw in
+            HFModelRepo(
+                id: raw.id,
+                downloads: raw.downloads ?? 0,
+                likes: raw.likes ?? 0,
+                tags: raw.tags ?? []
+            )
+        }
+    }
+    
+    /// Загружает список всех одиночных .gguf файлов внутри репозитория вместе с их размерами
+    func fetchGGUFFiles(repoId: String) async throws -> [HFGGUFFile] {
+        guard let url = URL(string: "https://huggingface.co/api/models/\(repoId)/tree/main?recursive=true") else {
+            throw URLError(.badURL)
+        }
+        
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 20
+        request.setValue("OmniMindAI/1.4 (iOS)", forHTTPHeaderField: "User-Agent")
+        
+        let (data, response) = try await URLSession.shared.data(for: request)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw NSError(domain: "HTTP", code: http.statusCode, userInfo: [
+                NSLocalizedDescriptionKey: "Не удалось получить файлы модели (код \(http.statusCode))."
+            ])
+        }
+        
+        let entries = try JSONDecoder().decode([RawTreeEntry].self, from: data)
+        let shardRegex = try? NSRegularExpression(pattern: #"-\d{5}-of-\d{5}\.gguf$"#, options: .caseInsensitive)
+        
+        let files: [HFGGUFFile] = entries.compactMap { entry in
+            guard entry.type == "file" else { return nil }
+            let lowerPath = entry.path.lowercased()
+            guard lowerPath.hasSuffix(".gguf") else { return nil }
+            // Пропускаем vision-проекторы mmproj и разбитые на куски модели
+            if lowerPath.contains("mmproj") { return nil }
+            if let shardRegex,
+               shardRegex.firstMatch(in: lowerPath, range: NSRange(lowerPath.startIndex..., in: lowerPath)) != nil {
+                return nil
+            }
+            
+            let fileName = (entry.path as NSString).lastPathComponent
+            let size = entry.lfs?.size ?? entry.size ?? 0
+            
+            let encodedPath = entry.path
+                .split(separator: "/")
+                .map { segment in
+                    String(segment).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String(segment)
+                }
+                .joined(separator: "/")
+            
+            let downloadURL = "https://huggingface.co/\(repoId)/resolve/main/\(encodedPath)?download=true"
+            return HFGGUFFile(
+                repoId: repoId,
+                path: entry.path,
+                fileName: fileName,
+                sizeBytes: size,
+                downloadURL: downloadURL
+            )
+        }
+        
+        // Сортируем от лёгких к тяжёлым, чтобы удобные для iPhone квантизации были сверху
+        return files.sorted { $0.sizeBytes < $1.sizeBytes }
+    }
+}
