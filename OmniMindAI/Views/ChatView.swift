@@ -8,7 +8,6 @@ struct ChatView: View {
     
     @State private var isShowingHistory = false
     @State private var isShowingPhotoPicker = false
-    @State private var isShowingFileImporter = false
     @State private var selectedPhotoItem: PhotosPickerItem?
     @FocusState private var isInputFocused: Bool
     
@@ -25,7 +24,7 @@ struct ChatView: View {
                 .padding(.horizontal)
                 .padding(.top, 8)
                 
-                // Тумблер живого поиска Tavily (для всех режимов, с выбором 1x/2x в облаке и Консилиуме)
+                // Тумблер живого поиска Tavily
                 HStack(spacing: 10) {
                     Toggle(isOn: $appState.isWebSearchEnabled) {
                         HStack(spacing: 6) {
@@ -102,7 +101,6 @@ struct ChatView: View {
                             }
                         }
                         
-                        // Кнопка быстрого перехода в самый низ диалога
                         if !appState.currentMessages.isEmpty {
                             Button {
                                 if let lastID = appState.currentMessages.last?.id {
@@ -155,17 +153,19 @@ struct ChatView: View {
                 
                 Divider()
                 
-                // Нижняя панель ввода с кнопкой вложений
+                // Нижняя панель ввода с надёжным нативным пикером файлов
                 HStack(alignment: .bottom, spacing: 10) {
                     Menu {
                         Button {
+                            isInputFocused = false
                             isShowingPhotoPicker = true
                         } label: {
                             Label("Фото из галереи", systemImage: "photo.on.rectangle")
                         }
                         
                         Button {
-                            isShowingFileImporter = true
+                            isInputFocused = false
+                            openChatFilePicker()
                         } label: {
                             Label("PDF или файл (код, текст)", systemImage: "doc.badge.plus")
                         }
@@ -232,7 +232,7 @@ struct ChatView: View {
             .sheet(isPresented: $isShowingHistory) {
                 ChatHistorySheet(appState: appState, isPresented: $isShowingHistory)
             }
-            .photosPicker(isPresented: $isShowingPhotoPicker, selection:$selectedPhotoItem, matching: .images)
+            .photosPicker(isPresented: $isShowingPhotoPicker, selection: $selectedPhotoItem, matching: .images)
             .onChange(of: selectedPhotoItem) { _, newItem in
                 guard let newItem else { return }
                 let capturedSessionID = appState.currentSessionID
@@ -244,16 +244,27 @@ struct ChatView: View {
                     selectedPhotoItem = nil
                 }
             }
-            .fileImporter(
-                isPresented: $isShowingFileImporter,
-                allowedContentTypes: [.pdf, .plainText, .sourceCode, .json, .xml],
-                allowsMultipleSelection: true
-            ) { result in
-                if case .success(let urls) = result {
-                    for url in urls {
-                        appState.addFileAttachment(url: url)
-                    }
-                }
+            .alert("OmniMind AI", isPresented: Binding(
+                get: { appState.chatAlertMessage != nil },
+                set: { if !$0 { appState.chatAlertMessage = nil } }
+            )) {
+                Button("ОК", role: .cancel) { appState.chatAlertMessage = nil }
+            } message: {
+                Text(appState.chatAlertMessage ?? "")
+            }
+        }
+    }
+    
+    // MARK: - Нативный UIKit-пикер с микропаузой после закрытия Menu
+    private func openChatFilePicker() {
+        NativeDocumentPicker.present(
+            contentTypes: [.pdf, .plainText, .sourceCode, .json, .xml, .commaSeparatedText, .data],
+            asCopy: true,
+            allowsMultipleSelection: true,
+            delaySeconds: 0.25
+        ) { urls in
+            for url in urls {
+                appState.addFileAttachment(url: url)
             }
         }
     }
@@ -279,7 +290,7 @@ struct ChatView: View {
                 .foregroundColor(.blue)
             Text("OmniMind AI готов к работе")
                 .font(.headline)
-            Text("Задай вопрос, прикрепи фото, PDF или файл с кодом через «+», либо открой историю диалогов через «≡».")
+            Text("Задай вопрос, попроси собрать .docx, .xlsx или .pdf, прикрепи файлы через «+» или открой историю через «≡».")
                 .font(.subheadline)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
@@ -387,9 +398,76 @@ struct ModelBrandBadgeView: View {
     }
 }
 
-// MARK: - Пузырь сообщения в чате
+// MARK: - Карточка сгенерированного офисного файла с ShareLink
+struct GeneratedDocumentCardView: View {
+    let document: GeneratedDocument
+    
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: document.format.iconSystemName)
+                .font(.title3)
+                .foregroundColor(.white)
+                .frame(width: 36, height: 36)
+                .background(document.format.tintColor)
+                .cornerRadius(9)
+            
+            VStack(alignment: .leading, spacing: 2) {
+                Text(document.displayTitle)
+                    .font(.caption)
+                    .fontWeight(.semibold)
+                    .foregroundColor(.primary)
+                    .lineLimit(2)
+                
+                HStack(spacing: 6) {
+                    Text(document.format.shortBadge)
+                        .font(.system(size: 9, weight: .bold))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(document.format.tintColor.opacity(0.15))
+                        .foregroundColor(document.format.tintColor)
+                        .cornerRadius(4)
+                    
+                    Text(document.formattedSize)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+            }
+            
+            Spacer(minLength: 4)
+            
+            if document.fileExists {
+                ShareLink(item: document.fileURL) {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.subheadline)
+                        .fontWeight(.semibold)
+                        .foregroundColor(.white)
+                        .padding(8)
+                        .background(document.format.tintColor)
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Поделиться файлом \(document.displayTitle)")
+            } else {
+                Text("Удалён")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .padding(10)
+        .background(Color(.systemBackground))
+        .cornerRadius(12)
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(document.format.tintColor.opacity(0.3), lineWidth: 1)
+        )
+    }
+}
+
+// MARK: - Пузырь сообщения в чате + панель действий (Копировать + Экспорт) под каждым сообщением
 struct MessageBubbleView: View {
+    @EnvironmentObject var appState: AppViewModel
     let message: ChatMessage
+    
     @State private var isShowingThoughts = false
     @State private var isCopied = false
     
@@ -401,142 +479,181 @@ struct MessageBubbleView: View {
         HStack {
             if isUser { Spacer(minLength: 40) }
             
-            VStack(alignment: isUser ? .trailing : .leading, spacing: 8) {
-                if !isUser {
-                    HStack {
-                        if let agent = message.agentName {
+            VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
+                VStack(alignment: isUser ? .trailing : .leading, spacing: 8) {
+                    if !isUser, let agent = message.agentName {
+                        HStack {
                             let hasThoughts = !(message.consiliumThoughts?.isEmpty ?? true)
                             ModelBrandBadgeView(rawModelIdentifier: agent, isCouncilFinal: hasThoughts)
-                        }
-                        Spacer()
-                        Button {
-                            UIPasteboard.general.string = message.content
-                            isCopied = true
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                                isCopied = false
-                            }
-                        } label: {
-                            Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
-                                .font(.caption2)
-                                .foregroundColor(isCopied ? .green : .secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Скопировать ответ")
-                    }
-                }
-                
-                if let attachments = message.attachments, !attachments.isEmpty {
-                    ForEach(attachments) { att in
-                        if att.isImage, let base64 = att.base64Data,
-                           let data = Data(base64Encoded: base64),
-                           let uiImage = UIImage(data: data) {
-                            Image(uiImage: uiImage)
-                                .resizable()
-                                .scaledToFit()
-                                .frame(maxHeight: 180)
-                                .cornerRadius(12)
-                        } else {
-                            HStack(spacing: 6) {
-                                Image(systemName: att.isPDF ? "doc.richtext.fill" : "doc.text.fill")
-                                Text(att.fileName)
-                                    .font(.caption)
-                                    .lineLimit(1)
-                            }
-                            .padding(8)
-                            .background(Color.black.opacity(0.15))
-                            .cornerRadius(8)
+                            Spacer()
                         }
                     }
-                }
-                
-                MarkdownMessageBodyView(rawText: message.content, isUser: isUser)
-                
-                // Сворачиваемый ход рассуждений Консилиума (Архитектор и Критик)
-                if let thoughts = message.consiliumThoughts, !thoughts.isEmpty, !isUser {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.22)) {
-                                isShowingThoughts.toggle()
+                    
+                    if let attachments = message.attachments, !attachments.isEmpty {
+                        ForEach(attachments) { att in
+                            if att.isImage, let base64 = att.base64Data,
+                               let data = Data(base64Encoded: base64),
+                               let uiImage = UIImage(data: data) {
+                                Image(uiImage: uiImage)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(maxHeight: 180)
+                                    .cornerRadius(12)
+                            } else {
+                                HStack(spacing: 6) {
+                                    Image(systemName: att.isPDF ? "doc.richtext.fill" : "doc.text.fill")
+                                    Text(att.fileName)
+                                        .font(.caption)
+                                        .lineLimit(1)
+                                }
+                                .padding(8)
+                                .background(Color.black.opacity(0.15))
+                                .cornerRadius(8)
                             }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "person.3.sequence.fill")
-                                    .font(.caption2)
-                                Text(isShowingThoughts ? "Скрыть ход Консилиума" : "Показать ход Консилиума (\(thoughts.count))")
-                                    .font(.caption)
-                                    .fontWeight(.medium)
-                                Spacer()
-                                Image(systemName: isShowingThoughts ? "chevron.up" : "chevron.down")
-                                    .font(.caption2)
-                            }
-                            .foregroundColor(.purple)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
-                            .background(Color.purple.opacity(0.10))
-                            .cornerRadius(10)
                         }
-                        .buttonStyle(.plain)
-                        
-                        if isShowingThoughts {
-                            VStack(alignment: .leading, spacing: 10) {
-                                ForEach(thoughts) { step in
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        HStack {
-                                            Text(step.roleTitle)
-                                                .font(.caption)
-                                                .fontWeight(.bold)
-                                                .foregroundColor(.primary)
-                                            Spacer()
-                                            ModelBrandBadgeView(rawModelIdentifier: step.modelId)
+                    }
+                    
+                    MarkdownMessageBodyView(rawText: message.content, isUser: isUser)
+                    
+                    // Карточки сгенерированных по запросу файлов (.docx, .xlsx, .pdf)
+                    if let docs = message.generatedDocuments, !docs.isEmpty {
+                        VStack(spacing: 6) {
+                            ForEach(docs) { doc in
+                                GeneratedDocumentCardView(document: doc)
+                            }
+                        }
+                        .padding(.top, 2)
+                    }
+                    
+                    // Сворачиваемый ход рассуждений Консилиума
+                    if let thoughts = message.consiliumThoughts, !thoughts.isEmpty, !isUser {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.22)) {
+                                    isShowingThoughts.toggle()
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "person.3.sequence.fill")
+                                        .font(.caption2)
+                                    Text(isShowingThoughts ? "Скрыть ход Консилиума" : "Показать ход Консилиума (\(thoughts.count))")
+                                        .font(.caption)
+                                        .fontWeight(.medium)
+                                    Spacer()
+                                    Image(systemName: isShowingThoughts ? "chevron.up" : "chevron.down")
+                                        .font(.caption2)
+                                }
+                                .foregroundColor(.purple)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(Color.purple.opacity(0.10))
+                                .cornerRadius(10)
+                            }
+                            .buttonStyle(.plain)
+                            
+                            if isShowingThoughts {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    ForEach(thoughts) { step in
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            HStack {
+                                                Text(step.roleTitle)
+                                                    .font(.caption)
+                                                    .fontWeight(.bold)
+                                                    .foregroundColor(.primary)
+                                                Spacer()
+                                                ModelBrandBadgeView(rawModelIdentifier: step.modelId)
+                                            }
+                                            
+                                            Divider()
+                                            
+                                            MarkdownMessageBodyView(rawText: step.content, isUser: false, compactFont: true)
                                         }
-                                        
-                                        Divider()
-                                        
-                                        MarkdownMessageBodyView(rawText: step.content, isUser: false, compactFont: true)
+                                        .padding(10)
+                                        .background(Color(.tertiarySystemBackground))
+                                        .cornerRadius(10)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 10)
+                                                .stroke(Color.purple.opacity(0.2), lineWidth: 1)
+                                        )
                                     }
-                                    .padding(10)
-                                    .background(Color(.tertiarySystemBackground))
-                                    .cornerRadius(10)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 10)
-                                            .stroke(Color.purple.opacity(0.2), lineWidth: 1)
-                                    )
+                                }
+                                .transition(.opacity.combined(with: .move(edge: .top)))
+                            }
+                        }
+                        .padding(.top, 2)
+                    }
+                    
+                    if let sources = message.sources, !sources.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Источники:")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                            ForEach(sources.prefix(5)) { src in
+                                if let url = URL(string: src.url),
+                                   let scheme = url.scheme?.lowercased(),
+                                   scheme == "http" || scheme == "https" {
+                                    Link("🔗 \(src.title)", destination: url)
+                                        .font(.caption2)
+                                        .lineLimit(1)
                                 }
                             }
-                            .transition(.opacity.combined(with: .move(edge: .top)))
                         }
+                        .padding(.top, 2)
                     }
-                    .padding(.top, 2)
                 }
+                .padding(12)
+                .background(isUser ? Color.blue : Color(.secondarySystemBackground))
+                .cornerRadius(16)
                 
-                if let sources = message.sources, !sources.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Источники:")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                        ForEach(sources.prefix(5)) { src in
-                            if let url = URL(string: src.url),
-                               let scheme = url.scheme?.lowercased(),
-                               scheme == "http" || scheme == "https" {
-                                Link("🔗 \(src.title)", destination: url)
-                                    .font(.caption2)
-                                    .lineLimit(1)
+                // Нижняя строка действий под КАЖДЫМ сообщением: Копировать + Экспорт (.pdf / .docx / .xlsx)
+                HStack(spacing: 14) {
+                    Button {
+                        UIPasteboard.general.string = message.content
+                        isCopied = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                            isCopied = false
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
+                            Text(isCopied ? "Скопировано" : "Копировать")
+                        }
+                        .font(.caption2)
+                        .foregroundColor(isCopied ? .green : .secondary)
+                    }
+                    .buttonStyle(.plain)
+                    
+                    Menu {
+                        ForEach(ExportFileFormat.allCases) { format in
+                            Button {
+                                exportAndShare(format: format)
+                            } label: {
+                                Label(format.displayName, systemImage: format.iconSystemName)
                             }
                         }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "square.and.arrow.up")
+                            Text("Экспорт")
+                        }
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
                     }
-                    .padding(.top, 2)
                 }
+                .padding(.horizontal, 6)
             }
-            .padding(12)
-            .background(isUser ? Color.blue : Color(.secondarySystemBackground))
-            .cornerRadius(16)
             
             if !isUser { Spacer(minLength: 28) }
         }
     }
+    
+    private func exportAndShare(format: ExportFileFormat) {
+        guard let doc = appState.exportMessage(message, format: format) else { return }
+        NativeShareSheet.present(url: doc.fileURL, delaySeconds: 0.25)
+    }
 }
 
-// MARK: - Рендеринг текста с защитой блоков кода (```) и поддержкой Markdown-таблиц
+// MARK: - Рендеринг текста с защитой блоков кода и починенными многострочными Markdown-таблицами
 struct MarkdownMessageBodyView: View {
     let rawText: String
     let isUser: Bool
@@ -557,7 +674,11 @@ struct MarkdownMessageBodyView: View {
     }
     
     private var blocks: [ContentBlock] {
-        let lines = rawText.components(separatedBy: .newlines)
+        let lines = rawText
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .components(separatedBy: "\n")
+        
         var result: [ContentBlock] = []
         var textBuffer: [String] = []
         var tableBuffer: [String] = []
@@ -596,7 +717,6 @@ struct MarkdownMessageBodyView: View {
         for line in lines {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             
-            // Отслеживаем блоки кода ```
             if trimmed.hasPrefix("```") {
                 if insideCodeFence {
                     insideCodeFence = false
@@ -615,12 +735,26 @@ struct MarkdownMessageBodyView: View {
                 continue
             }
             
-            let isTableLine = trimmed.hasPrefix("|") && trimmed.filter({ $0 == "|" }).count >= 2
-            if isTableLine {
+            let pipeCount = countUnescapedPipes(in: trimmed)
+            let isTableStart = trimmed.hasPrefix("|") && pipeCount >= 2
+            
+            if !tableBuffer.isEmpty {
+                if isTableStart {
+                    tableBuffer.append(trimmed)
+                } else if !trimmed.isEmpty,
+                          !trimmed.hasPrefix("#"),
+                          let lastLine = tableBuffer.last,
+                          !isRowClosed(lastLine, expectedPipes: countUnescapedPipes(in: tableBuffer[0])) {
+                    // Склеиваем разорванную переносом строки ячейку в ту же строку таблицы через маркер <br>
+                    tableBuffer[tableBuffer.count - 1] = lastLine + "<br>" + trimmed
+                } else {
+                    flushTable()
+                    textBuffer.append(line)
+                }
+            } else if isTableStart {
                 if !textBuffer.isEmpty { flushText() }
                 tableBuffer.append(trimmed)
             } else {
-                if !tableBuffer.isEmpty { flushTable() }
                 textBuffer.append(line)
             }
         }
@@ -650,40 +784,58 @@ struct MarkdownMessageBodyView: View {
                     let columnWidths = computeColumnWidths(headers: headers, rows: rows)
                     ScrollView(.horizontal, showsIndicators: true) {
                         VStack(alignment: .leading, spacing: 0) {
-                            HStack(spacing: 0) {
+                            // Шапка таблицы с многострочным переносом
+                            HStack(alignment: .top, spacing: 0) {
                                 ForEach(Array(headers.enumerated()), id: \.offset) { idx, header in
                                     Text(attributedMarkdown(for: header))
                                         .font(.caption)
                                         .fontWeight(.bold)
                                         .foregroundColor(.primary)
+                                        .lineLimit(nil)
+                                        .multilineTextAlignment(.leading)
+                                        .fixedSize(horizontal: false, vertical: true)
                                         .padding(.horizontal, 10)
                                         .padding(.vertical, 8)
-                                        .frame(width: columnWidths[idx], alignment: .leading)
-                                    if idx < headers.count - 1 {
-                                        Divider()
-                                    }
+                                        .frame(width: columnWidths[idx], maxHeight: .infinity, alignment: .topLeading)
+                                        .overlay(alignment: .trailing) {
+                                            if idx < headers.count - 1 {
+                                                Rectangle()
+                                                    .fill(Color.secondary.opacity(0.25))
+                                                    .frame(width: 0.75)
+                                            }
+                                        }
                                 }
                             }
+                            .fixedSize(horizontal: false, vertical: true)
                             .background(Color.blue.opacity(0.12))
                             
                             Divider()
                             
+                            // Строки данных с многострочным переносом без обрезки троеточием
                             ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
-                                HStack(spacing: 0) {
+                                HStack(alignment: .top, spacing: 0) {
                                     ForEach(0..<headers.count, id: \.self) { colIdx in
                                         let cellValue = colIdx < row.count ? row[colIdx] : ""
                                         Text(attributedMarkdown(for: cellValue))
                                             .font(.caption)
                                             .foregroundColor(.primary)
+                                            .lineLimit(nil)
+                                            .multilineTextAlignment(.leading)
                                             .textSelection(.enabled)
+                                            .fixedSize(horizontal: false, vertical: true)
                                             .padding(.horizontal, 10)
                                             .padding(.vertical, 7)
-                                            .frame(width: columnWidths[colIdx], alignment: .leading)
-                                        if colIdx < headers.count - 1 {
-                                            Divider()
-                                        }
+                                            .frame(width: columnWidths[colIdx], maxHeight: .infinity, alignment: .topLeading)
+                                            .overlay(alignment: .trailing) {
+                                                if colIdx < headers.count - 1 {
+                                                    Rectangle()
+                                                        .fill(Color.secondary.opacity(0.22))
+                                                        .frame(width: 0.75)
+                                                }
+                                            }
                                     }
                                 }
+                                .fixedSize(horizontal: false, vertical: true)
                                 .background(rowIdx % 2 == 1 ? Color(.tertiarySystemBackground).opacity(0.6) : Color.clear)
                                 
                                 if rowIdx < rows.count - 1 {
@@ -703,21 +855,39 @@ struct MarkdownMessageBodyView: View {
         }
     }
     
+    private func countUnescapedPipes(in line: String) -> Int {
+        var count = 0
+        var prevBackslash = false
+        for ch in line {
+            if ch == "|" && !prevBackslash { count += 1 }
+            prevBackslash = (ch == "\\")
+        }
+        return count
+    }
+    
+    private func isRowClosed(_ line: String, expectedPipes: Int) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        return trimmed.hasSuffix("|") && !trimmed.hasSuffix("\\|") && countUnescapedPipes(in: trimmed) >= expectedPipes
+    }
+    
     private func computeColumnWidths(headers: [String], rows: [[String]]) -> [CGFloat] {
         headers.enumerated().map { colIdx, header in
-            var maxChars = header.count
+            var maxLineChars = longestLineLength(in: header)
             for row in rows where colIdx < row.count {
-                maxChars = max(maxChars, row[colIdx].count)
+                maxLineChars = max(maxLineChars, longestLineLength(in: row[colIdx]))
             }
-            let estimated = CGFloat(maxChars) * 7.5 + 24
-            return min(max(estimated, 105), 220)
+            let estimated = CGFloat(maxLineChars) * 7.2 + 24
+            return min(max(estimated, 110), 235)
         }
+    }
+    
+    private func longestLineLength(in text: String) -> Int {
+        text.components(separatedBy: .newlines).map(\.count).max() ?? text.count
     }
     
     private func attributedMarkdown(for source: String) -> AttributedString {
         var text = source
         if !isUser {
-            // Удаляем сноски вида [1], [2, 3] только вне инлайн-кода (`...`)
             text = stripCitationsOutsideInlineCode(text)
         }
         
@@ -745,7 +915,6 @@ struct MarkdownMessageBodyView: View {
     private func stripCitationsOutsideInlineCode(_ input: String) -> String {
         let segments = input.components(separatedBy: "`")
         return segments.enumerated().map { index, segment in
-            // Нечётные сегменты находятся внутри `инлайн-кода` — их не трогаем
             if index % 2 == 1 {
                 return segment
             }
@@ -763,18 +932,48 @@ struct MarkdownMessageBodyView: View {
         func splitRow(_ row: String) -> [String] {
             var trimmed = row.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("|") { trimmed.removeFirst() }
-            if trimmed.hasSuffix("|") { trimmed.removeLast() }
-            return trimmed.split(separator: "|", omittingEmptySubsequences: false)
+            if trimmed.hasSuffix("|") && !trimmed.hasSuffix("\\|") { trimmed.removeLast() }
+            
+            var cells: [String] = []
+            var current = ""
+            var prevBackslash = false
+            for ch in trimmed {
+                if ch == "|" && !prevBackslash {
+                    cells.append(normalizeCellBreaks(current))
+                    current = ""
+                } else {
+                    if prevBackslash && ch == "|" {
+                        if current.last == "\\" { current.removeLast() }
+                    }
+                    current.append(ch)
+                }
+                prevBackslash = (ch == "\\")
+            }
+            cells.append(normalizeCellBreaks(current))
+            return cells
+        }
+        
+        func normalizeCellBreaks(_ cell: String) -> String {
+            let replaced = cell.replacingOccurrences(
+                of: #"<br\s*/?>"#,
+                with: "\n",
+                options: [.regularExpression, .caseInsensitive]
+            )
+            return replaced
+                .components(separatedBy: "\n")
                 .map { $0.trimmingCharacters(in: .whitespaces) }
+                .joined(separator: "\n")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
         }
         
         let headers = splitRow(lines[0])
         guard !headers.isEmpty else { return nil }
         
-        // Требуем обязательную строку-разделитель | --- | --- | во второй строке
         let separatorCells = splitRow(lines[1])
         let isSeparator = !separatorCells.isEmpty && separatorCells.allSatisfy { cell in
-            let stripped = cell.replacingOccurrences(of: ":", with: "").replacingOccurrences(of: "-", with: "").trimmingCharacters(in: .whitespaces)
+            let stripped = cell.replacingOccurrences(of: ":", with: "")
+                .replacingOccurrences(of: "-", with: "")
+                .trimmingCharacters(in: .whitespaces)
             return stripped.isEmpty && cell.contains("-")
         }
         guard isSeparator else { return nil }
