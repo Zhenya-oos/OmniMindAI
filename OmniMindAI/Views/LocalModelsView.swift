@@ -4,27 +4,23 @@ import UniformTypeIdentifiers
 struct LocalModelsView: View {
     @ObservedObject private var llmService = LocalLLMService.shared
     
+    @State private var hardware = DeviceHardwareInfo.current()
     @State private var downloadedFiles: [String] = []
-    @State private var isShowingFileImporter = false
     @State private var isImportingFile = false
     @State private var importProgressText: String = "Копирование..."
     @State private var isLoadingModel = false
     @State private var loadingFileName: String?
     @State private var statusAlertMessage: String?
     @State private var modelToDelete: String?
+    @State private var isShowingHFCatalog = false
     
-    private var allowedImportTypes: [UTType] {
-        var types: [UTType] = [.item, .data, .content]
-        if let ggufType = UTType(filenameExtension: "gguf") {
-            types.insert(ggufType, at: 0)
-        }
-        return types
-    }
+    // Предупреждение в стиле PocketPal при попытке скачать или загрузить слишком тяжёлую модель
+    @State private var pendingRiskyAction: (title: String, message: String, action: () -> Void)?
     
     var body: some View {
         NavigationStack {
             List {
-                // MARK: - 1. Статус активной модели в ОЗУ
+                // MARK: - 1. Статус движка и детектор железа iPhone
                 Section {
                     if llmService.isModelLoaded, let activeName = llmService.loadedModelName {
                         HStack(spacing: 12) {
@@ -50,8 +46,25 @@ struct LocalModelsView: View {
                                 .foregroundColor(.secondary)
                         }
                     }
+                    
+                    // Плашка детектора ОЗУ и диска
+                    HStack(spacing: 10) {
+                        HardwareMetricPill(
+                            icon: "memorychip",
+                            title: hardware.formattedRAM,
+                            subtitle: hardware.formattedRAMBudget,
+                            color: .purple
+                        )
+                        HardwareMetricPill(
+                            icon: "internaldrive",
+                            title: hardware.formattedFreeDisk,
+                            subtitle: "свободно на диске",
+                            color: hardware.freeDiskGB < 3.0 ? .red : .blue
+                        )
+                    }
+                    .padding(.vertical, 2)
                 } header: {
-                    Text("Состояние движка")
+                    Text("Состояние движка и железо iPhone")
                 }
                 
                 // MARK: - 2. Прогресс текущей загрузки или ошибка
@@ -108,7 +121,7 @@ struct LocalModelsView: View {
                     }
                 }
                 
-                // MARK: - 3. Модели на устройстве (Запуск и Удаление)
+                // MARK: - 3. Модели на устройстве + Нативный импорт .gguf (asCopy: false)
                 Section {
                     if downloadedFiles.isEmpty {
                         Text("На устройстве пока нет скачанных .gguf файлов.")
@@ -116,57 +129,78 @@ struct LocalModelsView: View {
                             .foregroundColor(.secondary)
                     } else {
                         ForEach(downloadedFiles, id: \.self) { fileName in
-                            HStack(spacing: 10) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(humanReadableGGUFName(fileName))
-                                        .font(.subheadline)
-                                        .fontWeight(.semibold)
-                                        .lineLimit(1)
-                                    
-                                    Text("\(fileName) • \(llmService.fileSizeLabel(for: fileName))")
-                                        .font(.caption2)
-                                        .foregroundColor(.secondary)
-                                        .lineLimit(1)
-                                }
-                                
-                                Spacer()
-                                
-                                if llmService.loadedModelName == fileName {
-                                    Text("Активна")
-                                        .font(.caption)
-                                        .fontWeight(.semibold)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 6)
-                                        .background(Color.green.opacity(0.18))
-                                        .foregroundColor(.green)
-                                        .cornerRadius(8)
-                                } else if isLoadingModel && loadingFileName == fileName {
-                                    ProgressView()
-                                } else {
-                                    Button("Загрузить") {
-                                        activateModel(fileName: fileName)
+                            let sizeBytes = llmService.fileSizeBytes(for: fileName) ?? 0
+                            let assessment = hardware.assess(modelSizeBytes: sizeBytes, checkDisk: false)
+                            
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(humanReadableGGUFName(fileName))
+                                            .font(.subheadline)
+                                            .fontWeight(.semibold)
+                                            .lineLimit(1)
+                                        
+                                        HStack(spacing: 6) {
+                                            Text(llmService.fileSizeLabel(for: fileName))
+                                                .font(.caption2)
+                                                .foregroundColor(.secondary)
+                                            HardwareFitBadge(level: assessment.level)
+                                        }
                                     }
-                                    .buttonStyle(.borderedProminent)
-                                    .controlSize(.small)
+                                    
+                                    Spacer()
+                                    
+                                    if llmService.loadedModelName == fileName {
+                                        Text("Активна")
+                                            .font(.caption)
+                                            .fontWeight(.semibold)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .background(Color.green.opacity(0.18))
+                                            .foregroundColor(.green)
+                                            .cornerRadius(8)
+                                    } else if isLoadingModel && loadingFileName == fileName {
+                                        ProgressView()
+                                    } else {
+                                        Button("Загрузить") {
+                                            if assessment.level == .impossibleRAM, let warn = assessment.warningMessage {
+                                                pendingRiskyAction = (
+                                                    title: "Осторожно: тяжёлая модель",
+                                                    message: warn,
+                                                    action: { activateModel(fileName: fileName) }
+                                                )
+                                            } else {
+                                                activateModel(fileName: fileName)
+                                            }
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .controlSize(.small)
+                                        .disabled(isLoadingModel)
+                                    }
+                                    
+                                    Button(role: .destructive) {
+                                        modelToDelete = fileName
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .foregroundColor(.red)
+                                            .padding(6)
+                                    }
+                                    .buttonStyle(.borderless)
                                     .disabled(isLoadingModel)
                                 }
                                 
-                                Button(role: .destructive) {
-                                    modelToDelete = fileName
-                                } label: {
-                                    Image(systemName: "trash")
+                                if assessment.level == .impossibleRAM, let warn = assessment.warningMessage {
+                                    Text(warn)
+                                        .font(.caption2)
                                         .foregroundColor(.red)
-                                        .padding(6)
                                 }
-                                .buttonStyle(.borderless)
-                                .disabled(isLoadingModel)
                             }
                             .padding(.vertical, 2)
                         }
                     }
                     
                     Button {
-                        isShowingFileImporter = true
+                        openNativeGGUFPicker()
                     } label: {
                         HStack {
                             Label(
@@ -183,14 +217,16 @@ struct LocalModelsView: View {
                 } header: {
                     Text("Установленные модели (\(downloadedFiles.count))")
                 } footer: {
-                    Text("Выбирай скачанный файл через «Обзор → На iPhone → Загрузки» или перетащи .gguf прямо в это окно.")
+                    Text("Нативный выбор без лишнего копирования в ОЗУ (asCopy: false) — безопасно для файлов на несколько гигабайт.")
                 }
                 
-                // MARK: - 4. Каталог быстрой загрузки
+                // MARK: - 4. Рекомендуемые карточки + Каталог Hugging Face
                 Section {
                     ForEach(LocalModelPreset.presets) { preset in
+                        let assessment = hardware.assess(modelSizeBytes: preset.estimatedSizeBytes, checkDisk: true)
+                        
                         VStack(alignment: .leading, spacing: 6) {
-                            HStack {
+                            HStack(alignment: .top) {
                                 Text(preset.name)
                                     .font(.headline)
                                 Spacer()
@@ -207,13 +243,33 @@ struct LocalModelsView: View {
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                             
+                            HStack(spacing: 8) {
+                                HardwareFitBadge(level: assessment.level)
+                                Text(String(format: "Нужно ~%.1f ГБ ОЗУ", assessment.requiredRAMGB))
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            }
+                            
+                            if let warning = assessment.warningMessage {
+                                Text(warning)
+                                    .font(.caption2)
+                                    .foregroundColor(assessment.level.color)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            
                             if llmService.isModelDownloaded(preset.fileName) {
                                 Label("Уже скачана", systemImage: "checkmark.circle")
                                     .font(.caption)
                                     .foregroundColor(.green)
+                                    .padding(.top, 2)
                             } else {
                                 Button {
-                                    llmService.downloadModel(preset: preset)
+                                    requestDownload(
+                                        fileName: preset.fileName,
+                                        url: preset.downloadURL,
+                                        sizeBytes: preset.estimatedSizeBytes,
+                                        assessment: assessment
+                                    )
                                 } label: {
                                     Label("Скачать модель", systemImage: "arrow.down.circle.fill")
                                         .font(.subheadline)
@@ -224,34 +280,50 @@ struct LocalModelsView: View {
                         }
                         .padding(.vertical, 4)
                     }
+                    
+                    Button {
+                        isShowingHFCatalog = true
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "magnifyingglass.circle.fill")
+                                .font(.title2)
+                                .foregroundColor(.orange)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Поиск в каталоге Hugging Face")
+                                    .font(.subheadline)
+                                    .fontWeight(.semibold)
+                                    .foregroundColor(.primary)
+                                Text("Тысячи GGUF-моделей с проверкой под твой iPhone")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                        .padding(.vertical, 4)
+                    }
                 } header: {
-                    Text("Рекомендуемые модели (Hugging Face)")
+                    Text("Рекомендуемые модели и каталог")
                 }
             }
             .navigationTitle("Локальные модели")
             .onAppear {
                 refreshFilesList()
+                hardware = DeviceHardwareInfo.current()
             }
             .onChange(of: llmService.isDownloading) { _, downloading in
                 if !downloading {
                     refreshFilesList()
+                    hardware = DeviceHardwareInfo.current()
                 }
             }
-            .fileImporter(
-                isPresented: $isShowingFileImporter,
-                allowedContentTypes: allowedImportTypes,
-                allowsMultipleSelection: false
-            ) { result in
-                switch result {
-                case .success(let urls):
-                    guard let url = urls.first else {
-                        statusAlertMessage = "Файл не был выбран."
-                        return
-                    }
-                    handleIncomingFile(url: url)
-                case .failure(let error):
-                    statusAlertMessage = "Не удалось открыть окно выбора файла: \(error.localizedDescription)"
-                }
+            .sheet(isPresented: $isShowingHFCatalog, onDismiss: {
+                refreshFilesList()
+                hardware = DeviceHardwareInfo.current()
+            }) {
+                HuggingFaceCatalogSheet(hardware: hardware)
             }
             .onDrop(of: [.fileURL, .item, .data], isTargeted: nil) { providers in
                 guard !isImportingFile, let provider = providers.first else { return false }
@@ -278,6 +350,7 @@ struct LocalModelsView: View {
                     if let file = modelToDelete {
                         llmService.deleteModel(fileName: file)
                         refreshFilesList()
+                        hardware = DeviceHardwareInfo.current()
                     }
                     modelToDelete = nil
                 }
@@ -286,6 +359,24 @@ struct LocalModelsView: View {
                 }
             } message: {
                 Text("Файл \(modelToDelete ?? "") будет удалён из памяти iPhone.")
+            }
+            .alert(
+                pendingRiskyAction?.title ?? "Внимание",
+                isPresented: Binding(
+                    get: { pendingRiskyAction != nil },
+                    set: { if !$0 { pendingRiskyAction = nil } }
+                )
+            ) {
+                Button("Всё равно продолжить", role: .destructive) {
+                    let act = pendingRiskyAction?.action
+                    pendingRiskyAction = nil
+                    act?()
+                }
+                Button("Отмена", role: .cancel) {
+                    pendingRiskyAction = nil
+                }
+            } message: {
+                Text(pendingRiskyAction?.message ?? "")
             }
             .alert("OmniMind AI", isPresented: Binding(
                 get: { statusAlertMessage != nil },
@@ -298,6 +389,38 @@ struct LocalModelsView: View {
         }
     }
     
+    // MARK: - Нативный пикер для .gguf (asCopy: false)
+    private func openNativeGGUFPicker() {
+        guard !isImportingFile else { return }
+        NativeDocumentPicker.present(
+            contentTypes: [.data, .item],
+            asCopy: false,
+            allowsMultipleSelection: false
+        ) { urls in
+            guard let url = urls.first else { return }
+            handleIncomingFile(url: url)
+        }
+    }
+    
+    private func requestDownload(fileName: String, url: String, sizeBytes: Int64, assessment: HardwareFitAssessment) {
+        if assessment.level == .impossibleDisk {
+            statusAlertMessage = assessment.warningMessage
+            return
+        }
+        if assessment.level == .impossibleRAM, let warn = assessment.warningMessage {
+            pendingRiskyAction = (
+                title: "Тяжёлая модель для этого iPhone",
+                message: warn,
+                action: {
+                    llmService.downloadModel(fileName: fileName, downloadURL: url, expectedSizeBytes: sizeBytes)
+                }
+            )
+            return
+        }
+        llmService.downloadModel(fileName: fileName, downloadURL: url, expectedSizeBytes: sizeBytes)
+    }
+    
+    // MARK: - Потоковое фоновое копирование .gguf в Documents/LocalModels/ без Jetsam
     private func handleIncomingFile(url: URL) {
         guard !isImportingFile else { return }
         
@@ -351,11 +474,25 @@ struct LocalModelsView: View {
                     let resourceValues = try? coordinatedURL.resourceValues(forKeys: [.fileSizeKey])
                     let totalBytes = Int64(resourceValues?.fileSize ?? 0)
                     
+                    // Проверяем свободное место на iPhone до начала копирования
+                    if totalBytes > 0 {
+                        let freeBytes = DeviceHardwareInfo.availableDiskSpaceBytes()
+                        if freeBytes < totalBytes + 200_000_000 {
+                            let needGB = String(format: "%.1f ГБ", Double(totalBytes) / 1_073_741_824.0)
+                            let freeGB = String(format: "%.1f ГБ", Double(max(freeBytes, 0)) / 1_073_741_824.0)
+                            throw NSError(
+                                domain: "OmniMindImport",
+                                code: 8,
+                                userInfo: [NSLocalizedDescriptionKey: "Недостаточно свободного места на диске: файл весит \(needGB), а свободно \(freeGB)."]
+                            )
+                        }
+                    }
+                    
                     guard let inputStream = InputStream(url: coordinatedURL) else {
                         throw NSError(
                             domain: "OmniMindImport",
                             code: 1,
-                            userInfo: [NSLocalizedDescriptionKey: "Система iOS не разрешила чтение файла. Убедись, что файл полностью загружен на iPhone (не в облаке iCloud)."]
+                            userInfo: [NSLocalizedDescriptionKey: "iOS не разрешила чтение файла. Убедись, что файл скачан на iPhone (а не лежит в облаке iCloud)."]
                         )
                     }
                     
@@ -364,7 +501,7 @@ struct LocalModelsView: View {
                         throw NSError(
                             domain: "OmniMindImport",
                             code: 2,
-                            userInfo: [NSLocalizedDescriptionKey: "Не удалось создать файл в памяти приложения. Проверь свободное место на iPhone."]
+                            userInfo: [NSLocalizedDescriptionKey: "Не удалось создать файл в памяти приложения. Проверь свободное место."]
                         )
                     }
                     
@@ -375,7 +512,8 @@ struct LocalModelsView: View {
                         outputStream.close()
                     }
                     
-                    let bufferSize = 4 * 1024 * 1024 // 4 МБ за проход
+                    // Буфер 4 МБ — минимальный расход ОЗУ даже на файлах 8+ ГБ (никакого Jetsam)
+                    let bufferSize = 4 * 1024 * 1024
                     let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: bufferSize)
                     defer { buffer.deallocate() }
                     
@@ -394,7 +532,6 @@ struct LocalModelsView: View {
                         }
                         if bytesRead == 0 { break }
                         
-                        // Сохраняем первые 4 байта для проверки магической сигнатуры GGUF
                         if headerBytes.count < 4 {
                             let needed = min(4 - headerBytes.count, bytesRead)
                             for i in 0..<needed {
@@ -432,7 +569,6 @@ struct LocalModelsView: View {
                         }
                     }
                     
-                    // Проверка непустого файла и совпадения размера
                     guard copiedBytes > 1024 else {
                         try? FileManager.default.removeItem(at: tempDestination)
                         throw NSError(
@@ -447,22 +583,20 @@ struct LocalModelsView: View {
                         throw NSError(
                             domain: "OmniMindImport",
                             code: 6,
-                            userInfo: [NSLocalizedDescriptionKey: "Файл скопировался не полностью (\(copiedBytes) из \(totalBytes) Б). Проверь свободное место на iPhone."]
+                            userInfo: [NSLocalizedDescriptionKey: "Файл скопировался не полностью (\(copiedBytes) из \(totalBytes) Б)."]
                         )
                     }
                     
-                    // Проверка сигнатуры GGUF ("GGUF" = 0x47, 0x47, 0x55, 0x46)
                     let ggufMagic: [UInt8] = [0x47, 0x47, 0x55, 0x46]
                     guard headerBytes == ggufMagic else {
                         try? FileManager.default.removeItem(at: tempDestination)
                         throw NSError(
                             domain: "OmniMindImport",
                             code: 7,
-                            userInfo: [NSLocalizedDescriptionKey: "Файл повреждён или не является настоящей моделью GGUF (неверная сигнатура заголовка)."]
+                            userInfo: [NSLocalizedDescriptionKey: "Файл повреждён или не является моделью GGUF (неверная сигнатура заголовка)."]
                         )
                     }
                     
-                    // Атомарная замена существующего файла
                     if FileManager.default.fileExists(atPath: destination.path) {
                         _ = try FileManager.default.replaceItemAt(destination, withItemAt: tempDestination)
                     } else {
@@ -481,6 +615,7 @@ struct LocalModelsView: View {
                     statusAlertMessage = "Не удалось импортировать модель: \(finalError.localizedDescription)"
                 } else {
                     refreshFilesList()
+                    hardware = DeviceHardwareInfo.current()
                     statusAlertMessage = "Модель «\(humanReadableGGUFName(cleanFileName))» успешно добавлена!"
                 }
             }
@@ -515,5 +650,405 @@ struct LocalModelsView: View {
             isLoadingModel = false
             loadingFileName = nil
         }
+    }
+}
+
+// MARK: - Компактные бейджи железа и совместимости
+struct HardwareMetricPill: View {
+    let icon: String
+    let title: String
+    let subtitle: String
+    let color: Color
+    
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon)
+                .font(.subheadline)
+                .foregroundColor(color)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.caption)
+                    .fontWeight(.bold)
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(color.opacity(0.10))
+        .cornerRadius(10)
+    }
+}
+
+struct HardwareFitBadge: View {
+    let level: HardwareFitLevel
+    
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: level.iconName)
+                .font(.system(size: 9, weight: .bold))
+            Text(level.badgeTitle)
+                .font(.caption2)
+                .fontWeight(.semibold)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(level.color.opacity(0.15))
+        .foregroundColor(level.color)
+        .clipShape(Capsule())
+    }
+}
+
+// MARK: - Шторка поиска и выбора GGUF-моделей из Hugging Face
+struct HuggingFaceCatalogSheet: View {
+    let hardware: DeviceHardwareInfo
+    
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var llmService = LocalLLMService.shared
+    
+    @State private var searchQuery: String = ""
+    @State private var repos: [HFModelRepo] = []
+    @State private var isSearching: Bool = false
+    @State private var searchError: String?
+    
+    @State private var expandedRepoId: String?
+    @State private var filesByRepo: [String: [HFGGUFFile]] = [:]
+    @State private var loadingRepoId: String?
+    
+    @State private var pendingRiskyFile: (file: HFGGUFFile, assessment: HardwareFitAssessment)?
+    @State private var alertMessage: String?
+    
+    private let quickTags = ["Qwen2.5", "Llama-3.2", "Gemma-3", "DeepSeek", "Phi-4", "Mistral"]
+    
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                // Строка поиска + чипы быстрых семейств
+                VStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "magnifyingglass")
+                                .foregroundColor(.secondary)
+                            TextField("Поиск GGUF (например Qwen 3B, Gemma)...", text: $searchQuery)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .submitLabel(.search)
+                                .onSubmit {
+                                    Task { await performSearch() }
+                                }
+                            if !searchQuery.isEmpty {
+                                Button {
+                                    searchQuery = ""
+                                    Task { await performSearch() }
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(Color(.secondarySystemBackground))
+                        .cornerRadius(10)
+                        
+                        Button("Найти") {
+                            Task { await performSearch() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                    
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(quickTags, id: \.self) { tag in
+                                Button(tag) {
+                                    searchQuery = tag
+                                    Task { await performSearch() }
+                                }
+                                .font(.caption)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(searchQuery.lowercased() == tag.lowercased() ? Color.blue.opacity(0.2) : Color(.secondarySystemBackground))
+                                .foregroundColor(searchQuery.lowercased() == tag.lowercased() ? .blue : .primary)
+                                .clipShape(Capsule())
+                            }
+                        }
+                    }
+                    
+                    HStack {
+                        Image(systemName: "cpu")
+                            .font(.caption2)
+                            .foregroundColor(.purple)
+                        Text("\(hardware.formattedRAM) (\(hardware.formattedRAMBudget)) • Свободно \(hardware.formattedFreeDisk)")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                        Spacer()
+                    }
+                }
+                .padding(.horizontal)
+                .padding(.vertical, 10)
+                
+                Divider()
+                
+                if isSearching && repos.isEmpty {
+                    Spacer()
+                    ProgressView("Ищем GGUF-модели на Hugging Face...")
+                    Spacer()
+                } else if let searchError, repos.isEmpty {
+                    Spacer()
+                    VStack(spacing: 10) {
+                        Image(systemName: "wifi.exclamationmark")
+                            .font(.largeTitle)
+                            .foregroundColor(.orange)
+                        Text(searchError)
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal)
+                        Button("Повторить") {
+                            Task { await performSearch() }
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    Spacer()
+                } else {
+                    List {
+                        ForEach(repos) { repo in
+                            VStack(alignment: .leading, spacing: 8) {
+                                Button {
+                                    toggleRepo(repo)
+                                } label: {
+                                    HStack(alignment: .top, spacing: 10) {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text(repo.repoName)
+                                                .font(.subheadline)
+                                                .fontWeight(.semibold)
+                                                .foregroundColor(.primary)
+                                                .multilineTextAlignment(.leading)
+                                            
+                                            HStack(spacing: 10) {
+                                                Text(repo.author)
+                                                    .font(.caption2)
+                                                    .foregroundColor(.secondary)
+                                                Label(repo.formattedDownloads, systemImage: "arrow.down.circle")
+                                                    .font(.caption2)
+                                                    .foregroundColor(.secondary)
+                                                Label("\(repo.likes)", systemImage: "heart")
+                                                    .font(.caption2)
+                                                    .foregroundColor(.secondary)
+                                            }
+                                        }
+                                        Spacer()
+                                        Image(systemName: expandedRepoId == repo.id ? "chevron.up" : "chevron.down")
+                                            .font(.caption)
+                                            .foregroundColor(.secondary)
+                                            .padding(.top, 4)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                
+                                if expandedRepoId == repo.id {
+                                    if loadingRepoId == repo.id {
+                                        HStack(spacing: 8) {
+                                            ProgressView().scaleEffect(0.8)
+                                            Text("Загружаем список .gguf файлов...")
+                                                .font(.caption)
+                                                .foregroundColor(.secondary)
+                                        }
+                                        .padding(.vertical, 6)
+                                    } else if let files = filesByRepo[repo.id] {
+                                        if files.isEmpty {
+                                            Text("В репозитории нет подходящих одиночных .gguf файлов.")
+                                                .font(.caption)
+                                                .foregroundColor(.secondary)
+                                                .padding(.vertical, 4)
+                                        } else {
+                                            VStack(spacing: 8) {
+                                                ForEach(files) { file in
+                                                    HFFileRow(
+                                                        file: file,
+                                                        assessment: hardware.assess(modelSizeBytes: file.sizeBytes, checkDisk: true),
+                                                        isDownloaded: llmService.isModelDownloaded(file.fileName),
+                                                        isAnyDownloading: llmService.isDownloading
+                                                    ) {
+                                                        handleDownloadTap(file)
+                                                    }
+                                                }
+                                            }
+                                            .padding(.top, 4)
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                    .listStyle(.plain)
+                }
+            }
+            .navigationTitle("Каталог Hugging Face")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Закрыть") {
+                        dismiss()
+                    }
+                }
+            }
+            .task {
+                if repos.isEmpty {
+                    await performSearch()
+                }
+            }
+            .alert(
+                "Осторожно: модель может не влезть",
+                isPresented: Binding(
+                    get: { pendingRiskyFile != nil },
+                    set: { if !$0 { pendingRiskyFile = nil } }
+                )
+            ) {
+                Button("Я рисковый — скачать!", role: .destructive) {
+                    if let target = pendingRiskyFile?.file {
+                        llmService.downloadModel(
+                            fileName: target.fileName,
+                            downloadURL: target.downloadURL,
+                            expectedSizeBytes: target.sizeBytes
+                        )
+                        pendingRiskyFile = nil
+                        dismiss()
+                    }
+                }
+                Button("Отмена", role: .cancel) {
+                    pendingRiskyFile = nil
+                }
+            } message: {
+                Text(pendingRiskyFile?.assessment.warningMessage ?? "")
+            }
+            .alert("Каталог Hugging Face", isPresented: Binding(
+                get: { alertMessage != nil },
+                set: { if !$0 { alertMessage = nil } }
+            )) {
+                Button("ОК", role: .cancel) { alertMessage = nil }
+            } message: {
+                Text(alertMessage ?? "")
+            }
+        }
+    }
+    
+    private func performSearch() async {
+        isSearching = true
+        searchError = nil
+        do {
+            let results = try await HuggingFaceCatalogService.shared.searchGGUFRepos(query: searchQuery)
+            repos = results
+        } catch {
+            searchError = APIErrorMapper.humanReadable(error)
+        }
+        isSearching = false
+    }
+    
+    private func toggleRepo(_ repo: HFModelRepo) {
+        if expandedRepoId == repo.id {
+            expandedRepoId = nil
+            return
+        }
+        expandedRepoId = repo.id
+        if filesByRepo[repo.id] != nil { return }
+        
+        loadingRepoId = repo.id
+        Task {
+            do {
+                let files = try await HuggingFaceCatalogService.shared.fetchGGUFFiles(repoId: repo.id)
+                filesByRepo[repo.id] = files
+            } catch {
+                alertMessage = APIErrorMapper.humanReadable(error)
+            }
+            if loadingRepoId == repo.id {
+                loadingRepoId = nil
+            }
+        }
+    }
+    
+    private func handleDownloadTap(_ file: HFGGUFFile) {
+        let assessment = hardware.assess(modelSizeBytes: file.sizeBytes, checkDisk: true)
+        if assessment.level == .impossibleDisk {
+            alertMessage = assessment.warningMessage
+            return
+        }
+        if assessment.level == .impossibleRAM {
+            pendingRiskyFile = (file, assessment)
+            return
+        }
+        llmService.downloadModel(
+            fileName: file.fileName,
+            downloadURL: file.downloadURL,
+            expectedSizeBytes: file.sizeBytes
+        )
+        dismiss()
+    }
+}
+
+private struct HFFileRow: View {
+    let file: HFGGUFFile
+    let assessment: HardwareFitAssessment
+    let isDownloaded: Bool
+    let isAnyDownloading: Bool
+    let onDownload: () -> Void
+    
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(file.quantizationBadge)
+                    .font(.caption2)
+                    .fontWeight(.bold)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(Color.blue.opacity(0.14))
+                    .foregroundColor(.blue)
+                    .cornerRadius(6)
+                
+                Text(file.formattedSize)
+                    .font(.caption)
+                    .fontWeight(.semibold)
+                
+                HardwareFitBadge(level: assessment.level)
+                
+                Spacer()
+                
+                if isDownloaded {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundColor(.green)
+                } else {
+                    Button {
+                        onDownload()
+                    } label: {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.title3)
+                            .foregroundColor(assessment.level == .impossibleDisk ? .gray : .blue)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isAnyDownloading)
+                }
+            }
+            
+            Text(file.fileName)
+                .font(.caption2)
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+            
+            if let warn = assessment.warningMessage {
+                Text(warn)
+                    .font(.caption2)
+                    .foregroundColor(assessment.level.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(9)
+        .background(Color(.secondarySystemBackground))
+        .cornerRadius(10)
     }
 }
