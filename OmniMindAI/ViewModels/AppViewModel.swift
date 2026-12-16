@@ -36,6 +36,7 @@ final class AppViewModel: ObservableObject {
     @Published var isSending: Bool = false
     @Published var councilStatusText: String? = nil
     @Published var pendingAttachments: [ChatAttachment] = []
+    @Published var chatAlertMessage: String? = nil
     
     // MARK: - API Ключи и Долгосрочная память
     @Published var geminiApiKey: String = ""
@@ -69,7 +70,6 @@ final class AppViewModel: ObservableObject {
     @Published var isConnectingOpenRouter: Bool = false
     @Published var openRouterStatusMessage: String?
     
-    // Надёжный бесплатный пул (:free + openrouter/free)
     @Published var councilArchitectModel: String = "nvidia/nemotron-3-super-120b-a12b:free"
     @Published var councilCriticModel: String = "nvidia/nemotron-3-nano-30b-a3b:free"
     @Published var councilSynthesizerModel: String = "openrouter/free"
@@ -247,7 +247,7 @@ final class AppViewModel: ObservableObject {
         }
     }
     
-    // MARK: - Управление историей чатов (с защитой резервной копии и фоновой записью)
+    // MARK: - Управление историей чатов
     func loadSessions() {
         let fileExists = FileManager.default.fileExists(atPath: sessionsFileURL.path)
         if fileExists, let data = try? Data(contentsOf: sessionsFileURL) {
@@ -256,7 +256,6 @@ final class AppViewModel: ObservableObject {
                 currentSessionID = sessions[0].id
                 return
             } else if !data.isEmpty {
-                // Сохраняем повреждённый или старый файл в резервную копию, чтобы не потерять историю
                 let backupName = "omnimind_sessions_backup_\(Int(Date().timeIntervalSince1970)).json"
                 let backupURL = sessionsFileURL.deletingLastPathComponent().appendingPathComponent(backupName)
                 try? FileManager.default.copyItem(at: sessionsFileURL, to: backupURL)
@@ -326,7 +325,22 @@ final class AppViewModel: ObservableObject {
         saveSessions()
     }
     
-    // MARK: - Работа с вложениями (Фото с ограничением разрешения, PDF, текст)
+    // MARK: - Экспорт любого сообщения в .pdf / .docx / .xlsx
+    func exportMessage(_ message: ChatMessage, format: ExportFileFormat) -> GeneratedDocument? {
+        do {
+            let doc = try DocumentExportService.shared.export(
+                markdown: message.content,
+                format: format,
+                suggestedTitle: nil
+            )
+            return doc
+        } catch {
+            chatAlertMessage = "Не удалось собрать файл \(format.shortBadge): \(error.localizedDescription)"
+            return nil
+        }
+    }
+    
+    // MARK: - Работа с вложениями (Фото, PDF, текст, код)
     func addImageAttachment(data: Data) {
         guard let uiImage = UIImage(data: data) else { return }
         let resized = resizeImageIfNeeded(uiImage, maxDimension: 1600)
@@ -359,13 +373,17 @@ final class AppViewModel: ObservableObject {
             if secured { url.stopAccessingSecurityScopedResource() }
         }
         
-        // Проверяем размер файла до загрузки в ОЗУ (лимит 15 МБ)
         if let attrs = try? url.resourceValues(forKeys: [.fileSizeKey]),
            let fileSize = attrs.fileSize, fileSize > 15 * 1024 * 1024 {
+            chatAlertMessage = "Файл «\(url.lastPathComponent)» слишком большой для чата (лимит 15 МБ)."
             return
         }
         
-        guard let data = try? Data(contentsOf: url) else { return }
+        guard let data = try? Data(contentsOf: url) else {
+            chatAlertMessage = "Не удалось прочитать файл «\(url.lastPathComponent)»."
+            return
+        }
+        
         let fileName = url.lastPathComponent
         let ext = url.pathExtension.lowercased()
         
@@ -418,7 +436,6 @@ final class AppViewModel: ObservableObject {
         return trimmed
     }
     
-    /// Безопасный веб-поиск Tavily: при ошибке сети или квоты не блокирует ответ нейросети
     private func performOptionalWebSearch(
         query: String,
         history: [ChatMessage],
@@ -445,7 +462,6 @@ final class AppViewModel: ObservableObject {
         return (ctx, srcs)
     }
     
-    /// Вызов агента Консилиума с авто-повтором при 429 и fallback на openrouter/free при 404/429
     private func runCouncilAgent(
         messages: [ChatMessage],
         openRouterModel: String,
@@ -497,6 +513,14 @@ final class AppViewModel: ObservableObject {
         }
     }
     
+    private func buildRequestedDocumentsIfNeeded(from reply: String, requestedFormat: ExportFileFormat?) -> [GeneratedDocument]? {
+        guard let format = requestedFormat else { return nil }
+        guard let doc = try? DocumentExportService.shared.export(markdown: reply, format: format, suggestedTitle: nil) else {
+            return nil
+        }
+        return [doc]
+    }
+    
     // MARK: - Отправка сообщения
     func sendMessage() async {
         let text = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -504,8 +528,8 @@ final class AppViewModel: ObservableObject {
         guard !text.isEmpty || !attachmentsToSend.isEmpty else { return }
         guard !isSending else { return }
         
-        // Фиксируем ID текущего диалога, чтобы ответ не ушёл в другой чат при переключении
         let targetSessionID = currentSessionID
+        let requestedDocFormat = DocumentExportService.detectRequestedFormat(in: text)
         
         inputText = ""
         pendingAttachments.removeAll()
@@ -525,6 +549,8 @@ final class AppViewModel: ObservableObject {
         
         let historyForContext = sessions.first(where: { $0.id == targetSessionID })?.messages ?? currentMessages
         let dateInstruction = currentDateSystemInstruction()
+        let docHint = requestedDocFormat.map { "\n\n" + DocumentExportService.systemPromptHint(for: $0) } ?? ""
+        let combinedSystemInstruction = dateInstruction + docHint
         
         switch selectedMode {
         case .local:
@@ -533,9 +559,8 @@ final class AppViewModel: ObservableObject {
                     councilStatusText = "🌐 Поиск актуальных фактов в сети..."
                 }
                 let search = await performOptionalWebSearch(query: text, history: historyForContext, depth: .basic)
-                councilStatusText = nil
+                councilStatusText = requestedDocFormat != nil ? "📄 Подготовка документа..." : nil
                 
-                // Подклеиваем текстовые вложения к контексту для локальной модели
                 var combinedWebAndFilesContext = search.context ?? ""
                 let textAttachments = attachmentsToSend.compactMap { att -> String? in
                     guard let txt = att.textContent, !txt.isEmpty else { return nil }
@@ -547,6 +572,12 @@ final class AppViewModel: ObservableObject {
                         ? filesBlock
                         : "\(combinedWebAndFilesContext)\n\n\(filesBlock)"
                 }
+                if let format = requestedDocFormat {
+                    let hint = DocumentExportService.systemPromptHint(for: format)
+                    combinedWebAndFilesContext = combinedWebAndFilesContext.isEmpty
+                        ? hint
+                        : "\(combinedWebAndFilesContext)\n\n\(hint)"
+                }
                 
                 let reply = try await LocalLLMService.shared.generateResponse(
                     messages: historyForContext,
@@ -554,11 +585,14 @@ final class AppViewModel: ObservableObject {
                     webContext: combinedWebAndFilesContext.isEmpty ? nil : combinedWebAndFilesContext
                 )
                 let activeLocalModel = LocalLLMService.shared.loadedModelName ?? "Локальный ИИ"
+                let generatedDocs = buildRequestedDocumentsIfNeeded(from: reply, requestedFormat: requestedDocFormat)
+                
                 appendMessage(ChatMessage(
                     role: .assistant,
                     content: reply,
                     agentName: activeLocalModel,
-                    sources: search.sources
+                    sources: search.sources,
+                    generatedDocuments: generatedDocs
                 ), to: targetSessionID)
             } catch {
                 appendMessage(ChatMessage(
@@ -569,6 +603,9 @@ final class AppViewModel: ObservableObject {
             
         case .cloud:
             do {
+                if requestedDocFormat != nil {
+                    councilStatusText = "📄 Собираем \(requestedDocFormat!.displayName)..."
+                }
                 let search = await performOptionalWebSearch(query: text, history: historyForContext, depth: tavilySearchDepth)
                 
                 let reply = try await GeminiService.shared.generateChatResponse(
@@ -577,13 +614,16 @@ final class AppViewModel: ObservableObject {
                     apiKey: geminiApiKey,
                     userProfile: userProfile,
                     searchContext: search.context,
-                    extraSystemPrompt: dateInstruction
+                    extraSystemPrompt: combinedSystemInstruction
                 )
+                let generatedDocs = buildRequestedDocumentsIfNeeded(from: reply, requestedFormat: requestedDocFormat)
+                
                 appendMessage(ChatMessage(
                     role: .assistant,
                     content: reply,
                     agentName: selectedTextModel,
-                    sources: search.sources
+                    sources: search.sources,
+                    generatedDocuments: generatedDocs
                 ), to: targetSessionID)
             } catch {
                 appendMessage(ChatMessage(
@@ -597,7 +637,6 @@ final class AppViewModel: ObservableObject {
             var savedCritic: (text: String, actualModelUsed: String)? = nil
             
             do {
-                // Шаг 0: При включённом поиске даём Консилиуму свежие факты из Tavily для фактчекинга
                 var searchContextBlock = ""
                 var foundSources: [SearchSource]? = nil
                 if isWebSearchEnabled && !tavilyApiKey.isEmpty && !text.isEmpty && !TavilyService.shared.shouldSkipSearch(for: text) {
@@ -609,16 +648,14 @@ final class AppViewModel: ObservableObject {
                     }
                 }
                 
-                // Шаг 1: Архитектор (работает под капотом)
                 councilStatusText = "🏛 Архитектор готовит базовое решение..."
                 let architectResult = try await runCouncilAgent(
                     messages: historyForContext,
                     openRouterModel: councilArchitectModel,
-                    roleInstruction: "\(dateInstruction)\(searchContextBlock)\nТы — Агент 1 (Архитектор). Дай глубокий, структурированный и практичный разбор задачи пользователя с учётом контекста диалога и вложений."
+                    roleInstruction: "\(combinedSystemInstruction)\(searchContextBlock)\nТы — Агент 1 (Архитектор). Дай глубокий, структурированный и практичный разбор задачи пользователя с учётом контекста диалога и вложений."
                 )
                 savedArchitect = architectResult
                 
-                // Шаг 2: Критик (работает под капотом)
                 councilStatusText = "🔍 Критик проверяет факты и ищет слабые места..."
                 var criticHistory = historyForContext
                 criticHistory.append(ChatMessage(role: .assistant, content: "Мнение Архитектора:\n\(architectResult.text)"))
@@ -631,7 +668,6 @@ final class AppViewModel: ObservableObject {
                 )
                 savedCritic = criticResult
                 
-                // Шаг 3: Синтезатор (единственный финальный ответ в чате)
                 councilStatusText = "⚡️ Синтезатор объединяет выводы в итоговый ответ..."
                 var synthHistory = historyForContext
                 synthHistory.append(ChatMessage(role: .assistant, content: "Архитектор:\n\(architectResult.text)\n\nКритик:\n\(criticResult.text)"))
@@ -640,7 +676,7 @@ final class AppViewModel: ObservableObject {
                 let finalResult = try await runCouncilAgent(
                     messages: synthHistory,
                     openRouterModel: councilSynthesizerModel,
-                    roleInstruction: "\(dateInstruction)\(searchContextBlock)\nТы — Агент 3 (Синтезатор). Сформируй окончательное, чёткое и максимально полезное решение для пользователя."
+                    roleInstruction: "\(combinedSystemInstruction)\(searchContextBlock)\nТы — Агент 3 (Синтезатор). Сформируй окончательное, чёткое и максимально полезное решение для пользователя."
                 )
                 
                 let thoughts = [
@@ -655,16 +691,17 @@ final class AppViewModel: ObservableObject {
                         content: criticResult.text
                     )
                 ]
+                let generatedDocs = buildRequestedDocumentsIfNeeded(from: finalResult.text, requestedFormat: requestedDocFormat)
                 
                 appendMessage(ChatMessage(
                     role: .assistant,
                     content: finalResult.text,
                     agentName: finalResult.actualModelUsed,
                     sources: foundSources,
-                    consiliumThoughts: thoughts
+                    consiliumThoughts: thoughts,
+                    generatedDocuments: generatedDocs
                 ), to: targetSessionID)
             } catch {
-                // Если Архитектор (и Критик) уже отработали, не теряем их результаты при сбое следующего шага
                 if let arch = savedArchitect {
                     var partialThoughts = [
                         ConsiliumAgentThought(
@@ -683,11 +720,13 @@ final class AppViewModel: ObservableObject {
                         )
                     }
                     let fallbackContent = "\(arch.text)\n\n---\n⚠️ *Финальный этап Консилиума прервался: \(APIErrorMapper.humanReadable(error)). Выше сохранён ответ Архитектора\(savedCritic != nil ? " и разбор Критика" : "").*"
+                    let generatedDocs = buildRequestedDocumentsIfNeeded(from: arch.text, requestedFormat: requestedDocFormat)
                     appendMessage(ChatMessage(
                         role: .assistant,
                         content: fallbackContent,
                         agentName: arch.actualModelUsed,
-                        consiliumThoughts: partialThoughts
+                        consiliumThoughts: partialThoughts,
+                        generatedDocuments: generatedDocs
                     ), to: targetSessionID)
                 } else {
                     appendMessage(ChatMessage(
