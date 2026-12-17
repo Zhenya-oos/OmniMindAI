@@ -1,7 +1,7 @@
 import Foundation
 import UIKit
 
-// MARK: - Нативный показ системного окна «Поделиться» поверх SwiftUI (без конфликта с Menu)
+// MARK: - Нативный показ системного окна «Поделиться» поверх SwiftUI
 @MainActor
 enum NativeShareSheet {
     static func present(url: URL, delaySeconds: Double = 0.0) {
@@ -44,23 +44,20 @@ enum NativeShareSheet {
     }
 }
 
-// MARK: - Нативный генератор .docx, .xlsx и .pdf (нулевые внешние зависимости)
+// MARK: - Нативный генератор .docx, .xlsx и .pdf
 final class DocumentExportService {
     static let shared = DocumentExportService()
     private init() {}
     
-    // MARK: - Определение запроса на генерацию документа в тексте пользователя
     static func detectRequestedFormat(in prompt: String) -> ExportFileFormat? {
         let lower = prompt.lowercased()
-        
         let actionTriggers = [
             "создай", "сделай", "сгенерируй", "подготовь", "собери", "оформи",
             "экспорт", "выгрузи", "сохрани", "запиши", "сформируй", "в виде файла",
             "в формате", "файл", "документ", "таблицу", "отчёт", "отчет",
             "create", "generate", "export", "make a", "save as"
         ]
-        let hasActionIntent = actionTriggers.contains(where: { lower.contains($0) })
-        guard hasActionIntent else { return nil }
+        guard actionTriggers.contains(where: { lower.contains($0) }) else { return nil }
         
         if lower.contains(".xlsx") || lower.contains("xlsx") || lower.contains("excel") || lower.contains("эксел") || lower.contains("эксель") {
             return .xlsx
@@ -80,24 +77,23 @@ final class DocumentExportService {
             return """
             Пользователь запросил готовый файл Excel (.xlsx). Приложение автоматически соберёт .xlsx из твоего ответа.
             НЕ пиши, что ты не умеешь создавать файлы.
-            Начни с короткого заголовка `# Название таблицы`, а затем сразу дай чёткую Markdown-таблицу (`| Колонка 1 | Колонка 2 | ...`) с заполненными строками и числами без лишней воды.
+            Начни с короткого заголовка `# Название таблицы`, а затем сразу дай чёткую Markdown-таблицу (`| Колонка 1 | Колонка 2 | ...`) с заполненными строками и числами.
             """
         case .docx:
             return """
             Пользователь запросил готовый документ Word (.docx). Приложение автоматически соберёт .docx из твоего ответа.
             НЕ пиши, что ты не умеешь создавать файлы.
-            Оформи ответ как полноценный структурированный документ в Markdown: начни с `# Заголовок`, используй подзаголовки `##`, списки и при необходимости Markdown-таблицы.
+            Оформи ответ как структурированный документ в Markdown: начни с `# Заголовок`, используй подзаголовки `##`, списки и при необходимости Markdown-таблицы.
             """
         case .pdf:
             return """
-            Пользователь запросил готовый PDF-документ (.pdf). Приложение автоматически сверстает красивый .pdf из твоего ответа.
+            Пользователь запросил готовый PDF-документ (.pdf). Приложение автоматически сверстает .pdf из твоего ответа.
             НЕ пиши, что ты не умеешь создавать файлы.
             Оформи ответ аккуратно в Markdown: начни с `# Заголовок`, разбей на разделы `##`, списки и таблицы.
             """
         }
     }
     
-    // MARK: - Главная точка экспорта
     func export(
         markdown: String,
         format: ExportFileFormat,
@@ -130,7 +126,7 @@ final class DocumentExportService {
         )
     }
     
-    // MARK: - Структурированный парсер Markdown (с поддержкой склейки строк и <br> в таблицах)
+    // MARK: - Парсер Markdown
     private enum DocBlock {
         case heading(level: Int, text: String)
         case paragraph(text: String)
@@ -197,7 +193,6 @@ final class DocumentExportService {
                 continue
             }
             
-            // Обработка таблиц с защитой от разорванных переносом строки ячеек
             let pipeCount = countUnescapedPipes(in: trimmed)
             let looksLikeTableStart = trimmed.hasPrefix("|") && pipeCount >= 2
             
@@ -209,7 +204,6 @@ final class DocumentExportService {
                           !trimmed.hasPrefix("#"),
                           let last = tableBuffer.last,
                           !last.hasSuffix("|") {
-                    // Продолжение разорванной ячейки предыдущей строки
                     tableBuffer[tableBuffer.count - 1] = last + "<br>" + trimmed
                     continue
                 } else {
@@ -371,7 +365,7 @@ final class DocumentExportService {
         return String(cleaned.prefix(40))
     }
     
-    // MARK: - 1. Сборка многостраничного PDF (A4, UIGraphicsPDFRenderer)
+    // MARK: - 1. Сборка многостраничного PDF (A4)
     private func buildPDFData(title: String, blocks: [DocBlock]) -> Data {
         let pageRect = CGRect(x: 0, y: 0, width: 595.2, height: 841.8)
         let margin: CGFloat = 44
@@ -396,7 +390,6 @@ final class DocumentExportService {
                 pageNumber += 1
                 currentY = margin
                 
-                // Нижний колонтитул
                 let footerAttr: [NSAttributedString.Key: Any] = [
                     .font: UIFont.systemFont(ofSize: 8.5),
                     .foregroundColor: UIColor.gray
@@ -529,8 +522,8 @@ final class DocumentExportService {
                     currentY += 10
                     
                 case .table(let headers, let rows):
-                    let colCount = max(headers.count, 1)
-                    let colWidth = contentWidth / CGFloat(colCount)
+                    let colCount = max(headers.count, rows.map(\.count).max() ?? 1)
+                    let colWidth = contentWidth / CGFloat(max(colCount, 1))
                     let cellPadX: CGFloat = 5
                     let cellPadY: CGFloat = 5
                     
@@ -602,8 +595,15 @@ final class DocumentExportService {
         }
     }
     
-    // MARK: - 2. Сборка настоящего Word (.docx / OOXML)
+    // MARK: - 2. Сборка валидного Word (.docx / строгий ECMA-376 OpenXML)
     private func buildDOCXData(title: String, blocks: [DocBlock]) -> Data {
+        let relsNS = "[http://schemas.openxmlformats.org/package/2006/relationships](http://schemas.openxmlformats.org/package/2006/relationships)"
+        let officeDocRel = "[http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument](http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument)"
+        let stylesRel = "[http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles](http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles)"
+        let settingsRel = "[http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings](http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings)"
+        let wordNS = "[http://schemas.openxmlformats.org/wordprocessingml/2006/main](http://schemas.openxmlformats.org/wordprocessingml/2006/main)"
+        let rNS = "[http://schemas.openxmlformats.org/officeDocument/2006/relationships](http://schemas.openxmlformats.org/officeDocument/2006/relationships)"
+        
         let contentTypes = """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
         <Types xmlns="[http://schemas.openxmlformats.org/package/2006/content-types](http://schemas.openxmlformats.org/package/2006/content-types)">
@@ -611,59 +611,116 @@ final class DocumentExportService {
           <Default ContentType="application/xml" Extension="xml"/>
           <Override ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml" PartName="/word/document.xml"/>
           <Override ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml" PartName="/word/styles.xml"/>
+          <Override ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml" PartName="/word/settings.xml"/>
         </Types>
         """
         
         let rootRels = """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <Relationships xmlns="[http://schemas.openxmlformats.org/package/2006/relationships](http://schemas.openxmlformats.org/package/2006/relationships)">
-          <Relationship Id="rId1" Target="word/document.xml" Type="[http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument](http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument)"/>
+        <Relationships xmlns="\(relsNS)">
+          <Relationship Id="rId1" Target="word/document.xml" Type="\(officeDocRel)"/>
         </Relationships>
         """
         
         let docRels = """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <Relationships xmlns="[http://schemas.openxmlformats.org/package/2006/relationships](http://schemas.openxmlformats.org/package/2006/relationships)">
-          <Relationship Id="rId1" Target="styles.xml" Type="[http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles](http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles)"/>
+        <Relationships xmlns="\(relsNS)">
+          <Relationship Id="rId1" Target="styles.xml" Type="\(stylesRel)"/>
+          <Relationship Id="rId2" Target="settings.xml" Type="\(settingsRel)"/>
         </Relationships>
+        """
+        
+        let settingsXML = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <w:settings xmlns:w="\(wordNS)">
+          <w:defaultTabStop w:val="720"/>
+        </w:settings>
         """
         
         let stylesXML = """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <w:styles xmlns:w="[http://schemas.openxmlformats.org/wordprocessingml/2006/main](http://schemas.openxmlformats.org/wordprocessingml/2006/main)">
+        <w:styles xmlns:w="\(wordNS)">
+          <w:docDefaults>
+            <w:rPrDefault>
+              <w:rPr>
+                <w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/>
+                <w:sz w:val="22"/>
+                <w:szCs w:val="22"/>
+              </w:rPr>
+            </w:rPrDefault>
+            <w:pPrDefault>
+              <w:pPr>
+                <w:spacing w:after="120" w:line="276" w:lineRule="auto"/>
+              </w:pPr>
+            </w:pPrDefault>
+          </w:docDefaults>
           <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
             <w:name w:val="Normal"/>
-            <w:rPr>
-              <w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/>
-              <w:sz w:val="22"/>
-            </w:rPr>
+            <w:qFormat/>
           </w:style>
           <w:style w:type="paragraph" w:styleId="Heading1">
             <w:name w:val="heading 1"/>
-            <w:pPr><w:spacing w:before="240" w:after="120"/></w:pPr>
-            <w:rPr><w:b/><w:color w:val="1F3A68"/><w:sz w:val="34"/></w:rPr>
+            <w:basedOn w:val="Normal"/>
+            <w:qFormat/>
+            <w:pPr>
+              <w:keepNext/>
+              <w:spacing w:before="240" w:after="120"/>
+            </w:pPr>
+            <w:rPr>
+              <w:b/>
+              <w:color w:val="1F3A68"/>
+              <w:sz w:val="34"/>
+              <w:szCs w:val="34"/>
+            </w:rPr>
           </w:style>
           <w:style w:type="paragraph" w:styleId="Heading2">
             <w:name w:val="heading 2"/>
-            <w:pPr><w:spacing w:before="200" w:after="80"/></w:pPr>
-            <w:rPr><w:b/><w:color w:val="2B4C7E"/><w:sz w:val="28"/></w:rPr>
+            <w:basedOn w:val="Normal"/>
+            <w:qFormat/>
+            <w:pPr>
+              <w:keepNext/>
+              <w:spacing w:before="200" w:after="80"/>
+            </w:pPr>
+            <w:rPr>
+              <w:b/>
+              <w:color w:val="2B4C7E"/>
+              <w:sz w:val="28"/>
+              <w:szCs w:val="28"/>
+            </w:rPr>
           </w:style>
           <w:style w:type="paragraph" w:styleId="Heading3">
             <w:name w:val="heading 3"/>
-            <w:pPr><w:spacing w:before="160" w:after="60"/></w:pPr>
-            <w:rPr><w:b/><w:sz w:val="24"/></w:rPr>
+            <w:basedOn w:val="Normal"/>
+            <w:qFormat/>
+            <w:pPr>
+              <w:keepNext/>
+              <w:spacing w:before="160" w:after="60"/>
+            </w:pPr>
+            <w:rPr>
+              <w:b/>
+              <w:sz w:val="24"/>
+              <w:szCs w:val="24"/>
+            </w:rPr>
           </w:style>
         </w:styles>
         """
         
         var bodyParts: [String] = []
         
+        // Строгий порядок CT_RPr: rFonts -> b -> color -> sz -> szCs
         func multilineRuns(_ text: String, bold: Bool = false, mono: Bool = false, sizeHalfPts: Int? = nil) -> String {
             let lines = text.components(separatedBy: "\n")
             var rPrParts: [String] = []
-            if bold { rPrParts.append("<w:b/>") }
-            if mono { rPrParts.append("<w:rFonts w:ascii=\"Courier New\" w:hAnsi=\"Courier New\"/>") }
-            if let sz = sizeHalfPts { rPrParts.append("<w:sz w:val=\"\(sz)\"/>") }
+            if mono {
+                rPrParts.append("<w:rFonts w:ascii=\"Courier New\" w:hAnsi=\"Courier New\" w:cs=\"Courier New\"/>")
+            }
+            if bold {
+                rPrParts.append("<w:b/>")
+            }
+            if let sz = sizeHalfPts {
+                rPrParts.append("<w:sz w:val=\"\(sz)\"/>")
+                rPrParts.append("<w:szCs w:val=\"\(sz)\"/>")
+            }
             let rPr = rPrParts.isEmpty ? "" : "<w:rPr>\(rPrParts.joined())</w:rPr>"
             
             var runs = "<w:r>\(rPr)"
@@ -685,21 +742,26 @@ final class DocumentExportService {
                 bodyParts.append("<w:p><w:pPr><w:spacing w:after=\"120\"/></w:pPr>\(multilineRuns(text))</w:p>")
                 
             case .bullet(let text):
-                bodyParts.append("<w:p><w:pPr><w:ind w:left=\"360\"/><w:spacing w:after=\"80\"/></w:pPr>\(multilineRuns("•  " + text))</w:p>")
+                // ВАЖНО по схеме ECMA-376: w:spacing ОБЯЗАТЕЛЬНО перед w:ind
+                bodyParts.append("<w:p><w:pPr><w:spacing w:after=\"80\"/><w:ind w:left=\"360\"/></w:pPr>\(multilineRuns("•  " + text))</w:p>")
                 
             case .code(_, let text):
+                // По схеме ECMA-376: w:shd идёт перед w:spacing
                 bodyParts.append("<w:p><w:pPr><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"F3F4F6\"/><w:spacing w:before=\"80\" w:after=\"120\"/></w:pPr>\(multilineRuns(text, mono: true, sizeHalfPts: 19))</w:p>")
                 
             case .divider:
                 bodyParts.append("<w:p><w:pPr><w:pBdr><w:bottom w:val=\"single\" w:sz=\"6\" w:space=\"1\" w:color=\"CCCCCC\"/></w:pBdr></w:pPr></w:p>")
                 
             case .table(let headers, let rows):
-                let colCount = max(headers.count, 1)
-                let colTwips = max(9000 / colCount, 1200)
+                let colCount = max(headers.count, rows.map(\.count).max() ?? 1)
+                let safeCols = max(colCount, 1)
+                let colTwips = max(9000 / safeCols, 1000)
+                let totalTableTwips = colTwips * safeCols
+                
                 var tbl = """
                 <w:tbl>
                   <w:tblPr>
-                    <w:tblW w:w="9000" w:type="dxa"/>
+                    <w:tblW w:w="\(totalTableTwips)" w:type="dxa"/>
                     <w:tblBorders>
                       <w:top w:val="single" w:sz="4" w:space="0" w:color="BDBDBD"/>
                       <w:left w:val="single" w:sz="4" w:space="0" w:color="BDBDBD"/>
@@ -708,16 +770,24 @@ final class DocumentExportService {
                       <w:insideH w:val="single" w:sz="4" w:space="0" w:color="D0D0D0"/>
                       <w:insideV w:val="single" w:sz="4" w:space="0" w:color="D0D0D0"/>
                     </w:tblBorders>
+                    <w:tblCellMar>
+                      <w:top w:w="80" w:type="dxa"/>
+                      <w:left w:w="100" w:type="dxa"/>
+                      <w:bottom w:w="80" w:type="dxa"/>
+                      <w:right w:w="100" w:type="dxa"/>
+                    </w:tblCellMar>
                   </w:tblPr>
-                  <w:tblGrid>\(String(repeating: "<w:gridCol w:w=\"\(colTwips)\"/>", count: colCount))</w:tblGrid>
+                  <w:tblGrid>\(String(repeating: "<w:gridCol w:w=\"\(colTwips)\"/>", count: safeCols))</w:tblGrid>
                 """
                 
                 func makeWordRow(_ cells: [String], isHeader: Bool) -> String {
                     let shd = isHeader ? "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"DCEBFF\"/>" : ""
-                    var tr = "<w:tr>"
-                    for i in 0..<colCount {
+                    let trPr = isHeader ? "<w:trPr><w:tblHeader/></w:trPr>" : ""
+                    var tr = "<w:tr>\(trPr)"
+                    for i in 0..<safeCols {
                         let val = i < cells.count ? cells[i] : ""
-                        tr += "<w:tc><w:tcPr><w:tcW w:w=\"\(colTwips)\" w:type=\"dxa\"/>\(shd)</w:tcPr><w:p>\(multilineRuns(val, bold: isHeader, sizeHalfPts: 20))</w:p></w:tc>"
+                        let cellParagraph = "<w:p><w:pPr><w:spacing w:after=\"0\"/></w:pPr>\(multilineRuns(val, bold: isHeader, sizeHalfPts: 20))</w:p>"
+                        tr += "<w:tc><w:tcPr><w:tcW w:w=\"\(colTwips)\" w:type=\"dxa\"/>\(shd)</w:tcPr>\(cellParagraph)</w:tc>"
                     }
                     tr += "</w:tr>"
                     return tr
@@ -733,17 +803,17 @@ final class DocumentExportService {
         }
         
         if bodyParts.isEmpty {
-            bodyParts.append("<w:p><w:r><w:t>\(xmlEscape(title))</w:t></w:r></w:p>")
+            bodyParts.append("<w:p><w:r><w:t xml:space=\"preserve\">\(xmlEscape(title))</w:t></w:r></w:p>")
         }
         
         let documentXML = """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <w:document xmlns:w="[http://schemas.openxmlformats.org/wordprocessingml/2006/main](http://schemas.openxmlformats.org/wordprocessingml/2006/main)">
+        <w:document xmlns:w="\(wordNS)" xmlns:r="\(rNS)">
           <w:body>
             \(bodyParts.joined(separator: "\n"))
             <w:sectPr>
               <w:pgSz w:w="11906" w:h="16838"/>
-              <w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134"/>
+              <w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="708" w:footer="708" w:gutter="0"/>
             </w:sectPr>
           </w:body>
         </w:document>
@@ -753,6 +823,7 @@ final class DocumentExportService {
             ("[Content_Types].xml", Data(contentTypes.utf8)),
             ("_rels/.rels", Data(rootRels.utf8)),
             ("word/_rels/document.xml.rels", Data(docRels.utf8)),
+            ("word/settings.xml", Data(settingsXML.utf8)),
             ("word/styles.xml", Data(stylesXML.utf8)),
             ("word/document.xml", Data(documentXML.utf8))
         ])
@@ -760,7 +831,6 @@ final class DocumentExportService {
     
     // MARK: - 3. Сборка настоящего Excel (.xlsx / OOXML)
     private func buildXLSXData(title: String, blocks: [DocBlock]) -> Data {
-        // Собираем строки: приоритет — Markdown-таблицам; если таблиц нет — раскладываем текст по строкам
         var sheetRows: [(cells: [String], isHeader: Bool)] = []
         
         let tables = blocks.compactMap { block -> (headers: [String], rows: [[String]])? in
@@ -841,6 +911,13 @@ final class DocumentExportService {
             rowsXML += "</row>"
         }
         
+        let relsNS = "[http://schemas.openxmlformats.org/package/2006/relationships](http://schemas.openxmlformats.org/package/2006/relationships)"
+        let officeDocRel = "[http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument](http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument)"
+        let worksheetRel = "[http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet](http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet)"
+        let stylesRel = "[http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles](http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles)"
+        let spreadNS = "[http://schemas.openxmlformats.org/spreadsheetml/2006/main](http://schemas.openxmlformats.org/spreadsheetml/2006/main)"
+        let rNS = "[http://schemas.openxmlformats.org/officeDocument/2006/relationships](http://schemas.openxmlformats.org/officeDocument/2006/relationships)"
+        
         let contentTypes = """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
         <Types xmlns="[http://schemas.openxmlformats.org/package/2006/content-types](http://schemas.openxmlformats.org/package/2006/content-types)">
@@ -854,32 +931,31 @@ final class DocumentExportService {
         
         let rootRels = """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <Relationships xmlns="[http://schemas.openxmlformats.org/package/2006/relationships](http://schemas.openxmlformats.org/package/2006/relationships)">
-          <Relationship Id="rId1" Target="xl/workbook.xml" Type="[http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument](http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument)"/>
+        <Relationships xmlns="\(relsNS)">
+          <Relationship Id="rId1" Target="xl/workbook.xml" Type="\(officeDocRel)"/>
         </Relationships>
         """
         
         let workbookRels = """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <Relationships xmlns="[http://schemas.openxmlformats.org/package/2006/relationships](http://schemas.openxmlformats.org/package/2006/relationships)">
-          <Relationship Id="rId1" Target="worksheets/sheet1.xml" Type="[http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet](http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet)"/>
-          <Relationship Id="rId2" Target="styles.xml" Type="[http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles](http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles)"/>
+        <Relationships xmlns="\(relsNS)">
+          <Relationship Id="rId1" Target="worksheets/sheet1.xml" Type="\(worksheetRel)"/>
+          <Relationship Id="rId2" Target="styles.xml" Type="\(stylesRel)"/>
         </Relationships>
         """
         
         let workbookXML = """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <workbook xmlns="[http://schemas.openxmlformats.org/spreadsheetml/2006/main](http://schemas.openxmlformats.org/spreadsheetml/2006/main)" xmlns:r="[http://schemas.openxmlformats.org/officeDocument/2006/relationships](http://schemas.openxmlformats.org/officeDocument/2006/relationships)">
+        <workbook xmlns="\(spreadNS)" xmlns:r="\(rNS)">
           <sheets>
             <sheet name="OmniMind" sheetId="1" r:id="rId1"/>
           </sheets>
         </workbook>
         """
         
-        // Внимание: 2 системных fill (none + gray125) обязательны по спецификации Excel перед кастомным fillId="2"
         let stylesXML = """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <styleSheet xmlns="[http://schemas.openxmlformats.org/spreadsheetml/2006/main](http://schemas.openxmlformats.org/spreadsheetml/2006/main)">
+        <styleSheet xmlns="\(spreadNS)">
           <fonts count="2">
             <font><sz val="11"/><name val="Calibri"/></font>
             <font><b/><sz val="11"/><name val="Calibri"/></font>
@@ -916,7 +992,7 @@ final class DocumentExportService {
         
         let sheetXML = """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <worksheet xmlns="[http://schemas.openxmlformats.org/spreadsheetml/2006/main](http://schemas.openxmlformats.org/spreadsheetml/2006/main)">
+        <worksheet xmlns="\(spreadNS)">
           <cols>\(colsXML)</cols>
           <sheetData>\(rowsXML)</sheetData>
         </worksheet>
@@ -943,15 +1019,18 @@ final class DocumentExportService {
         return result
     }
     
+    // Строгое экранирование XML 1.0 с отсечением недопустимых символов
     private func xmlEscape(_ text: String) -> String {
         var out = ""
         out.reserveCapacity(text.count)
         for scalar in text.unicodeScalars {
-            // Отсекаем запрещённые управляющие символы XML 1.0
             let v = scalar.value
-            if v < 0x20 && v != 0x09 && v != 0x0A && v != 0x0D {
-                continue
-            }
+            let isValidXML10 = (v == 0x09) || (v == 0x0A) || (v == 0x0D)
+                || (v >= 0x20 && v <= 0xD7FF)
+                || (v >= 0xE000 && v <= 0xFFFD)
+                || (v >= 0x10000 && v <= 0x10FFFF)
+            if !isValidXML10 { continue }
+            
             switch scalar {
             case "&": out += "&amp;"
             case "<": out += "&lt;"
@@ -965,7 +1044,7 @@ final class DocumentExportService {
     }
 }
 
-// MARK: - Чистый Swift ZIP-архиватор (STORE + IEEE CRC32, полностью совместим с OOXML / iOS QuickLook / Office)
+// MARK: - Чистый Swift ZIP-архиватор (STORE + IEEE CRC32)
 private enum MinimalZipWriter {
     private static let crcTable: [UInt32] = {
         (0..<256).map { i -> UInt32 in
@@ -1007,38 +1086,36 @@ private enum MinimalZipWriter {
             let size = UInt32(fileData.count)
             let localHeaderOffset = UInt32(archive.count)
             
-            // Local File Header
             appendLE(UInt32(0x04034b50), to: &archive)
-            appendLE(UInt16(20), to: &archive)       // version needed
-            appendLE(UInt16(0x0800), to: &archive)   // UTF-8 filename flag
-            appendLE(UInt16(0), to: &archive)        // compression: STORE (0)
-            appendLE(UInt16(0), to: &archive)        // mod time
-            appendLE(UInt16(0x0021), to: &archive)   // mod date (1980-01-01)
+            appendLE(UInt16(20), to: &archive)
+            appendLE(UInt16(0x0800), to: &archive)
+            appendLE(UInt16(0), to: &archive)
+            appendLE(UInt16(0), to: &archive)
+            appendLE(UInt16(0x0021), to: &archive)
             appendLE(crc, to: &archive)
             appendLE(size, to: &archive)
             appendLE(size, to: &archive)
             appendLE(UInt16(nameData.count), to: &archive)
-            appendLE(UInt16(0), to: &archive)        // extra field length
+            appendLE(UInt16(0), to: &archive)
             archive.append(nameData)
             archive.append(fileData)
             
-            // Central Directory Header
             appendLE(UInt32(0x02014b50), to: &centralDirectory)
-            appendLE(UInt16(20), to: &centralDirectory)     // version made by
-            appendLE(UInt16(20), to: &centralDirectory)     // version needed
-            appendLE(UInt16(0x0800), to: &centralDirectory) // UTF-8 flag
-            appendLE(UInt16(0), to: &centralDirectory)      // STORE
-            appendLE(UInt16(0), to: &centralDirectory)      // mod time
-            appendLE(UInt16(0x0021), to: &centralDirectory) // mod date
+            appendLE(UInt16(20), to: &centralDirectory)
+            appendLE(UInt16(20), to: &centralDirectory)
+            appendLE(UInt16(0x0800), to: &centralDirectory)
+            appendLE(UInt16(0), to: &centralDirectory)
+            appendLE(UInt16(0), to: &centralDirectory)
+            appendLE(UInt16(0x0021), to: &centralDirectory)
             appendLE(crc, to: &centralDirectory)
             appendLE(size, to: &centralDirectory)
             appendLE(size, to: &centralDirectory)
             appendLE(UInt16(nameData.count), to: &centralDirectory)
-            appendLE(UInt16(0), to: &centralDirectory)      // extra len
-            appendLE(UInt16(0), to: &centralDirectory)      // comment len
-            appendLE(UInt16(0), to: &centralDirectory)      // disk start
-            appendLE(UInt16(0), to: &centralDirectory)      // internal attrs
-            appendLE(UInt32(0), to: &centralDirectory)      // external attrs
+            appendLE(UInt16(0), to: &centralDirectory)
+            appendLE(UInt16(0), to: &centralDirectory)
+            appendLE(UInt16(0), to: &centralDirectory)
+            appendLE(UInt16(0), to: &centralDirectory)
+            appendLE(UInt32(0), to: &centralDirectory)
             appendLE(localHeaderOffset, to: &centralDirectory)
             centralDirectory.append(nameData)
         }
@@ -1047,7 +1124,6 @@ private enum MinimalZipWriter {
         let cdSize = UInt32(centralDirectory.count)
         archive.append(centralDirectory)
         
-        // End of Central Directory
         appendLE(UInt32(0x06054b50), to: &archive)
         appendLE(UInt16(0), to: &archive)
         appendLE(UInt16(0), to: &archive)
