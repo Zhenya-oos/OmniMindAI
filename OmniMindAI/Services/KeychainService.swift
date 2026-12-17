@@ -56,7 +56,7 @@ final class KeychainService {
     }
 }
 
-// MARK: - OpenRouter Service (OAuth PKCE в 1 клик + Мульти-Консилиум)
+// MARK: - OpenRouter Service (OAuth PKCE, проверка /key и Мульти-Консилиум)
 @MainActor
 final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextProviding {
     static let shared = OpenRouterService()
@@ -68,7 +68,6 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
         "openrouter/free",
         "google/gemma-3-27b-it:free",
         "meta-llama/llama-3.3-70b-instruct:free",
-        "qwen/qwen3-32b:free",
         "deepseek/deepseek-r1:free"
     ]
     
@@ -78,11 +77,68 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
         "anthropic/claude-3.7-sonnet"
     ]
     
+    private struct KeyInfoEnvelope: Decodable {
+        struct Payload: Decodable {
+            let label: String?
+            let usage: Double?
+            let limit: Double?
+            let limit_remaining: Double?
+            let is_free_tier: Bool?
+        }
+        let data: Payload
+    }
+    
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
         let scenes = UIApplication.shared.connectedScenes
         let windowScene = scenes.first { $0.activationState == .foregroundActive } as? UIWindowScene
             ?? scenes.first as? UIWindowScene
         return windowScene?.windows.first { $0.isKeyWindow } ?? ASPresentationAnchor()
+    }
+    
+    // MARK: - Проверка валидности ключа и остатка лимитов (GET /api/v1/key)
+    func verifyAPIKey(_ apiKey: String) async throws -> OpenRouterKeyInfo {
+        let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw NSError(domain: "OpenRouter", code: 401, userInfo: [
+                NSLocalizedDescriptionKey: "API-ключ OpenRouter не указан."
+            ])
+        }
+        
+        let url = URL(string: "https://openrouter.ai/api/v1/key")!
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue("Bearer \(trimmed)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("OmniMind AI iOS", forHTTPHeaderField: "X-Title")
+        request.timeoutInterval = 15
+        
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw NSError(domain: "OpenRouter", code: 500, userInfo: [
+                NSLocalizedDescriptionKey: "Нет ответа от сервера OpenRouter."
+            ])
+        }
+        
+        if http.statusCode == 401 || http.statusCode == 403 {
+            throw NSError(domain: "HTTP", code: http.statusCode, userInfo: [
+                NSLocalizedDescriptionKey: "Ключ OpenRouter недействителен или отозван (HTTP \(http.statusCode)). Проверь ключ или войди заново."
+            ])
+        }
+        
+        guard (200...299).contains(http.statusCode) else {
+            let errText = String(data: data, encoding: .utf8) ?? "Ошибка OpenRouter (HTTP \(http.statusCode))"
+            throw NSError(domain: "HTTP", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: errText])
+        }
+        
+        let decoded = try JSONDecoder().decode(KeyInfoEnvelope.self, from: data)
+        return OpenRouterKeyInfo(
+            label: decoded.data.label,
+            usage: decoded.data.usage ?? 0.0,
+            limit: decoded.data.limit,
+            limitRemaining: decoded.data.limit_remaining,
+            isFreeTier: decoded.data.is_free_tier ?? false,
+            checkedAt: Date()
+        )
     }
     
     // MARK: - OAuth PKCE Авторизация в 1 клик
@@ -135,6 +191,7 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
         var req = URLRequest(url: exchangeURL)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = 20
         
         let payload: [String: String] = [
             "code": authCode,
@@ -174,8 +231,9 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
     
     // MARK: - Загрузка актуального списка моделей OpenRouter (бесплатные :free сверху)
     func fetchAvailableModels() async throws -> [String] {
-        let url = URL(string: "https://openrouter.ai/api/v1/models")!
-        let (data, response) = try await URLSession.shared.data(from: url)
+        var request = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/models")!)
+        request.timeoutInterval = 20
+        let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let list = json["data"] as? [[String: Any]] else {
@@ -215,7 +273,7 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("OmniMind AI iOS", forHTTPHeaderField: "X-Title")
-        request.timeoutInterval = 60
+        request.timeoutInterval = 45
         
         var systemPrompt = "Ты — полезный ИИ-ассистент OmniMind AI. Отвечай чётко, структурированно и на языке пользователя."
         let trimmedProfile = userProfile.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -248,10 +306,10 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
         
         if !(200...299).contains(http.statusCode) {
             if http.statusCode == 402 {
-                throw NSError(domain: "OpenRouter", code: 402, userInfo: [NSLocalizedDescriptionKey: "Недостаточно средств на балансе OpenRouter для модели \(model). Выбери бесплатную модель с суффиксом :free в Настройках."])
+                throw NSError(domain: "HTTP", code: 402, userInfo: [NSLocalizedDescriptionKey: "Недостаточно средств на балансе OpenRouter для модели \(model). Выбери бесплатную модель с суффиксом :free в Настройках."])
             }
             let errText = String(data: data, encoding: .utf8) ?? "Ошибка OpenRouter (\(http.statusCode))"
-            throw NSError(domain: "OpenRouter", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: errText])
+            throw NSError(domain: "HTTP", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: errText])
         }
         
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
