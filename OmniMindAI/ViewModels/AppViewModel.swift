@@ -34,15 +34,24 @@ final class AppViewModel: ObservableObject {
         }
     }
     @Published var isSending: Bool = false
+    @Published var sendingElapsedSeconds: Int = 0
     @Published var councilStatusText: String? = nil
     @Published var pendingAttachments: [ChatAttachment] = []
     @Published var chatAlertMessage: String? = nil
+    
+    private var sendingTimerTask: Task<Void, Never>?
     
     // MARK: - API Ключи и Долгосрочная память
     @Published var geminiApiKey: String = ""
     @Published var tavilyApiKey: String = ""
     @Published var openRouterApiKey: String = ""
     @Published var userProfile: String = ""
+    
+    // MARK: - Статус и лимиты ключа OpenRouter (/api/v1/key)
+    @Published var openRouterKeyInfo: OpenRouterKeyInfo? = nil
+    @Published var isCheckingOpenRouterKey: Bool = false
+    @Published var openRouterKeyError: String? = nil
+    private var lastVerifiedOpenRouterKey: String = ""
     
     // MARK: - Актуальные модели Google
     @Published var selectedTextModel: String = "gemini-3.5-flash-lite"
@@ -95,6 +104,30 @@ final class AppViewModel: ObservableObject {
                 await LocalLLMService.shared.autoLoadLastModelIfNeeded()
             }
         }
+        if !openRouterApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            Task {
+                await verifyOpenRouterKey(force: true)
+            }
+        }
+    }
+    
+    // MARK: - Таймер секунд ожидания ответа
+    private func startSendingTimer() {
+        sendingTimerTask?.cancel()
+        sendingElapsedSeconds = 0
+        sendingTimerTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled, let self, self.isSending else { break }
+                self.sendingElapsedSeconds += 1
+            }
+        }
+    }
+    
+    private func stopSendingTimer() {
+        sendingTimerTask?.cancel()
+        sendingTimerTask = nil
+        sendingElapsedSeconds = 0
     }
     
     // MARK: - Настройки и KeychainService
@@ -142,9 +175,10 @@ final class AppViewModel: ObservableObject {
     }
     
     func saveSettings() {
+        let trimmedOR = openRouterApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         KeychainService.shared.save(geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines), for: .geminiAPIKey)
         KeychainService.shared.save(tavilyApiKey.trimmingCharacters(in: .whitespacesAndNewlines), for: .tavilyAPIKey)
-        KeychainService.shared.save(openRouterApiKey.trimmingCharacters(in: .whitespacesAndNewlines), for: .openRouterAPIKey)
+        KeychainService.shared.save(trimmedOR, for: .openRouterAPIKey)
         UserDefaults.standard.set(userProfile, forKey: "omnimind_user_profile")
         UserDefaults.standard.set(selectedTextModel, forKey: "omnimind_text_model")
         UserDefaults.standard.set(selectedImageModel, forKey: "omnimind_image_model")
@@ -152,6 +186,51 @@ final class AppViewModel: ObservableObject {
         UserDefaults.standard.set(councilArchitectModel, forKey: "omnimind_council_architect")
         UserDefaults.standard.set(councilCriticModel, forKey: "omnimind_council_critic")
         UserDefaults.standard.set(councilSynthesizerModel, forKey: "omnimind_council_synthesizer")
+        
+        if trimmedOR.isEmpty {
+            openRouterKeyInfo = nil
+            openRouterKeyError = nil
+            lastVerifiedOpenRouterKey = ""
+        } else if trimmedOR != lastVerifiedOpenRouterKey {
+            openRouterKeyInfo = nil
+            openRouterKeyError = nil
+        }
+    }
+    
+    // MARK: - Проверка ключа и лимитов OpenRouter (GET /api/v1/key)
+    func verifyOpenRouterKey(force: Bool = true) async {
+        let trimmed = openRouterApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            openRouterKeyInfo = nil
+            openRouterKeyError = nil
+            lastVerifiedOpenRouterKey = ""
+            return
+        }
+        if !force && trimmed == lastVerifiedOpenRouterKey && openRouterKeyInfo != nil {
+            return
+        }
+        guard !isCheckingOpenRouterKey else { return }
+        
+        isCheckingOpenRouterKey = true
+        openRouterKeyError = nil
+        defer { isCheckingOpenRouterKey = false }
+        
+        do {
+            let info = try await OpenRouterService.shared.verifyAPIKey(trimmed)
+            openRouterKeyInfo = info
+            openRouterKeyError = nil
+            lastVerifiedOpenRouterKey = trimmed
+        } catch {
+            openRouterKeyInfo = nil
+            openRouterKeyError = APIErrorMapper.humanReadable(error)
+        }
+    }
+    
+    func saveAndVerifySettings() async {
+        saveSettings()
+        if !openRouterApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            await verifyOpenRouterKey(force: true)
+        }
     }
     
     // MARK: - OpenRouter OAuth PKCE и пресеты Консилиума
@@ -166,6 +245,7 @@ final class AppViewModel: ObservableObject {
             saveSettings()
             openRouterStatusMessage = "OpenRouter успешно подключён! Ключ сохранён в Keychain."
             isConnectingOpenRouter = false
+            await verifyOpenRouterKey(force: true)
             await refreshOpenRouterModels()
         } catch {
             isConnectingOpenRouter = false
@@ -175,6 +255,9 @@ final class AppViewModel: ObservableObject {
     
     func disconnectOpenRouter() {
         openRouterApiKey = ""
+        openRouterKeyInfo = nil
+        openRouterKeyError = nil
+        lastVerifiedOpenRouterKey = ""
         KeychainService.shared.delete(for: .openRouterAPIKey)
         openRouterStatusMessage = "OpenRouter отключён."
     }
@@ -440,29 +523,31 @@ final class AppViewModel: ObservableObject {
         query: String,
         history: [ChatMessage],
         depth: TavilySearchDepth
-    ) async -> (context: String?, sources: [SearchSource]?) {
+    ) async -> (context: String?, sources: [SearchSource]?, failedReason: String?) {
         guard isWebSearchEnabled,
               !tavilyApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !query.isEmpty,
               !TavilyService.shared.shouldSkipSearch(for: query) else {
-            return (nil, nil)
+            return (nil, nil, nil)
         }
         
         let contextualQuery = buildContextualSearchQuery(currentQuery: query, history: history)
-        guard let result = try? await TavilyService.shared.search(
-            query: contextualQuery,
-            apiKey: tavilyApiKey,
-            depth: depth
-        ) else {
-            return (nil, nil)
+        do {
+            let result = try await TavilyService.shared.search(
+                query: contextualQuery,
+                apiKey: tavilyApiKey,
+                depth: depth
+            )
+            let ctx = result.context.isEmpty ? nil : result.context
+            let srcs = result.sources.isEmpty ? nil : result.sources
+            return (ctx, srcs, nil)
+        } catch {
+            return (nil, nil, APIErrorMapper.humanReadable(error))
         }
-        
-        let ctx = result.context.isEmpty ? nil : result.context
-        let srcs = result.sources.isEmpty ? nil : result.sources
-        return (ctx, srcs)
     }
     
     private func runCouncilAgent(
+        roleDisplayName: String,
         messages: [ChatMessage],
         openRouterModel: String,
         roleInstruction: String
@@ -490,17 +575,25 @@ final class AppViewModel: ObservableObject {
             return (reply, openRouterModel)
         } catch {
             try Task.checkCancellation()
+            let nsErr = error as NSError
             let rawError = error.localizedDescription.lowercased()
-            let isRetryable = rawError.contains("429") || rawError.contains("404") || rawError.contains("rate-limited") || rawError.contains("overloaded") || rawError.contains("no endpoints")
+            let isRetryable = nsErr.code == NSURLErrorTimedOut
+                || rawError.contains("429")
+                || rawError.contains("404")
+                || rawError.contains("rate-limited")
+                || rawError.contains("overloaded")
+                || rawError.contains("no endpoints")
+                || rawError.contains("timed out")
             
             guard isRetryable else { throw error }
             
-            let waitSec = min(APIErrorMapper.extractRetrySeconds(from: error.localizedDescription) ?? 3, 15)
-            try await Task.sleep(nanoseconds: UInt64(waitSec) * 1_000_000_000)
-            
+            let waitSec = min(APIErrorMapper.extractRetrySeconds(from: error.localizedDescription) ?? 2, 10)
             let fallbackModel = (openRouterModel.hasSuffix(":free") && openRouterModel != "openrouter/free")
                 ? "openrouter/free"
                 : openRouterModel
+            
+            councilStatusText = "⏳ \(roleDisplayName): модель перегружена, переключение на резерв..."
+            try await Task.sleep(nanoseconds: UInt64(waitSec) * 1_000_000_000)
             
             let retryReply = try await OpenRouterService.shared.generateChatResponse(
                 messages: messages,
@@ -535,7 +628,9 @@ final class AppViewModel: ObservableObject {
         pendingAttachments.removeAll()
         isSending = true
         councilStatusText = nil
+        startSendingTimer()
         defer {
+            stopSendingTimer()
             isSending = false
             councilStatusText = nil
         }
@@ -551,15 +646,23 @@ final class AppViewModel: ObservableObject {
         let dateInstruction = currentDateSystemInstruction()
         let docHint = requestedDocFormat.map { "\n\n" + DocumentExportService.systemPromptHint(for: $0) } ?? ""
         let combinedSystemInstruction = dateInstruction + docHint
+        let shouldSearchNow = isWebSearchEnabled
+            && !tavilyApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !text.isEmpty
+            && !TavilyService.shared.shouldSkipSearch(for: text)
         
         switch selectedMode {
         case .local:
             do {
-                if isWebSearchEnabled && !tavilyApiKey.isEmpty && !text.isEmpty && !TavilyService.shared.shouldSkipSearch(for: text) {
-                    councilStatusText = "🌐 Поиск актуальных фактов в сети..."
+                if shouldSearchNow {
+                    councilStatusText = "🌐 Поиск в Tavily..."
                 }
                 let search = await performOptionalWebSearch(query: text, history: historyForContext, depth: .basic)
-                councilStatusText = requestedDocFormat != nil ? "📄 Подготовка документа..." : nil
+                if let count = search.sources?.count, count > 0 {
+                    councilStatusText = "📨 Передача \(count) источн. локальной модели..."
+                } else {
+                    councilStatusText = requestedDocFormat != nil ? "📄 Подготовка документа локально..." : "🧠 Локальная модель генерирует ответ..."
+                }
                 
                 var combinedWebAndFilesContext = search.context ?? ""
                 let textAttachments = attachmentsToSend.compactMap { att -> String? in
@@ -603,10 +706,18 @@ final class AppViewModel: ObservableObject {
             
         case .cloud:
             do {
-                if requestedDocFormat != nil {
-                    councilStatusText = "📄 Собираем \(requestedDocFormat!.displayName)..."
+                if shouldSearchNow {
+                    councilStatusText = "🌐 Поиск в Tavily..."
                 }
                 let search = await performOptionalWebSearch(query: text, history: historyForContext, depth: tavilySearchDepth)
+                
+                if let format = requestedDocFormat {
+                    councilStatusText = "📄 Собираем \(format.displayName)..."
+                } else if let count = search.sources?.count, count > 0 {
+                    councilStatusText = "✨ Найдено \(count) источн. • Gemini формирует ответ..."
+                } else {
+                    councilStatusText = "✨ Gemini формирует ответ..."
+                }
                 
                 let reply = try await GeminiService.shared.generateChatResponse(
                     messages: historyForContext,
@@ -639,41 +750,53 @@ final class AppViewModel: ObservableObject {
             do {
                 var searchContextBlock = ""
                 var foundSources: [SearchSource]? = nil
-                if isWebSearchEnabled && !tavilyApiKey.isEmpty && !text.isEmpty && !TavilyService.shared.shouldSkipSearch(for: text) {
-                    councilStatusText = "🌐 Сбор актуальных данных для Консилиума..."
+                if shouldSearchNow {
+                    councilStatusText = "🌐 Поиск в Tavily (\(tavilySearchDepth.shortLabel))..."
                     let search = await performOptionalWebSearch(query: text, history: historyForContext, depth: tavilySearchDepth)
                     foundSources = search.sources
                     if let ctx = search.context, !ctx.isEmpty {
                         searchContextBlock = "\n\nАктуальные результаты поиска в интернете (используй для проверки фактов):\n\(ctx)"
+                        let count = search.sources?.count ?? 0
+                        councilStatusText = "📨 Найдено \(count) источн. → Передача данных Архитектору..."
+                        try? await Task.sleep(nanoseconds: 350_000_000)
+                    } else if search.failedReason != nil {
+                        councilStatusText = "⚠️ Поиск Tavily недоступен → Передача задачи Архитектору..."
+                        try? await Task.sleep(nanoseconds: 350_000_000)
                     }
                 }
                 
-                councilStatusText = "🏛 Архитектор готовит базовое решение..."
+                let archName = ModelBrandFormatter.format(councilArchitectModel).shortModelName
+                councilStatusText = "🏛 Архитектор (\(archName)) готовит базовое решение..."
                 let architectResult = try await runCouncilAgent(
+                    roleDisplayName: "Архитектор",
                     messages: historyForContext,
                     openRouterModel: councilArchitectModel,
                     roleInstruction: "\(combinedSystemInstruction)\(searchContextBlock)\nТы — Агент 1 (Архитектор). Дай глубокий, структурированный и практичный разбор задачи пользователя с учётом контекста диалога и вложений."
                 )
                 savedArchitect = architectResult
                 
-                councilStatusText = "🔍 Критик проверяет факты и ищет слабые места..."
+                let criticName = ModelBrandFormatter.format(councilCriticModel).shortModelName
+                councilStatusText = "🔍 Критик (\(criticName)) проверяет факты и ищет слабые места..."
                 var criticHistory = historyForContext
                 criticHistory.append(ChatMessage(role: .assistant, content: "Мнение Архитектора:\n\(architectResult.text)"))
                 criticHistory.append(ChatMessage(role: .user, content: "Проанализируй ответ Архитектора выше. Найди слабые места, риски, упущенные детали и предложи улучшения."))
                 
                 let criticResult = try await runCouncilAgent(
+                    roleDisplayName: "Критик",
                     messages: criticHistory,
                     openRouterModel: councilCriticModel,
                     roleInstruction: "\(dateInstruction)\(searchContextBlock)\nТы — Агент 2 (Критик). Твоя задача — конструктивно выявить риски, ошибки и слепые зоны в предложении Архитектора."
                 )
                 savedCritic = criticResult
                 
-                councilStatusText = "⚡️ Синтезатор объединяет выводы в итоговый ответ..."
+                let synthName = ModelBrandFormatter.format(councilSynthesizerModel).shortModelName
+                councilStatusText = "⚡️ Синтезатор (\(synthName)) объединяет выводы в итог..."
                 var synthHistory = historyForContext
                 synthHistory.append(ChatMessage(role: .assistant, content: "Архитектор:\n\(architectResult.text)\n\nКритик:\n\(criticResult.text)"))
                 synthHistory.append(ChatMessage(role: .user, content: "Объедини лучшие идеи Архитектора и замечания Критика в единый, выверенный финальный ответ для пользователя, не упоминая внутреннюю кухню агентов без необходимости."))
                 
                 let finalResult = try await runCouncilAgent(
+                    roleDisplayName: "Синтезатор",
                     messages: synthHistory,
                     openRouterModel: councilSynthesizerModel,
                     roleInstruction: "\(combinedSystemInstruction)\(searchContextBlock)\nТы — Агент 3 (Синтезатор). Сформируй окончательное, чёткое и максимально полезное решение для пользователя."
