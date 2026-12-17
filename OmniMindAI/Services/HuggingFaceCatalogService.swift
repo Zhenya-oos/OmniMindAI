@@ -1,7 +1,6 @@
 import Foundation
 import SwiftUI
 
-// MARK: - Детектор железа iPhone (ОЗУ + Диск) и вердикты в стиле PocketPal
 enum HardwareFitLevel: Hashable {
     case comfortable
     case tight
@@ -54,14 +53,13 @@ struct DeviceHardwareInfo {
         Double(totalRAMBytes) / 1_073_741_824.0
     }
     
-    /// Примерный потолок ОЗУ, который iOS отдаст одному приложению до срабатывания Jetsam
     var safeAppRAMBudgetGB: Double {
         if totalRAMGB >= 7.5 {
-            return totalRAMGB * 0.62 // ~4.9 ГБ на 8 ГБ iPhone (15 Pro / 16 / 16 Pro)
+            return totalRAMGB * 0.62
         } else if totalRAMGB >= 5.5 {
-            return totalRAMGB * 0.56 // ~3.3 ГБ на 6 ГБ iPhone
+            return totalRAMGB * 0.56
         } else {
-            return totalRAMGB * 0.48 // ~1.9 ГБ на 4 ГБ iPhone
+            return totalRAMGB * 0.48
         }
     }
     
@@ -85,9 +83,10 @@ struct DeviceHardwareInfo {
     }
     
     static func current() -> DeviceHardwareInfo {
-        let ram = ProcessInfo.processInfo.physicalMemory
-        let disk = availableDiskSpaceBytes()
-        return DeviceHardwareInfo(totalRAMBytes: ram, freeDiskBytes: disk)
+        DeviceHardwareInfo(
+            totalRAMBytes: ProcessInfo.processInfo.physicalMemory,
+            freeDiskBytes: availableDiskSpaceBytes()
+        )
     }
     
     static func availableDiskSpaceBytes() -> Int64 {
@@ -103,30 +102,36 @@ struct DeviceHardwareInfo {
         return 0
     }
     
-    /// Оценка совместимости модели: учитываем вес файла + ~25% оверхеда под KV-кэш и Metal-буферы
-    func assess(modelSizeBytes: Int64, checkDisk: Bool = true) -> HardwareFitAssessment {
+    func assess(modelSizeBytes: Int64, fileName: String? = nil, checkDisk: Bool = true) -> HardwareFitAssessment {
         let sizeGB = Double(max(modelSizeBytes, 0)) / 1_073_741_824.0
         let requiredRAM = sizeGB * 1.25 + 0.35
         let requiredDisk = Int64(Double(modelSizeBytes) * 1.15) + 300_000_000
         
         if checkDisk && modelSizeBytes > 0 && freeDiskBytes < requiredDisk {
             let needStr = String(format: "%.1f ГБ", Double(requiredDisk) / 1_073_741_824.0)
+            let diskMessage: String
+            if sizeGB >= 20.0 {
+                diskMessage = "Недостаточно места на накопителе iPhone: этому файлу требуется минимум \(needStr), а свободно \(formattedFreeDisk). Такие тяжёлые веса рассчитаны на ПК/сервер — выбери модель с меньшим числом параметров (1B–4B)."
+            } else {
+                diskMessage = "Недостаточно свободного места на диске: модели нужно минимум \(needStr) (с запасом под сохранение), а свободно \(formattedFreeDisk). Освободи место или выбери файл поменьше."
+            }
             return HardwareFitAssessment(
                 level: .impossibleDisk,
                 requiredRAMGB: requiredRAM,
                 modelSizeGB: sizeGB,
-                warningMessage: "На диске тесновато: модели нужно минимум \(needStr) (с запасом под распаковку), а свободно \(formattedFreeDisk). Освободи пару старых видео или возьми квантизацию поменьше."
+                warningMessage: diskMessage
             )
         }
         
         if requiredRAM > safeAppRAMBudgetGB * 1.05 {
             let reqStr = String(format: "%.1f ГБ", requiredRAM)
             let budgetStr = String(format: "%.1f ГБ", safeAppRAMBudgetGB)
+            let advice = smartRAMAdvice(fileName: fileName, sizeGB: sizeGB)
             return HardwareFitAssessment(
                 level: .impossibleRAM,
                 requiredRAMGB: requiredRAM,
                 modelSizeGB: sizeGB,
-                warningMessage: "Ого, аппетит у модели! Ей нужно ~\(reqStr) ОЗУ, а iOS выделит приложению около \(budgetStr). При запуске сторож Jetsam почти наверняка захлопнет приложение — лучше выбрать Q4 или модель поменьше."
+                warningMessage: "Слишком велика для ОЗУ iPhone: модели нужно ~\(reqStr), а системе безопасно доступно ~\(budgetStr). При запуске iOS (Jetsam) закроет приложение — \(advice)"
             )
         }
         
@@ -136,7 +141,7 @@ struct DeviceHardwareInfo {
                 level: .tight,
                 requiredRAMGB: requiredRAM,
                 modelSizeGB: sizeGB,
-                warningMessage: "Встанет впритык (~\(reqStr) ОЗУ). iPhone может слегка потеплеть — перед запуском лучше закрыть тяжёлые вкладки и игры."
+                warningMessage: "Встанет впритык (~\(reqStr) ОЗУ). iPhone может греться — перед запуском лучше закрыть тяжёлые приложения."
             )
         }
         
@@ -147,11 +152,25 @@ struct DeviceHardwareInfo {
             warningMessage: nil
         )
     }
+    
+    private func smartRAMAdvice(fileName: String?, sizeGB: Double) -> String {
+        let upper = (fileName ?? "").uppercased()
+        let isQ2OrQ3 = upper.contains("Q2") || upper.contains("Q3") || upper.contains("IQ2") || upper.contains("IQ3")
+        let isQ4 = upper.contains("Q4") || upper.contains("IQ4")
+        
+        if sizeGB >= 10.0 || isQ2OrQ3 {
+            return "выбери модель с меньшим числом параметров (1B–4B)."
+        }
+        if isQ4 {
+            return "попробуй квантизацию Q2/Q3 или модель с меньшим числом параметров (1B–4B)."
+        }
+        return "выбери более компактную квантизацию (Q4/Q3) или модель с меньшим числом параметров."
+    }
 }
 
 // MARK: - Модели каталога Hugging Face
 struct HFModelRepo: Identifiable, Hashable {
-    let id: String // например "Qwen/Qwen2.5-3B-Instruct-GGUF"
+    let id: String
     let downloads: Int
     let likes: Int
     let tags: [String]
@@ -187,7 +206,7 @@ struct HFGGUFFile: Identifiable, Hashable {
         let upper = fileName.uppercased()
         let knownQuants = [
             "Q2_K", "Q3_K_S", "Q3_K_M", "Q3_K_L",
-            "IQ3_XS", "IQ3_XXS", "IQ4_XS", "IQ4_NL",
+            "IQ2_XS", "IQ2_XXS", "IQ3_XS", "IQ3_XXS", "IQ4_XS", "IQ4_NL",
             "Q4_0", "Q4_K_S", "Q4_K_M",
             "Q5_0", "Q5_K_S", "Q5_K_M",
             "Q6_K", "Q8_0", "F16", "BF16"
@@ -228,9 +247,8 @@ final class HuggingFaceCatalogService {
         let lfs: LFSInfo?
     }
     
-    /// Поиск GGUF-репозиториев на Hugging Face
     func searchGGUFRepos(query: String, limit: Int = 25) async throws -> [HFModelRepo] {
-        var components = URLComponents(string: "https://huggingface.co/api/models")!
+        var components = URLComponents(string: "[https://huggingface.co/api/models](https://huggingface.co/api/models)")!
         var items: [URLQueryItem] = [
             URLQueryItem(name: "filter", value: "gguf"),
             URLQueryItem(name: "sort", value: "downloads"),
@@ -243,13 +261,11 @@ final class HuggingFaceCatalogService {
         }
         components.queryItems = items
         
-        guard let url = components.url else {
-            throw URLError(.badURL)
-        }
+        guard let url = components.url else { throw URLError(.badURL) }
         
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
-        request.setValue("OmniMindAI/1.4 (iOS)", forHTTPHeaderField: "User-Agent")
+        request.setValue("OmniMindAI/1.5 (iOS)", forHTTPHeaderField: "User-Agent")
         
         let (data, response) = try await URLSession.shared.data(for: request)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
@@ -269,15 +285,14 @@ final class HuggingFaceCatalogService {
         }
     }
     
-    /// Загружает список всех одиночных .gguf файлов внутри репозитория вместе с их размерами
     func fetchGGUFFiles(repoId: String) async throws -> [HFGGUFFile] {
-        guard let url = URL(string: "https://huggingface.co/api/models/\(repoId)/tree/main?recursive=true") else {
+        guard let url = URL(string: "[https://huggingface.co/api/models/](https://huggingface.co/api/models/)\(repoId)/tree/main?recursive=true") else {
             throw URLError(.badURL)
         }
         
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
-        request.setValue("OmniMindAI/1.4 (iOS)", forHTTPHeaderField: "User-Agent")
+        request.setValue("OmniMindAI/1.5 (iOS)", forHTTPHeaderField: "User-Agent")
         
         let (data, response) = try await URLSession.shared.data(for: request)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
@@ -293,7 +308,6 @@ final class HuggingFaceCatalogService {
             guard entry.type == "file" else { return nil }
             let lowerPath = entry.path.lowercased()
             guard lowerPath.hasSuffix(".gguf") else { return nil }
-            // Пропускаем vision-проекторы mmproj и разбитые на куски модели
             if lowerPath.contains("mmproj") { return nil }
             if let shardRegex,
                shardRegex.firstMatch(in: lowerPath, range: NSRange(lowerPath.startIndex..., in: lowerPath)) != nil {
@@ -302,7 +316,6 @@ final class HuggingFaceCatalogService {
             
             let fileName = (entry.path as NSString).lastPathComponent
             let size = entry.lfs?.size ?? entry.size ?? 0
-            
             let encodedPath = entry.path
                 .split(separator: "/")
                 .map { segment in
@@ -310,7 +323,7 @@ final class HuggingFaceCatalogService {
                 }
                 .joined(separator: "/")
             
-            let downloadURL = "https://huggingface.co/\(repoId)/resolve/main/\(encodedPath)?download=true"
+            let downloadURL = "[https://huggingface.co/](https://huggingface.co/)\(repoId)/resolve/main/\(encodedPath)?download=true"
             return HFGGUFFile(
                 repoId: repoId,
                 path: entry.path,
@@ -320,7 +333,6 @@ final class HuggingFaceCatalogService {
             )
         }
         
-        // Сортируем от лёгких к тяжёлым, чтобы удобные для iPhone квантизации были сверху
         return files.sorted { $0.sizeBytes < $1.sizeBytes }
     }
 }
