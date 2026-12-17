@@ -232,7 +232,7 @@ struct ChatView: View {
             .sheet(isPresented: $isShowingHistory) {
                 ChatHistorySheet(appState: appState, isPresented: $isShowingHistory)
             }
-            .photosPicker(isPresented: $isShowingPhotoPicker, selection: $selectedPhotoItem, matching: .images)
+            .photosPicker(isPresented: $isShowingPhotoPicker, selection:$selectedPhotoItem, matching: .images)
             .onChange(of: selectedPhotoItem) { _, newItem in
                 guard let newItem else { return }
                 let capturedSessionID = appState.currentSessionID
@@ -653,6 +653,105 @@ struct MessageBubbleView: View {
     }
 }
 
+// MARK: - Отдельный компонент многострочной Markdown-таблицы с горизонтальным скроллом
+private struct MarkdownTableView: View {
+    let headers: [String]
+    let rows: [[String]]
+    let renderCell: (String) -> AttributedString
+    
+    private var columnWidths: [CGFloat] {
+        headers.enumerated().map { colIdx, header in
+            var maxLineChars = longestLineLength(in: header)
+            for row in rows where colIdx < row.count {
+                maxLineChars = max(maxLineChars, longestLineLength(in: row[colIdx]))
+            }
+            let estimated = CGFloat(maxLineChars) * 7.2 + 24
+            return min(max(estimated, 110), 235)
+        }
+    }
+    
+    var body: some View {
+        let widths = columnWidths
+        ScrollView(.horizontal, showsIndicators: true) {
+            VStack(alignment: .leading, spacing: 0) {
+                headerRow(widths: widths)
+                Divider()
+                ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
+                    dataRow(rowIdx: rowIdx, row: row, widths: widths)
+                    if rowIdx < rows.count - 1 {
+                        Divider()
+                    }
+                }
+            }
+            .background(Color(.systemBackground))
+            .cornerRadius(10)
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+            )
+        }
+    }
+    
+    private func headerRow(widths: [CGFloat]) -> some View {
+        HStack(alignment: .top, spacing: 0) {
+            ForEach(Array(headers.enumerated()), id: \.offset) { idx, header in
+                Text(renderCell(header))
+                    .font(.caption)
+                    .fontWeight(.bold)
+                    .foregroundColor(.primary)
+                    .lineLimit(nil)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .frame(width: widths[idx], alignment: .topLeading)
+                    .frame(maxHeight: .infinity, alignment: .topLeading)
+                    .overlay(alignment: .trailing) {
+                        if idx < headers.count - 1 {
+                            Rectangle()
+                                .fill(Color.secondary.opacity(0.25))
+                                .frame(width: 0.75)
+                        }
+                    }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .background(Color.blue.opacity(0.12))
+    }
+    
+    private func dataRow(rowIdx: Int, row: [String], widths: [CGFloat]) -> some View {
+        HStack(alignment: .top, spacing: 0) {
+            ForEach(0..<headers.count, id: \.self) { colIdx in
+                let cellValue = colIdx < row.count ? row[colIdx] : ""
+                Text(renderCell(cellValue))
+                    .font(.caption)
+                    .foregroundColor(.primary)
+                    .lineLimit(nil)
+                    .multilineTextAlignment(.leading)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .frame(width: widths[colIdx], alignment: .topLeading)
+                    .frame(maxHeight: .infinity, alignment: .topLeading)
+                    .overlay(alignment: .trailing) {
+                        if colIdx < headers.count - 1 {
+                            Rectangle()
+                                .fill(Color.secondary.opacity(0.22))
+                                .frame(width: 0.75)
+                        }
+                    }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .background(rowIdx % 2 == 1 ? Color(.tertiarySystemBackground).opacity(0.6) : Color.clear)
+    }
+    
+    private func longestLineLength(in text: String) -> Int {
+        text.components(separatedBy: .newlines).map(\.count).max() ?? text.count
+    }
+}
+
 // MARK: - Рендеринг текста с защитой блоков кода и починенными многострочными Markdown-таблицами
 struct MarkdownMessageBodyView: View {
     let rawText: String
@@ -745,7 +844,6 @@ struct MarkdownMessageBodyView: View {
                           !trimmed.hasPrefix("#"),
                           let lastLine = tableBuffer.last,
                           !isRowClosed(lastLine, expectedPipes: countUnescapedPipes(in: tableBuffer[0])) {
-                    // Склеиваем разорванную переносом строки ячейку в ту же строку таблицы через маркер <br>
                     tableBuffer[tableBuffer.count - 1] = lastLine + "<br>" + trimmed
                 } else {
                     flushTable()
@@ -781,75 +879,11 @@ struct MarkdownMessageBodyView: View {
                     CodeBlockCardView(language: language, code: code)
                     
                 case .table(_, let headers, let rows):
-                    let columnWidths = computeColumnWidths(headers: headers, rows: rows)
-                    ScrollView(.horizontal, showsIndicators: true) {
-                        VStack(alignment: .leading, spacing: 0) {
-                            // Шапка таблицы с многострочным переносом
-                            HStack(alignment: .top, spacing: 0) {
-                                ForEach(Array(headers.enumerated()), id: \.offset) { idx, header in
-                                    Text(attributedMarkdown(for: header))
-                                        .font(.caption)
-                                        .fontWeight(.bold)
-                                        .foregroundColor(.primary)
-                                        .lineLimit(nil)
-                                        .multilineTextAlignment(.leading)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 8)
-                                        .frame(width: columnWidths[idx], maxHeight: .infinity, alignment: .topLeading)
-                                        .overlay(alignment: .trailing) {
-                                            if idx < headers.count - 1 {
-                                                Rectangle()
-                                                    .fill(Color.secondary.opacity(0.25))
-                                                    .frame(width: 0.75)
-                                            }
-                                        }
-                                }
-                            }
-                            .fixedSize(horizontal: false, vertical: true)
-                            .background(Color.blue.opacity(0.12))
-                            
-                            Divider()
-                            
-                            // Строки данных с многострочным переносом без обрезки троеточием
-                            ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
-                                HStack(alignment: .top, spacing: 0) {
-                                    ForEach(0..<headers.count, id: \.self) { colIdx in
-                                        let cellValue = colIdx < row.count ? row[colIdx] : ""
-                                        Text(attributedMarkdown(for: cellValue))
-                                            .font(.caption)
-                                            .foregroundColor(.primary)
-                                            .lineLimit(nil)
-                                            .multilineTextAlignment(.leading)
-                                            .textSelection(.enabled)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 7)
-                                            .frame(width: columnWidths[colIdx], maxHeight: .infinity, alignment: .topLeading)
-                                            .overlay(alignment: .trailing) {
-                                                if colIdx < headers.count - 1 {
-                                                    Rectangle()
-                                                        .fill(Color.secondary.opacity(0.22))
-                                                        .frame(width: 0.75)
-                                                }
-                                            }
-                                    }
-                                }
-                                .fixedSize(horizontal: false, vertical: true)
-                                .background(rowIdx % 2 == 1 ? Color(.tertiarySystemBackground).opacity(0.6) : Color.clear)
-                                
-                                if rowIdx < rows.count - 1 {
-                                    Divider()
-                                }
-                            }
-                        }
-                        .background(Color(.systemBackground))
-                        .cornerRadius(10)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10)
-                                .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
-                        )
-                    }
+                    MarkdownTableView(
+                        headers: headers,
+                        rows: rows,
+                        renderCell: attributedMarkdown
+                    )
                 }
             }
         }
@@ -868,21 +902,6 @@ struct MarkdownMessageBodyView: View {
     private func isRowClosed(_ line: String, expectedPipes: Int) -> Bool {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         return trimmed.hasSuffix("|") && !trimmed.hasSuffix("\\|") && countUnescapedPipes(in: trimmed) >= expectedPipes
-    }
-    
-    private func computeColumnWidths(headers: [String], rows: [[String]]) -> [CGFloat] {
-        headers.enumerated().map { colIdx, header in
-            var maxLineChars = longestLineLength(in: header)
-            for row in rows where colIdx < row.count {
-                maxLineChars = max(maxLineChars, longestLineLength(in: row[colIdx]))
-            }
-            let estimated = CGFloat(maxLineChars) * 7.2 + 24
-            return min(max(estimated, 110), 235)
-        }
-    }
-    
-    private func longestLineLength(in text: String) -> Int {
-        text.components(separatedBy: .newlines).map(\.count).max() ?? text.count
     }
     
     private func attributedMarkdown(for source: String) -> AttributedString {
