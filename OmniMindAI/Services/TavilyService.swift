@@ -38,7 +38,6 @@ final class TavilyService {
         let results: [SearchSource]
     }
 
-    /// Проверяет, имеет ли смысл тратить кредиты поиска на реплику пользователя
     func shouldSkipSearch(for query: String) -> Bool {
         let cleaned = query
             .lowercased()
@@ -72,7 +71,7 @@ final class TavilyService {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.timeoutInterval = 25
+        request.timeoutInterval = 18
 
         let body = TavilyRequest(
             api_key: apiKey,
@@ -84,9 +83,12 @@ final class TavilyService {
         request.httpBody = try JSONEncoder().encode(body)
 
         let (data, response) = try await URLSession.shared.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) else {
-            let errText = String(data: data, encoding: .utf8) ?? "Ошибка Tavily API"
-            throw NSError(domain: "Tavily", code: 500, userInfo: [NSLocalizedDescriptionKey: errText])
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw NSError(domain: "Tavily", code: 500, userInfo: [NSLocalizedDescriptionKey: "Нет ответа от Tavily API"])
+        }
+        guard (200...299).contains(httpResponse.statusCode) else {
+            let errText = String(data: data, encoding: .utf8) ?? "Ошибка Tavily API (HTTP \(httpResponse.statusCode))"
+            throw NSError(domain: "HTTP", code: httpResponse.statusCode, userInfo: [NSLocalizedDescriptionKey: errText])
         }
 
         let decoded = try JSONDecoder().decode(TavilyResponse.self, from: data)
