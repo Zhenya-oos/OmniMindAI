@@ -17,6 +17,34 @@ enum AIMode: String, CaseIterable, Identifiable {
     }
 }
 
+struct OpenRouterKeyInfo: Equatable {
+    let label: String?
+    let usage: Double
+    let limit: Double?
+    let limitRemaining: Double?
+    let isFreeTier: Bool
+    let checkedAt: Date
+    
+    var formattedUsage: String {
+        String(format: "$%.4f", usage)
+    }
+    
+    var formattedLimit: String {
+        guard let limit else { return "Без лимита" }
+        return String(format: "$%.2f", limit)
+    }
+    
+    var formattedRemaining: String {
+        if let rem = limitRemaining {
+            return String(format: "$%.2f", rem)
+        }
+        if let limit {
+            return String(format: "$%.2f", max(limit - usage, 0))
+        }
+        return isFreeTier ? "Бесплатный пул" : "Не ограничен"
+    }
+}
+
 struct SearchSource: Identifiable, Codable, Hashable {
     let id: UUID
     let title: String
@@ -206,12 +234,12 @@ struct GeneratedDocument: Identifiable, Codable, Hashable {
     }
 }
 
-// MARK: - Промежуточные ответы агентов Консилиума (скрыты под спойлером)
+// MARK: - Промежуточные ответы агентов Консилиума
 struct ConsiliumAgentThought: Identifiable, Codable, Hashable {
     var id: UUID
-    let roleTitle: String     // Например: "🏛 Архитектор" или "🔍 Критик"
-    let modelId: String       // Технический ID модели для отображения красивого бейджа
-    let content: String       // Текст черновика или анализа
+    let roleTitle: String
+    let modelId: String
+    let content: String
     var updatedAt: Date
     
     enum CodingKeys: String, CodingKey {
@@ -345,39 +373,39 @@ struct LocalModelPreset: Identifiable, Hashable {
     
     static let presets: [LocalModelPreset] = [
         LocalModelPreset(
-            name: "Qwen 2.5 3B Instruct (Q4_K_M)",
-            fileName: "qwen2.5-3b-instruct-q4_k_m.gguf",
-            sizeLabel: "~2.1 ГБ",
-            estimatedSizeBytes: 2_100_000_000,
-            description: "Оптимальный баланс скорости и логики для A18 Pro",
-            downloadURL: "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf?download=true"
+            name: "Gemma 3 4B IT (Q4_K_M)",
+            fileName: "gemma-3-4b-it-Q4_K_M.gguf",
+            sizeLabel: "~2.5 ГБ",
+            estimatedSizeBytes: 2_490_000_000,
+            description: "Основная рекомендуемая модель от Google: сильный русский, логика и стабильная работа на iPhone",
+            downloadURL: "https://huggingface.co/unsloth/gemma-3-4b-it-GGUF/resolve/main/gemma-3-4b-it-Q4_K_M.gguf?download=true"
+        ),
+        LocalModelPreset(
+            name: "Gemma 3 1B IT (Q4_K_M)",
+            fileName: "gemma-3-1b-it-Q4_K_M.gguf",
+            sizeLabel: "~0.8 ГБ",
+            estimatedSizeBytes: 810_000_000,
+            description: "Сверхлёгкая и мгновенная модель Google — работает даже на iPhone с минимальным запасом ОЗУ",
+            downloadURL: "https://huggingface.co/unsloth/gemma-3-1b-it-GGUF/resolve/main/gemma-3-1b-it-Q4_K_M.gguf?download=true"
         ),
         LocalModelPreset(
             name: "Llama 3.2 3B Instruct (Q4_K_M)",
             fileName: "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
             sizeLabel: "~2.0 ГБ",
             estimatedSizeBytes: 2_020_000_000,
-            description: "Быстрая компактная модель от Meta",
+            description: "Быстрая компактная альтернатива от Meta",
             downloadURL: "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf?download=true"
-        ),
-        LocalModelPreset(
-            name: "Qwen 2.5 1.5B Instruct (Q4_K_M)",
-            fileName: "qwen2.5-1.5b-instruct-q4_k_m.gguf",
-            sizeLabel: "~1.1 ГБ",
-            estimatedSizeBytes: 1_120_000_000,
-            description: "Сверхбыстрая лёгкая модель для мгновенных ответов",
-            downloadURL: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf?download=true"
         )
     ]
 }
 
 // MARK: - Человеческие названия моделей и фирменные значки вендоров
 struct ModelBrandInfo: Hashable {
-    let vendorName: String      // Например: "NVIDIA", "Google", "Meta"
-    let shortModelName: String  // Например: "Nemotron 3 Nano 30B", "Gemini 3.5 Flash"
-    let iconSystemName: String  // Векторный символ SF Symbols
-    let brandColor: Color       // Фирменный оттенок компании
-    let isFreeTier: Bool        // Бесплатная модель (:free)
+    let vendorName: String
+    let shortModelName: String
+    let iconSystemName: String
+    let brandColor: Color
+    let isFreeTier: Bool
     
     var fullDisplayName: String {
         if vendorName.isEmpty || shortModelName.lowercased().hasPrefix(vendorName.lowercased()) {
@@ -490,7 +518,7 @@ enum ModelBrandFormatter {
         if lower.contains("deepseek") { return "deepseek" }
         if lower.contains("claude") { return "anthropic" }
         if lower.contains("gpt") || lower.hasPrefix("o1") || lower.hasPrefix("o3") || lower.hasPrefix("o4") { return "openai" }
-        if lower.contains("mistral") || lower.contains("mixtral") { return "mistralai" }
+        if lower.contains("mistral") || lower.contains("ministral") || lower.contains("mixtral") { return "mistralai" }
         if lower.contains("grok") { return "x-ai" }
         if lower.contains("lfm") { return "liquid" }
         if lower.contains("glm") { return "z-ai" }
