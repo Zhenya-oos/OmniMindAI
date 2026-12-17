@@ -14,7 +14,6 @@ struct ChatView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                // Переключатель режимов (Локальный / Gemini Cloud / Консилиум)
                 Picker("Режим ИИ", selection: $appState.selectedMode) {
                     ForEach(AIMode.allCases) { mode in
                         Text(mode.rawValue).tag(mode)
@@ -24,7 +23,6 @@ struct ChatView: View {
                 .padding(.horizontal)
                 .padding(.top, 8)
                 
-                // Тумблер живого поиска Tavily
                 HStack(spacing: 10) {
                     Toggle(isOn: $appState.isWebSearchEnabled) {
                         HStack(spacing: 6) {
@@ -50,7 +48,6 @@ struct ChatView: View {
                 
                 Divider()
                 
-                // Лента сообщений текущего диалога
                 ScrollViewReader { proxy in
                     ZStack(alignment: .bottomTrailing) {
                         ScrollView {
@@ -71,8 +68,18 @@ struct ChatView: View {
                                         Text(loadingStatusLabel)
                                             .font(.caption)
                                             .foregroundColor(.secondary)
+                                            .lineLimit(2)
                                             .animation(.easeInOut(duration: 0.2), value: loadingStatusLabel)
                                         Spacer()
+                                        if appState.sendingElapsedSeconds > 0 {
+                                            Text("\(appState.sendingElapsedSeconds) с")
+                                                .font(.caption2.monospacedDigit())
+                                                .foregroundColor(.secondary)
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 3)
+                                                .background(Color(.tertiarySystemBackground))
+                                                .clipShape(Capsule())
+                                        }
                                     }
                                     .padding(.horizontal)
                                     .padding(.vertical, 4)
@@ -121,7 +128,6 @@ struct ChatView: View {
                     }
                 }
                 
-                // Превью прикреплённых файлов перед отправкой
                 if !appState.pendingAttachments.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
@@ -153,7 +159,6 @@ struct ChatView: View {
                 
                 Divider()
                 
-                // Нижняя панель ввода с надёжным нативным пикером файлов
                 HStack(alignment: .bottom, spacing: 10) {
                     Menu {
                         Button {
@@ -232,7 +237,7 @@ struct ChatView: View {
             .sheet(isPresented: $isShowingHistory) {
                 ChatHistorySheet(appState: appState, isPresented: $isShowingHistory)
             }
-            .photosPicker(isPresented: $isShowingPhotoPicker, selection:$selectedPhotoItem, matching: .images)
+            .photosPicker(isPresented: $isShowingPhotoPicker, selection: $selectedPhotoItem, matching: .images)
             .onChange(of: selectedPhotoItem) { _, newItem in
                 guard let newItem else { return }
                 let capturedSessionID = appState.currentSessionID
@@ -255,7 +260,6 @@ struct ChatView: View {
         }
     }
     
-    // MARK: - Нативный UIKit-пикер с микропаузой после закрытия Menu
     private func openChatFilePicker() {
         NativeDocumentPicker.present(
             contentTypes: [.pdf, .plainText, .sourceCode, .json, .xml, .commaSeparatedText, .data],
@@ -463,7 +467,7 @@ struct GeneratedDocumentCardView: View {
     }
 }
 
-// MARK: - Пузырь сообщения в чате + панель действий (Копировать + Экспорт) под каждым сообщением
+// MARK: - Пузырь сообщения в чате + панель действий
 struct MessageBubbleView: View {
     @EnvironmentObject var appState: AppViewModel
     let message: ChatMessage
@@ -515,7 +519,6 @@ struct MessageBubbleView: View {
                     
                     MarkdownMessageBodyView(rawText: message.content, isUser: isUser)
                     
-                    // Карточки сгенерированных по запросу файлов (.docx, .xlsx, .pdf)
                     if let docs = message.generatedDocuments, !docs.isEmpty {
                         VStack(spacing: 6) {
                             ForEach(docs) { doc in
@@ -525,7 +528,6 @@ struct MessageBubbleView: View {
                         .padding(.top, 2)
                     }
                     
-                    // Сворачиваемый ход рассуждений Консилиума
                     if let thoughts = message.consiliumThoughts, !thoughts.isEmpty, !isUser {
                         VStack(alignment: .leading, spacing: 8) {
                             Button {
@@ -605,7 +607,6 @@ struct MessageBubbleView: View {
                 .background(isUser ? Color.blue : Color(.secondarySystemBackground))
                 .cornerRadius(16)
                 
-                // Нижняя строка действий под КАЖДЫМ сообщением: Копировать + Экспорт (.pdf / .docx / .xlsx)
                 HStack(spacing: 14) {
                     Button {
                         UIPasteboard.general.string = message.content
@@ -653,7 +654,7 @@ struct MessageBubbleView: View {
     }
 }
 
-// MARK: - Отдельный компонент многострочной Markdown-таблицы с горизонтальным скроллом
+// MARK: - Многострочная Markdown-таблица с горизонтальным скроллом
 private struct MarkdownTableView: View {
     let headers: [String]
     let rows: [[String]]
@@ -752,7 +753,7 @@ private struct MarkdownTableView: View {
     }
 }
 
-// MARK: - Рендеринг текста с защитой блоков кода и починенными многострочными Markdown-таблицами
+// MARK: - Рендеринг текста с защитой блоков кода и Markdown-таблицами
 struct MarkdownMessageBodyView: View {
     let rawText: String
     let isUser: Bool
