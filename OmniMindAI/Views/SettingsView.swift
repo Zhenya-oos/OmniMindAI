@@ -57,9 +57,11 @@ struct SettingsView: View {
                     Text("Эта информация передаётся в каждый диалог (включая облачные модели и Консилиум) и сохраняется при создании нового чата.")
                 }
                 
-                // MARK: - 2. OpenRouter (OAuth в 1 клик) и Настройка Консилиума
+                // MARK: - 2. OpenRouter (OAuth, проверка /api/v1/key и Настройка Консилиума)
                 Section {
-                    if appState.openRouterApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let hasORKey = !appState.openRouterApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    
+                    if !hasORKey {
                         Button {
                             focusedField = nil
                             Task {
@@ -80,8 +82,9 @@ struct SettingsView: View {
                         .disabled(appState.isConnectingOpenRouter)
                     } else {
                         HStack {
-                            Label("Ключ OpenRouter сохранён", systemImage: "checkmark.seal.fill")
-                                .foregroundColor(.green)
+                            Label("Ключ OpenRouter сохранён", systemImage: "key.fill")
+                                .foregroundColor(.blue)
+                                .font(.subheadline)
                             Spacer()
                             Button("Выйти", role: .destructive) {
                                 appState.disconnectOpenRouter()
@@ -95,9 +98,42 @@ struct SettingsView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .focused($focusedField, equals: .openRouterKey)
+                        .submitLabel(.done)
                         .onChange(of: appState.openRouterApiKey) { _, _ in
                             appState.saveSettings()
                         }
+                        .onSubmit {
+                            focusedField = nil
+                            Task {
+                                await appState.saveAndVerifySettings()
+                            }
+                        }
+                    
+                    // Карточка проверки валидности ключа и остатка лимита (/api/v1/key)
+                    if hasORKey {
+                        openRouterKeyStatusView
+                        
+                        Button {
+                            focusedField = nil
+                            Task {
+                                await appState.saveAndVerifySettings()
+                            }
+                        } label: {
+                            HStack {
+                                if appState.isCheckingOpenRouterKey {
+                                    ProgressView()
+                                        .scaleEffect(0.85)
+                                        .padding(.trailing, 4)
+                                    Text("Проверка ключа...")
+                                        .font(.subheadline)
+                                } else {
+                                    Label("Проверить ключ и лимиты", systemImage: "checkmark.shield")
+                                        .font(.subheadline)
+                                }
+                            }
+                        }
+                        .disabled(appState.isCheckingOpenRouterKey)
+                    }
                     
                     Button {
                         focusedField = nil
@@ -133,7 +169,6 @@ struct SettingsView: View {
                         .tint(.blue)
                     }
                     
-                    // Агент 1: Архитектор
                     councilRolePickerRow(
                         title: "🏛 Архитектор",
                         placeholder: "ID модели Архитектора (например: openrouter/free)",
@@ -141,7 +176,6 @@ struct SettingsView: View {
                         field: .customArchitectModel
                     )
                     
-                    // Агент 2: Критик
                     councilRolePickerRow(
                         title: "🔍 Критик",
                         placeholder: "ID модели Критика",
@@ -149,7 +183,6 @@ struct SettingsView: View {
                         field: .customCriticModel
                     )
                     
-                    // Агент 3: Синтезатор
                     councilRolePickerRow(
                         title: "⚡️ Синтезатор",
                         placeholder: "ID модели Синтезатора",
@@ -165,7 +198,7 @@ struct SettingsView: View {
                 } header: {
                     Label("Консилиум ИИ и OpenRouter", systemImage: "person.3.sequence.fill")
                 } footer: {
-                    Text("Модели с пометкой «Бесплатно» (:free) и «Авто-выбор» работают через OpenRouter при балансе $0. Если ключ OpenRouter не указан, Консилиум работает через Google AI Studio.")
+                    Text("Модели с пометкой «Бесплатно» (:free) и «Авто-выбор» работают через OpenRouter при балансе $0. Статус и остаток лимита проверяются через OpenRouter API (/api/v1/key).")
                 }
                 
                 // MARK: - 3. Прямые API-ключи (Google AI Studio & Tavily)
@@ -182,7 +215,9 @@ struct SettingsView: View {
                     
                     Button {
                         focusedField = nil
-                        appState.saveSettings()
+                        Task {
+                            await appState.saveAndVerifySettings()
+                        }
                         keychainSavedBanner = true
                         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
                             keychainSavedBanner = false
@@ -190,7 +225,7 @@ struct SettingsView: View {
                     } label: {
                         HStack {
                             Label(
-                                keychainSavedBanner ? "Ключи надёжно сохранены в Keychain" : "Сохранить ключи в Keychain",
+                                keychainSavedBanner ? "Ключи надёжно сохранены в Keychain" : "Сохранить и проверить ключи",
                                 systemImage: keychainSavedBanner ? "checkmark.circle.fill" : "checkmark.shield.fill"
                             )
                             .foregroundColor(keychainSavedBanner ? .green : .blue)
@@ -264,11 +299,91 @@ struct SettingsView: View {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button("Готово") {
+                        let wasORKey = (focusedField == .openRouterKey)
                         focusedField = nil
-                        appState.saveSettings()
+                        if wasORKey {
+                            Task {
+                                await appState.saveAndVerifySettings()
+                            }
+                        } else {
+                            appState.saveSettings()
+                        }
                     }
                 }
             }
+        }
+    }
+    
+    @ViewBuilder
+    private var openRouterKeyStatusView: some View {
+        if let info = appState.openRouterKeyInfo {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.seal.fill")
+                        .foregroundColor(.green)
+                    Text("Ключ активен")
+                        .font(.caption)
+                        .fontWeight(.semibold)
+                        .foregroundColor(.green)
+                    Spacer()
+                    Text(info.isFreeTier ? "Free Tier" : "Paid / Credits")
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background((info.isFreeTier ? Color.mint : Color.blue).opacity(0.16))
+                        .foregroundColor(info.isFreeTier ? .mint : .blue)
+                        .clipShape(Capsule())
+                }
+                
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Остаток")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                        Text(info.formattedRemaining)
+                            .font(.caption.bold())
+                    }
+                    Divider().frame(height: 22)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Лимит")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                        Text(info.formattedLimit)
+                            .font(.caption.bold())
+                    }
+                    Divider().frame(height: 22)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Расход")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                        Text(info.formattedUsage)
+                            .font(.caption.bold())
+                    }
+                }
+                
+                if let label = info.label, !label.isEmpty {
+                    Text("Метка: \(label) • проверено \(info.checkedAt.formatted(date: .omitted, time: .shortened))")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+            }
+            .padding(10)
+            .background(Color.green.opacity(0.08))
+            .cornerRadius(10)
+        } else if let err = appState.openRouterKeyError {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundColor(.red)
+                    .font(.caption)
+                    .padding(.top, 2)
+                Text(err)
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(10)
+            .background(Color.red.opacity(0.08))
+            .cornerRadius(10)
         }
     }
     
@@ -279,7 +394,6 @@ struct SettingsView: View {
         selection: Binding<String>,
         field: Field
     ) -> some View {
-        // Гарантируем, что текущий selection всегда присутствует в списке тегов Picker
         let effectiveList: [String] = {
             let current = selection.wrappedValue
             if current.isEmpty || appState.availableOpenRouterModels.contains(current) {
