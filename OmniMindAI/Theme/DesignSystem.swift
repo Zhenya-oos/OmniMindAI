@@ -95,13 +95,13 @@ struct GlassCircleButton: View {
                 .foregroundStyle(isHighlighted ? AnyShapeStyle(OmniTheme.neonGradient) : AnyShapeStyle(Color.white.opacity(0.92)))
                 .frame(width: size, height: size)
                 .background(.ultraThinMaterial, in: Circle())
-                .overlay(
+                .overlay {
                     Circle()
                         .stroke(
                             isHighlighted ? AnyShapeStyle(OmniTheme.subtleNeonBorder) : AnyShapeStyle(OmniTheme.subtleBorder),
                             lineWidth: 1
                         )
-                )
+                }
         }
         .buttonStyle(.plain)
     }
@@ -118,10 +118,10 @@ struct OLEDCardModifier: ViewModifier {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(elevated ? OmniTheme.elevatedCard : OmniTheme.graphiteCard)
             )
-            .overlay(
+            .overlay {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .stroke(OmniTheme.subtleBorder, lineWidth: 1)
-            )
+            }
     }
 }
 
@@ -191,22 +191,25 @@ struct OmniMindNeonLogoView: View {
                             .resizable()
                             .scaledToFill()
                             .frame(width: size, height: size)
-                            .overlay(
+                            .overlay {
                                 // Мягкий пульсирующий отблеск в центре нейронного ядра
-                                RadialGradient(
-                                    colors: [
-                                        Color.white.opacity(0.32 * breath + 0.35 * activeBoost),
-                                        OmniTheme.neonCyan.opacity(0.18 * breath + 0.20 * activeBoost),
-                                        Color.clear
-                                    ],
-                                    center: .center,
-                                    startRadius: 0,
-                                    endRadius: size * 0.36
-                                )
-                                .blendMode(.screen)
-                            )
+                                Rectangle()
+                                    .fill(
+                                        RadialGradient(
+                                            colors: [
+                                                Color.white.opacity(0.32 * breath + 0.35 * activeBoost),
+                                                OmniTheme.neonCyan.opacity(0.18 * breath + 0.20 * activeBoost),
+                                                Color.clear
+                                            ],
+                                            center: .center,
+                                            startRadius: 0,
+                                            endRadius: size * 0.36
+                                        )
+                                    )
+                                    .blendMode(.screen)
+                            }
                             .clipShape(RoundedRectangle(cornerRadius: squircleRadius, style: .continuous))
-                            .overlay(
+                            .overlay {
                                 // Переливающаяся неоновая окантовка по краю сквиркла
                                 RoundedRectangle(cornerRadius: squircleRadius, style: .continuous)
                                     .stroke(
@@ -222,7 +225,7 @@ struct OmniMindNeonLogoView: View {
                                         ),
                                         lineWidth: max(size * 0.015, 1.3)
                                     )
-                            )
+                            }
                             .shadow(color: OmniTheme.neonCyan.opacity(0.35), radius: 14, x: -4, y: 2)
                             .shadow(color: OmniTheme.neonViolet.opacity(0.35), radius: 14, x: 4, y: 2)
                     } else {
@@ -254,18 +257,21 @@ struct OmniMindSplashView: View {
         ZStack {
             OmniTheme.oledBlack.ignoresSafeArea()
             
-            RadialGradient(
-                colors: [
-                    OmniTheme.neonIndigo.opacity(0.22),
-                    OmniTheme.neonCyan.opacity(0.08),
-                    Color.clear
-                ],
-                center: .center,
-                startRadius: 10,
-                endRadius: 290
-            )
-            .ignoresSafeArea()
-            .opacity(logoOpacity)
+            Rectangle()
+                .fill(
+                    RadialGradient(
+                        colors: [
+                            OmniTheme.neonIndigo.opacity(0.22),
+                            OmniTheme.neonCyan.opacity(0.08),
+                            Color.clear
+                        ],
+                        center: .center,
+                        startRadius: 10,
+                        endRadius: 290
+                    )
+                )
+                .ignoresSafeArea()
+                .opacity(logoOpacity)
             
             VStack(spacing: 22) {
                 OmniMindNeonLogoView(size: 132, audioLevel: pulseLevel)
@@ -283,7 +289,9 @@ struct OmniMindSplashView: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 3)
                         .background(OmniTheme.graphiteCard, in: Capsule())
-                        .overlay(Capsule().stroke(OmniTheme.subtleBorder, lineWidth: 1))
+                        .overlay {
+                            Capsule().stroke(OmniTheme.subtleBorder, lineWidth: 1)
+                        }
                 }
                 .opacity(textOpacity)
             }
