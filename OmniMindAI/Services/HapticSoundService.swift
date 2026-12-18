@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import UIKit
 import AVFoundation
 
@@ -122,7 +123,6 @@ final class HapticSoundService: ObservableObject {
     
     private func play(_ cue: Cue) {
         guard isSoundEnabled else { return }
-        // Используем .ambient, чтобы UI-звуки уважали беззвучный режим и не глушили музыку
         let session = AVAudioSession.sharedInstance()
         if session.category != .playAndRecord {
             try? session.setCategory(.ambient, options: [.mixWithOthers])
@@ -187,11 +187,8 @@ final class HapticSoundService: ObservableObject {
         wav.append(Data("data".utf8))
         appendU32(dataSize)
         
-        pcmSamples.withUnsafeBufferPointer { buf in
-            wav.append(UnsafeBufferPointer(
-                start: UnsafeRawPointer(buf.baseAddress)?.assumingMemoryBound(to: UInt8.self),
-                count: buf.count * 2
-            ))
+        pcmSamples.withUnsafeBytes { rawBuf in
+            wav.append(contentsOf: rawBuf)
         }
         
         return wav
