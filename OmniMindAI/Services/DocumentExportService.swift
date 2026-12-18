@@ -44,10 +44,13 @@ enum NativeShareSheet {
     }
 }
 
-// MARK: - Нативный генератор .docx, .xlsx и .pdf
+// MARK: - Нативный генератор .docx, .xlsx и .pdf (ECMA-376)
 final class DocumentExportService {
     static let shared = DocumentExportService()
     private init() {}
+    
+    // Собираем базовый URI программно, чтобы при копировании кода редакторы никогда не превращали его в Markdown-ссылки
+    private static let openXMLRoot = "http" + "://" + "schemas.openxmlformats.org"
     
     static func detectRequestedFormat(in prompt: String) -> ExportFileFormat? {
         let lower = prompt.lowercased()
@@ -55,7 +58,7 @@ final class DocumentExportService {
             "создай", "сделай", "сгенерируй", "подготовь", "собери", "оформи",
             "экспорт", "выгрузи", "сохрани", "запиши", "сформируй", "в виде файла",
             "в формате", "файл", "документ", "таблицу", "отчёт", "отчет",
-            "create", "generate", "export", "make a", "save as"
+            "create", "generate", "export", "make a", "save as", "build a"
         ]
         guard actionTriggers.contains(where: { lower.contains($0) }) else { return nil }
         
@@ -75,21 +78,21 @@ final class DocumentExportService {
         switch format {
         case .xlsx:
             return """
-            Пользователь запросил готовый файл Excel (.xlsx). Приложение автоматически соберёт .xlsx из твоего ответа.
-            НЕ пиши, что ты не умеешь создавать файлы.
-            Начни с короткого заголовка `# Название таблицы`, а затем сразу дай чёткую Markdown-таблицу (`| Колонка 1 | Колонка 2 | ...`) с заполненными строками и числами.
+            ВАЖНО: В приложение OmniMind AI встроен нативный компилятор офисных файлов (.xlsx, .docx, .pdf).
+            ЗАПРЕЩЕНО писать, что ты «не умеешь создавать файлы», «не можешь сгенерировать .xlsx» или «не можешь нарисовать кнопку скачать».
+            Если доступен инструмент create_office_file — вызови его с форматом "xlsx". В текстовом ответе начни с короткого заголовка `# Название таблицы` и дай чёткую Markdown-таблицу (`| Колонка 1 | Колонка 2 | ...`) с заполненными строками.
             """
         case .docx:
             return """
-            Пользователь запросил готовый документ Word (.docx). Приложение автоматически соберёт .docx из твоего ответа.
-            НЕ пиши, что ты не умеешь создавать файлы.
-            Оформи ответ как структурированный документ в Markdown: начни с `# Заголовок`, используй подзаголовки `##`, списки и при необходимости Markdown-таблицы.
+            ВАЖНО: В приложение OmniMind AI встроен нативный компилятор офисных файлов (.docx, .xlsx, .pdf).
+            ЗАПРЕЩЕНО писать, что ты «не умеешь создавать файлы», «не можешь сделать .docx» или «не можешь сделать кнопку скачать».
+            Если доступен инструмент create_office_file — вызови его с форматом "docx". Оформи содержимое структурированно в Markdown: `# Заголовок`, разделы `##`, списки и при необходимости таблицы.
             """
         case .pdf:
             return """
-            Пользователь запросил готовый PDF-документ (.pdf). Приложение автоматически сверстает .pdf из твоего ответа.
-            НЕ пиши, что ты не умеешь создавать файлы.
-            Оформи ответ аккуратно в Markdown: начни с `# Заголовок`, разбей на разделы `##`, списки и таблицы.
+            ВАЖНО: В приложение OmniMind AI встроен нативный компилятор офисных файлов (.pdf, .docx, .xlsx).
+            ЗАПРЕЩЕНО писать, что ты «не умеешь создавать файлы» или «не можешь сгенерировать PDF».
+            Если доступен инструмент create_office_file — вызови его с форматом "pdf". Оформи содержимое аккуратно в Markdown: `# Заголовок`, разделы `##`, списки и таблицы.
             """
         }
     }
@@ -102,8 +105,8 @@ final class DocumentExportService {
         let blocks = parseMarkdownBlocks(markdown)
         let title = resolveDocumentTitle(blocks: blocks, suggested: suggestedTitle)
         let safeBaseName = sanitizeFileName(title)
-        let timestampSuffix = Int(Date().timeIntervalSince1970)
-        let fileName = "\(safeBaseName)_\(timestampSuffix % 10000).\(format.fileExtension)"
+        let timestampSuffix = Int(Date().timeIntervalSince1970) % 10000
+        let fileName = "\(safeBaseName)_\(timestampSuffix).\(format.fileExtension)"
         let targetURL = GeneratedDocument.documentsDirectory.appendingPathComponent(fileName)
         
         let data: Data
@@ -338,31 +341,66 @@ final class DocumentExportService {
     
     private func resolveDocumentTitle(blocks: [DocBlock], suggested: String?) -> String {
         if let suggested = suggested?.trimmingCharacters(in: .whitespacesAndNewlines), !suggested.isEmpty {
-            return String(suggested.prefix(60))
+            return trimAtWordBoundary(suggested, maxChars: 56)
         }
         for block in blocks {
             if case .heading(_, let text) = block, !text.isEmpty {
-                return String(text.prefix(60))
+                return trimAtWordBoundary(text, maxChars: 56)
             }
         }
         for block in blocks {
             if case .paragraph(let text) = block, !text.isEmpty {
                 let firstLine = text.components(separatedBy: .newlines).first ?? text
-                return String(firstLine.prefix(50))
+                return trimAtWordBoundary(firstLine, maxChars: 48)
             }
         }
         return "OmniMind Документ"
     }
     
-    private func sanitizeFileName(_ raw: String) -> String {
-        let forbidden = CharacterSet(charactersIn: "/\\:*?\"<>|\n\r\t")
-        let cleaned = raw.components(separatedBy: forbidden).joined(separator: " ")
-            .replacingOccurrences(of: #"\s+"#, with: "_", options: .regularExpression)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "_. "))
-        if cleaned.isEmpty {
-            return "OmniMind_Document"
+    private func trimAtWordBoundary(_ text: String, maxChars: Int) -> String {
+        let cleaned = text
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleaned.count > maxChars else { return cleaned }
+        let words = cleaned.split(separator: " ")
+        var acc = ""
+        for word in words {
+            let candidate = acc.isEmpty ? String(word) : "\(acc) \(word)"
+            if candidate.count > maxChars {
+                break
+            }
+            acc = candidate
         }
-        return String(cleaned.prefix(40))
+        return acc.isEmpty ? String(cleaned.prefix(maxChars)) : acc
+    }
+    
+    // Чистое имя файла по границе слов (без обрывов вроде -пр_4030.docx)
+    private func sanitizeFileName(_ raw: String) -> String {
+        let normalized = raw
+            .replacingOccurrences(of: #"[^\p{L}\p{N}\s]"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        
+        let words = normalized.split(separator: " ").map(String.init)
+        var selected: [String] = []
+        var totalLength = 0
+        let maxLen = 36
+        
+        for word in words {
+            let addLen = selected.isEmpty ? word.count : word.count + 1
+            if totalLength + addLen > maxLen {
+                if selected.isEmpty {
+                    selected.append(String(word.prefix(maxLen)))
+                }
+                break
+            }
+            selected.append(word)
+            totalLength += addLen
+        }
+        
+        let joined = selected.joined(separator: "_")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "_- "))
+        return joined.isEmpty ? "OmniMind_Document" : joined
     }
     
     // MARK: - 1. Сборка многостраничного PDF (A4)
@@ -597,16 +635,18 @@ final class DocumentExportService {
     
     // MARK: - 2. Сборка валидного Word (.docx / строгий ECMA-376 OpenXML)
     private func buildDOCXData(title: String, blocks: [DocBlock]) -> Data {
-        let relsNS = "[http://schemas.openxmlformats.org/package/2006/relationships](http://schemas.openxmlformats.org/package/2006/relationships)"
-        let officeDocRel = "[http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument](http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument)"
-        let stylesRel = "[http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles](http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles)"
-        let settingsRel = "[http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings](http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings)"
-        let wordNS = "[http://schemas.openxmlformats.org/wordprocessingml/2006/main](http://schemas.openxmlformats.org/wordprocessingml/2006/main)"
-        let rNS = "[http://schemas.openxmlformats.org/officeDocument/2006/relationships](http://schemas.openxmlformats.org/officeDocument/2006/relationships)"
+        let root = Self.openXMLRoot
+        let contentTypesNS = "\(root)/package/2006/content-types"
+        let relsNS = "\(root)/package/2006/relationships"
+        let officeDocRel = "\(root)/officeDocument/2006/relationships/officeDocument"
+        let stylesRel = "\(root)/officeDocument/2006/relationships/styles"
+        let settingsRel = "\(root)/officeDocument/2006/relationships/settings"
+        let wordNS = "\(root)/wordprocessingml/2006/main"
+        let rNS = "\(root)/officeDocument/2006/relationships"
         
         let contentTypes = """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <Types xmlns="[http://schemas.openxmlformats.org/package/2006/content-types](http://schemas.openxmlformats.org/package/2006/content-types)">
+        <Types xmlns="\(contentTypesNS)">
           <Default ContentType="application/vnd.openxmlformats-package.relationships+xml" Extension="rels"/>
           <Default ContentType="application/xml" Extension="xml"/>
           <Override ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml" PartName="/word/document.xml"/>
@@ -707,7 +747,7 @@ final class DocumentExportService {
         
         var bodyParts: [String] = []
         
-        // Строгий порядок CT_RPr: rFonts -> b -> color -> sz -> szCs
+        // Строгий порядок CT_RPr: rFonts -> b -> sz -> szCs
         func multilineRuns(_ text: String, bold: Bool = false, mono: Bool = false, sizeHalfPts: Int? = nil) -> String {
             let lines = text.components(separatedBy: "\n")
             var rPrParts: [String] = []
@@ -742,11 +782,11 @@ final class DocumentExportService {
                 bodyParts.append("<w:p><w:pPr><w:spacing w:after=\"120\"/></w:pPr>\(multilineRuns(text))</w:p>")
                 
             case .bullet(let text):
-                // ВАЖНО по схеме ECMA-376: w:spacing ОБЯЗАТЕЛЬНО перед w:ind
+                // ECMA-376: w:spacing перед w:ind
                 bodyParts.append("<w:p><w:pPr><w:spacing w:after=\"80\"/><w:ind w:left=\"360\"/></w:pPr>\(multilineRuns("•  " + text))</w:p>")
                 
             case .code(_, let text):
-                // По схеме ECMA-376: w:shd идёт перед w:spacing
+                // ECMA-376: w:shd перед w:spacing
                 bodyParts.append("<w:p><w:pPr><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"F3F4F6\"/><w:spacing w:before=\"80\" w:after=\"120\"/></w:pPr>\(multilineRuns(text, mono: true, sizeHalfPts: 19))</w:p>")
                 
             case .divider:
@@ -911,16 +951,18 @@ final class DocumentExportService {
             rowsXML += "</row>"
         }
         
-        let relsNS = "[http://schemas.openxmlformats.org/package/2006/relationships](http://schemas.openxmlformats.org/package/2006/relationships)"
-        let officeDocRel = "[http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument](http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument)"
-        let worksheetRel = "[http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet](http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet)"
-        let stylesRel = "[http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles](http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles)"
-        let spreadNS = "[http://schemas.openxmlformats.org/spreadsheetml/2006/main](http://schemas.openxmlformats.org/spreadsheetml/2006/main)"
-        let rNS = "[http://schemas.openxmlformats.org/officeDocument/2006/relationships](http://schemas.openxmlformats.org/officeDocument/2006/relationships)"
+        let root = Self.openXMLRoot
+        let contentTypesNS = "\(root)/package/2006/content-types"
+        let relsNS = "\(root)/package/2006/relationships"
+        let officeDocRel = "\(root)/officeDocument/2006/relationships/officeDocument"
+        let worksheetRel = "\(root)/officeDocument/2006/relationships/worksheet"
+        let stylesRel = "\(root)/officeDocument/2006/relationships/styles"
+        let spreadNS = "\(root)/spreadsheetml/2006/main"
+        let rNS = "\(root)/officeDocument/2006/relationships"
         
         let contentTypes = """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <Types xmlns="[http://schemas.openxmlformats.org/package/2006/content-types](http://schemas.openxmlformats.org/package/2006/content-types)">
+        <Types xmlns="\(contentTypesNS)">
           <Default ContentType="application/vnd.openxmlformats-package.relationships+xml" Extension="rels"/>
           <Default ContentType="application/xml" Extension="xml"/>
           <Override ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml" PartName="/xl/workbook.xml"/>
@@ -1019,7 +1061,6 @@ final class DocumentExportService {
         return result
     }
     
-    // Строгое экранирование XML 1.0 с отсечением недопустимых символов
     private func xmlEscape(_ text: String) -> String {
         var out = ""
         out.reserveCapacity(text.count)
