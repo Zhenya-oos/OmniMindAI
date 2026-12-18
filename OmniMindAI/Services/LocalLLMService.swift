@@ -19,7 +19,7 @@ enum ModelDownloadPhase: Equatable {
     }
 }
 
-// MARK: - Безопасный перехват логов llama.cpp (stderr) на время загрузки/генерации
+// MARK: - Безопасный перехват логов llama.cpp (stderr) на время загрузки модели
 private final class StderrLogCapture {
     static func run<T>(_ block: () -> T) -> (result: T, logs: String) {
         var pipeFDs: [Int32] = [0, 0]
@@ -139,7 +139,6 @@ private enum GGUFHeaderInspector {
             return offset <= data.count
         }
         
-        // Magic "GGUF"
         guard data[0] == 0x47, data[1] == 0x47, data[2] == 0x55, data[3] == 0x46 else { return nil }
         offset = 4
         guard let version = readU32(), let _ = readU64(), let kvCount = readU64() else { return nil }
@@ -181,6 +180,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
     
     private var llm: LLM?
     private var activeSystemSignature: String?
+    private var hasRunInferenceInCurrentContext: Bool = false
     private var downloadTask: URLSessionDownloadTask?
     private var activeTaskIdentifier: Int?
     private var activeDestinationURL: URL?
@@ -315,7 +315,6 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         downloadTask = task
         task.resume()
         
-        // Страховка от зависания на фазе «Подключение...» (30 сек.)
         connectionWatchdogTask?.cancel()
         connectionWatchdogTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 30_000_000_000)
@@ -478,7 +477,6 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
     }
     
     private nonisolated static func gemmaTemplate(systemPrompt: String) -> Template {
-        // ВАЖНО: prefix пустой, так как llama.cpp сам добавляет <bos> (двойной <bos> ломает 2-е сообщение)
         Template(
             prefix: "",
             system: ("<start_of_turn>user\nСистемная инструкция: ", "<end_of_turn>\n<start_of_turn>model\nПонял.<end_of_turn>\n"),
@@ -564,6 +562,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         self.loadedModelName = fileName
         self.loadedModelArchitecture = headerInfo?.architecture
         self.activeSystemSignature = defaultSystem
+        self.hasRunInferenceInCurrentContext = false
         self.isModelLoaded = true
         UserDefaults.standard.set(fileName, forKey: lastModelDefaultsKey)
     }
@@ -584,6 +583,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         loadedModelName = nil
         loadedModelArchitecture = nil
         activeSystemSignature = nil
+        hasRunInferenceInCurrentContext = false
         isModelLoaded = false
     }
     
@@ -612,7 +612,6 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         }
         let lastUserMessage = Self.sanitizeForLocalPrompt(messages[lastUserIndex].content)
         
-        // Фиксируем дату по дню (без минут), чтобы системный префикс не ломал кэш на каждом сообщении
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "ru_RU")
         formatter.dateFormat = "d MMMM yyyy 'г.'"
@@ -647,9 +646,11 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
             return Chat(role: msg.role == .user ? .user : .bot, content: trimmed)
         }
         
-        // Попытка 1: пересоздаём чистый контекст перед новой историей/сменой systemPrompt,
-        // чтобы гарантированно сбросить KV-кэш (n_past) в LLM.swift и не ловить заглушку "..."
-        let needsFreshContext = (llm == nil) || (activeSystemSignature != systemText) || !cleanHistory.isEmpty
+        // Гарантированно сбрасываем KV-кэш перед новым сообщением/историей или сменой systemPrompt
+        let needsFreshContext = (llm == nil)
+            || hasRunInferenceInCurrentContext
+            || (activeSystemSignature != systemText)
+            || !cleanHistory.isEmpty
         if needsFreshContext {
             try await rebuildInstanceForCleanKVCache(fileName: activeFileName, systemPrompt: systemText)
         }
@@ -659,30 +660,23 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         }
         
         activeLLM.history = cleanHistory
-        let firstAttempt = await runRespondCapturingLogs(llm: activeLLM, prompt: lastUserMessage)
-        let cleanedFirst = Self.cleanOutput(firstAttempt.output)
+        hasRunInferenceInCurrentContext = true
+        let firstAttempt = await runRespond(llm: activeLLM, prompt: lastUserMessage)
+        let cleanedFirst = Self.cleanOutput(firstAttempt)
         
         if !Self.isEmptyOrPlaceholder(cleanedFirst) {
             return cleanedFirst
         }
         
-        // Попытка 2 (авто-восстановление): если история переполнила контекст или вызвала ранний EOS —
-        // пробуем на свежем KV-кэше с компактной историей (последняя пара)
+        // Попытка 2: свежий KV-кэш с укороченной историей (последняя пара сообщений)
         try await rebuildInstanceForCleanKVCache(fileName: activeFileName, systemPrompt: systemText)
         if let retryLLM = self.llm {
             retryLLM.history = Array(cleanHistory.suffix(2))
-            let secondAttempt = await runRespondCapturingLogs(llm: retryLLM, prompt: lastUserMessage)
-            let cleanedSecond = Self.cleanOutput(secondAttempt.output)
+            hasRunInferenceInCurrentContext = true
+            let secondAttempt = await runRespond(llm: retryLLM, prompt: lastUserMessage)
+            let cleanedSecond = Self.cleanOutput(secondAttempt)
             if !Self.isEmptyOrPlaceholder(cleanedSecond) {
                 return cleanedSecond
-            }
-            
-            let diag = StderrLogCapture.extractDiagnostics(from: secondAttempt.logs)
-                ?? StderrLogCapture.extractDiagnostics(from: firstAttempt.logs)
-            if let diag {
-                throw NSError(domain: "LocalLLM", code: 502, userInfo: [
-                    NSLocalizedDescriptionKey: "Локальная модель остановила генерацию без текста (возможен ранний EOS или ошибка декодирования).\n\nДиагностика llama.cpp:\n\(diag)"
-                ])
             }
         }
         
@@ -696,8 +690,8 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         let arch = self.loadedModelArchitecture
         let template = Self.detectTemplate(for: fileName, architecture: arch, systemPrompt: systemPrompt)
         
-        // Освобождаем старый экземпляр перед созданием нового, чтобы не удваивать ОЗУ
         self.llm = nil
+        self.hasRunInferenceInCurrentContext = false
         
         let rebuilt: (instance: LLM?, logs: String) = await Task.detached(priority: .userInitiated) {
             let captured = StderrLogCapture.run {
@@ -716,13 +710,12 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         }
         self.llm = fresh
         self.activeSystemSignature = systemPrompt
+        self.hasRunInferenceInCurrentContext = false
     }
     
-    private func runRespondCapturingLogs(llm: LLM, prompt: String) async -> (output: String, logs: String) {
-        // Сбрасываем output перед вызовом, чтобы отличить реальный текст от заглушки "..."
-        llm.output = ""
+    private func runRespond(llm: LLM, prompt: String) async -> String {
         await llm.respond(to: prompt)
-        return (llm.output, "")
+        return llm.output
     }
     
     private static func isEmptyOrPlaceholder(_ text: String) -> Bool {
