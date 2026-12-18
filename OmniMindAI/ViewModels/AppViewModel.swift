@@ -239,6 +239,7 @@ final class AppViewModel: ObservableObject {
         
         do {
             let info = try await OpenRouterService.shared.verifyAPIKey(trimmed)
+            guard trimmed == openRouterApiKey.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
             openRouterKeyInfo = info
             openRouterKeyError = nil
             lastVerifiedOpenRouterKey = trimmed
@@ -373,10 +374,12 @@ final class AppViewModel: ObservableObject {
         saveSessions()
     }
     
+    private let sessionWriteQueue = DispatchQueue(label: "omnimind.sessions.write", qos: .utility)
+
     func saveSessions() {
         let snapshot = sessions
         let targetURL = sessionsFileURL
-        Task.detached(priority: .utility) {
+        sessionWriteQueue.async {
             if let data = try? JSONEncoder().encode(snapshot) {
                 try? data.write(to: targetURL, options: .atomic)
             }
@@ -552,17 +555,19 @@ final class AppViewModel: ObservableObject {
         depth: TavilySearchDepth
     ) async -> (context: String?, sources: [SearchSource]?, failedReason: String?) {
         guard isWebSearchEnabled,
-              !tavilyApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !query.isEmpty,
               !TavilyService.shared.shouldSkipSearch(for: query) else {
             return (nil, nil, nil)
         }
         
+        guard !tavilyApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return (nil, nil, "Не задан ключ Tavily в настройках.")
+        }
         let contextualQuery = buildContextualSearchQuery(currentQuery: query, history: history)
         do {
             let result = try await TavilyService.shared.search(
                 query: contextualQuery,
-                apiKey: tavilyApiKey,
+                apiKey: tavilyApiKey.trimmingCharacters(in: .whitespacesAndNewlines),
                 depth: depth
             )
             let ctx = result.context.isEmpty ? nil : result.context
@@ -687,7 +692,6 @@ final class AppViewModel: ObservableObject {
         let docHint = requestedDocFormat.map { "\n\n" + DocumentExportService.systemPromptHint(for: $0) } ?? ""
         let combinedSystemInstruction = dateInstruction + docHint
         let shouldSearchNow = isWebSearchEnabled
-            && !tavilyApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !text.isEmpty
             && !TavilyService.shared.shouldSkipSearch(for: text)
         
@@ -697,7 +701,10 @@ final class AppViewModel: ObservableObject {
                 if shouldSearchNow {
                     councilStatusText = "🌐 Поиск в Tavily..."
                 }
-                let search = await performOptionalWebSearch(query: text, history: historyForContext, depth: .basic)
+                let search = await performOptionalWebSearch(query: text, history: historyForContext, depth: tavilySearchDepth)
+                if let reason = search.failedReason {
+                    chatAlertMessage = "Поиск Tavily: \(reason). Ответ будет без веб-источников."
+                }
                 if let count = search.sources?.count, count > 0 {
                     councilStatusText = "📨 Передача \(count) источн. локальной модели..."
                 } else {
@@ -752,6 +759,9 @@ final class AppViewModel: ObservableObject {
                     councilStatusText = "🌐 Поиск в Tavily..."
                 }
                 let search = await performOptionalWebSearch(query: text, history: historyForContext, depth: tavilySearchDepth)
+                if let reason = search.failedReason {
+                    chatAlertMessage = "Поиск Tavily: \(reason). Ответ будет без веб-источников."
+                }
                 
                 if let format = requestedDocFormat {
                     councilStatusText = "📄 Собираем \(format.displayName)..."
@@ -816,6 +826,9 @@ final class AppViewModel: ObservableObject {
                 if shouldSearchNow {
                     councilStatusText = "🌐 Поиск в Tavily (\(tavilySearchDepth.shortLabel))..."
                     let search = await performOptionalWebSearch(query: text, history: historyForContext, depth: tavilySearchDepth)
+                if let reason = search.failedReason {
+                    chatAlertMessage = "Поиск Tavily: \(reason). Ответ будет без веб-источников."
+                }
                     foundSources = search.sources
                     if let ctx = search.context, !ctx.isEmpty {
                         searchContextBlock = "\n\nАктуальные результаты поиска в интернете (используй только если релевантны):\n\(ctx)"
