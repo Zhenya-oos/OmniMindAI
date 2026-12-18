@@ -5,88 +5,104 @@ import UniformTypeIdentifiers
 
 struct ChatView: View {
     @EnvironmentObject var appState: AppViewModel
+    @ObservedObject private var llmService = LocalLLMService.shared
+    @ObservedObject private var voiceService = VoiceLiveService.shared
     
-    @State private var isShowingHistory = false
+    @State private var isShowingQuickMenu = false
+    @State private var isShowingModelPicker = false
+    @State private var activeDestination: MenuDestination? = nil
+    @State private var isShowingAttachmentSheet = false
+    @State private var pendingAttachmentAction: AttachmentSheetAction? = nil
+    
     @State private var isShowingPhotoPicker = false
     @State private var selectedPhotoItem: PhotosPickerItem?
+    @State private var isShowingCamera = false
+    @State private var isShowingTextScanner = false
+    @State private var isShowingLiveVoice = false
+    
     @FocusState private var isInputFocused: Bool
     
+    enum MenuDestination: Identifiable {
+        case history
+        case localModels
+        case mediaStudio
+        case settings
+        
+        var id: Int { hashValue }
+    }
+    
+    enum AttachmentSheetAction {
+        case camera
+        case photoLibrary
+        case files
+        case scanText
+    }
+    
     var body: some View {
-        NavigationStack {
+        ZStack {
+            OmniTheme.oledBlack.ignoresSafeArea()
+            
+            // Основная вертикальная компоновка: 1 верхний бар + лента + парящая капсула
             VStack(spacing: 0) {
-                Picker("Режим ИИ", selection: $appState.selectedMode) {
-                    ForEach(AIMode.allCases) { mode in
-                        Text(mode.rawValue).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal)
-                .padding(.top, 8)
-                
-                HStack(spacing: 10) {
-                    Toggle(isOn: $appState.isWebSearchEnabled) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "globe")
-                                .foregroundColor(appState.isWebSearchEnabled ? .blue : .secondary)
-                            Text(appState.selectedMode == .local ? "Поиск в сети (Tavily • 1x)" : "Живой поиск (Tavily)")
-                                .font(.subheadline)
+                ChatTopBarView(
+                    pillTitle: activeModelPillTitle,
+                    pillIcon: activeModelPillIcon,
+                    isLocalLoaded: llmService.isModelLoaded,
+                    selectedMode: appState.selectedMode,
+                    isMenuOpen: isShowingQuickMenu,
+                    isModelPickerOpen: isShowingModelPicker,
+                    onMenuTap: {
+                        isInputFocused = false
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
+                            isShowingModelPicker = false
+                            isShowingQuickMenu.toggle()
                         }
-                    }
-                    
-                    if appState.isWebSearchEnabled && appState.selectedMode != .local {
-                        Picker("Глубина поиска", selection: $appState.tavilySearchDepth) {
-                            ForEach(TavilySearchDepth.allCases) { depth in
-                                Text(depth.shortLabel).tag(depth)
-                            }
+                    },
+                    onModelPillTap: {
+                        isInputFocused = false
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
+                            isShowingQuickMenu = false
+                            isShowingModelPicker.toggle()
                         }
-                        .pickerStyle(.segmented)
-                        .frame(width: 92)
+                    },
+                    onNewChatTap: {
+                        isInputFocused = false
+                        closeOverlays()
+                        appState.createNewChat()
                     }
-                }
-                .padding(.horizontal)
-                .padding(.vertical, 8)
+                )
                 
-                Divider()
-                
+                // Лента сообщений или пустой OLED-экран с дышащим логотипом
                 ScrollViewReader { proxy in
                     ZStack(alignment: .bottomTrailing) {
                         ScrollView {
-                            LazyVStack(spacing: 12) {
-                                if appState.currentMessages.isEmpty {
-                                    emptyStateView
-                                } else {
+                            if appState.currentMessages.isEmpty {
+                                ChatEmptyStateView(
+                                    userName: appState.userDisplayName,
+                                    selectedMode: appState.selectedMode,
+                                    loadedLocalModelName: llmService.loadedModelName,
+                                    selectedCloudModel: appState.selectedTextModel,
+                                    isWebSearchEnabled: appState.isWebSearchEnabled
+                                )
+                                .frame(maxWidth: .infinity)
+                                .padding(.top, 56)
+                                .padding(.bottom, 32)
+                            } else {
+                                LazyVStack(spacing: 18) {
                                     ForEach(appState.currentMessages) { message in
                                         MessageBubbleView(message: message)
                                             .id(message.id)
                                     }
-                                }
-                                
-                                if appState.isSending {
-                                    HStack(spacing: 10) {
-                                        ProgressView()
-                                            .scaleEffect(0.85)
-                                        Text(loadingStatusLabel)
-                                            .font(.caption)
-                                            .foregroundColor(.secondary)
-                                            .lineLimit(2)
-                                            .animation(.easeInOut(duration: 0.2), value: loadingStatusLabel)
-                                        Spacer()
-                                        if appState.sendingElapsedSeconds > 0 {
-                                            Text("\(appState.sendingElapsedSeconds) с")
-                                                .font(.caption2.monospacedDigit())
-                                                .foregroundColor(.secondary)
-                                                .padding(.horizontal, 7)
-                                                .padding(.vertical, 3)
-                                                .background(Color(.tertiarySystemBackground))
-                                                .clipShape(Capsule())
-                                        }
+                                    
+                                    if appState.isSending {
+                                        loadingIndicatorRow
+                                            .id("loading_indicator")
                                     }
-                                    .padding(.horizontal)
-                                    .padding(.vertical, 4)
-                                    .id("loading_indicator")
                                 }
+                                .padding(.horizontal, 16)
+                                .padding(.top, 12)
+                                .padding(.bottom, 20)
                             }
-                            .padding()
                         }
                         .scrollDismissesKeyboard(.interactively)
                         .onTapGesture {
@@ -95,11 +111,7 @@ struct ChatView: View {
                         .onChange(of: appState.currentMessages.count) { _, _ in
                             guard let lastMsg = appState.currentMessages.last else { return }
                             withAnimation(.easeOut(duration: 0.25)) {
-                                if lastMsg.role == .user {
-                                    proxy.scrollTo(lastMsg.id, anchor: .bottom)
-                                } else {
-                                    proxy.scrollTo(lastMsg.id, anchor: .top)
-                                }
+                                proxy.scrollTo(lastMsg.id, anchor: lastMsg.role == .user ? .bottom : .top)
                             }
                         }
                         .onChange(of: appState.currentSessionID) { _, _ in
@@ -110,166 +122,335 @@ struct ChatView: View {
                         
                         if !appState.currentMessages.isEmpty {
                             Button {
+                                HapticSoundService.shared.tap()
                                 if let lastID = appState.currentMessages.last?.id {
                                     withAnimation {
                                         proxy.scrollTo(lastID, anchor: .bottom)
                                     }
                                 }
                             } label: {
-                                Image(systemName: "arrow.down.circle.fill")
-                                    .font(.title2)
-                                    .foregroundStyle(.secondary, Color(.systemBackground))
-                                    .shadow(radius: 2)
+                                Image(systemName: "arrow.down")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundColor(.white.opacity(0.88))
+                                    .frame(width: 34, height: 34)
+                                    .background(.ultraThinMaterial, in: Circle())
+                                    .overlay(Circle().stroke(OmniTheme.strongBorder, lineWidth: 1))
                             }
                             .accessibilityLabel("Прокрутить вниз")
-                            .padding(.trailing, 14)
+                            .padding(.trailing, 16)
                             .padding(.bottom, 10)
                         }
                     }
                 }
                 
+                // Превью прикреплённых файлов над капсулой
                 if !appState.pendingAttachments.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(appState.pendingAttachments) { attachment in
-                                HStack(spacing: 6) {
-                                    Image(systemName: attachment.isImage ? "photo" : (attachment.isPDF ? "doc.richtext" : "doc.text"))
-                                        .foregroundColor(.blue)
-                                    Text(attachment.fileName)
-                                        .font(.caption)
-                                        .lineLimit(1)
-                                    Button {
-                                        appState.removeAttachment(attachment)
-                                    } label: {
-                                        Image(systemName: "xmark.circle.fill")
-                                            .foregroundColor(.secondary)
-                                    }
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(Color(.secondarySystemBackground))
-                                .cornerRadius(12)
-                            }
-                        }
-                        .padding(.horizontal)
-                        .padding(.vertical, 6)
-                    }
-                    .background(Color(.systemBackground))
+                    pendingAttachmentsStrip
                 }
                 
-                Divider()
-                
-                HStack(alignment: .bottom, spacing: 10) {
-                    Menu {
-                        Button {
-                            isInputFocused = false
-                            isShowingPhotoPicker = true
-                        } label: {
-                            Label("Фото из галереи", systemImage: "photo.on.rectangle")
+                // Парящая капсула ввода v2.0
+                ChatFloatingInputCapsule(
+                    text: $appState.inputText,
+                    isFocused: $isInputFocused,
+                    isWebSearchEnabled: appState.isWebSearchEnabled,
+                    isSending: appState.isSending,
+                    canSend: canSend,
+                    voiceLevels: voiceService.barLevels,
+                    isVoiceActive: voiceService.isRecording || voiceService.isSpeaking,
+                    onPlusTap: {
+                        isInputFocused = false
+                        isShowingAttachmentSheet = true
+                    },
+                    onSearchToggle: {
+                        HapticSoundService.shared.select()
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            appState.isWebSearchEnabled.toggle()
                         }
-                        
-                        Button {
-                            isInputFocused = false
-                            openChatFilePicker()
-                        } label: {
-                            Label("PDF или файл (код, текст)", systemImage: "doc.badge.plus")
-                        }
-                    } label: {
-                        Image(systemName: "plus.circle.fill")
-                            .font(.system(size: 28))
-                            .foregroundColor(.blue)
-                    }
-                    .accessibilityLabel("Прикрепить файл")
-                    .padding(.bottom, 4)
-                    
-                    TextField("Спроси о чём угодно...", text: $appState.inputText, axis: .vertical)
-                        .textFieldStyle(.plain)
-                        .lineLimit(1...5)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Color(.secondarySystemBackground))
-                        .cornerRadius(18)
-                        .focused($isInputFocused)
-                    
-                    Button {
+                    },
+                    onLiveVoiceTap: {
+                        isInputFocused = false
+                        HapticSoundService.shared.tap()
+                        isShowingLiveVoice = true
+                    },
+                    onSendTap: {
                         isInputFocused = false
                         Task {
                             await appState.sendMessage()
                         }
-                    } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 30))
-                            .foregroundColor(canSend ? .blue : .gray)
                     }
-                    .accessibilityLabel("Отправить сообщение")
-                    .disabled(!canSend || appState.isSending)
-                    .padding(.bottom, 3)
-                }
+                )
                 .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(Color(.systemBackground))
+                .padding(.top, 6)
+                .padding(.bottom, 8)
             }
-            .navigationTitle(appState.currentSessionTitle)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        isInputFocused = false
-                        isShowingHistory = true
-                    } label: {
-                        Image(systemName: "line.3.horizontal")
-                            .font(.title3)
+            
+            // Оверлей 1: Компактная карточка-меню (История / Модели / Студия / Настройки)
+            if isShowingQuickMenu {
+                CompactMainMenuOverlay(
+                    sessionsCount: appState.sessions.count,
+                    isLocalModelLoaded: llmService.isModelLoaded,
+                    onSelect: { destination in
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            isShowingQuickMenu = false
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+                            activeDestination = destination
+                        }
+                    },
+                    onDismiss: {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            isShowingQuickMenu = false
+                        }
                     }
-                    .accessibilityLabel("История диалогов")
-                }
-                
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        isInputFocused = false
-                        appState.createNewChat()
-                    } label: {
-                        Image(systemName: "square.and.pencil")
-                            .font(.title3)
+                )
+                .zIndex(20)
+            }
+            
+            // Оверлей 2: Центральная карточка выбора режима и моделей
+            if isShowingModelPicker {
+                ModelSelectorOverlay(
+                    appState: appState,
+                    llmService: llmService,
+                    onOpenLocalModels: {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            isShowingModelPicker = false
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+                            activeDestination = .localModels
+                        }
+                    },
+                    onOpenSettings: {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            isShowingModelPicker = false
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+                            activeDestination = .settings
+                        }
+                    },
+                    onDismiss: {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            isShowingModelPicker = false
+                        }
                     }
-                    .accessibilityLabel("Новый диалог")
-                }
+                )
+                .zIndex(25)
             }
-            .sheet(isPresented: $isShowingHistory) {
-                ChatHistorySheet(appState: appState, isPresented: $isShowingHistory)
-            }
-            .photosPicker(isPresented: $isShowingPhotoPicker, selection: $selectedPhotoItem, matching: .images)
-            .onChange(of: selectedPhotoItem) { _, newItem in
-                guard let newItem else { return }
-                let capturedSessionID = appState.currentSessionID
-                Task {
-                    if let data = try? await newItem.loadTransferable(type: Data.self),
-                       appState.currentSessionID == capturedSessionID {
-                        appState.addImageAttachment(data: data)
+        }
+        // Шторки разделов меню
+        .sheet(item: $activeDestination) { dest in
+            Group {
+                switch dest {
+                case .history:
+                    ChatHistorySheet(appState: appState) {
+                        activeDestination = nil
                     }
-                    selectedPhotoItem = nil
+                case .localModels:
+                    LocalModelsView()
+                case .mediaStudio:
+                    MediaStudioView()
+                case .settings:
+                    SettingsView()
                 }
             }
-            .alert("OmniMind AI", isPresented: Binding(
-                get: { appState.chatAlertMessage != nil },
-                set: { if !$0 { appState.chatAlertMessage = nil } }
-            )) {
-                Button("ОК", role: .cancel) { appState.chatAlertMessage = nil }
-            } message: {
-                Text(appState.chatAlertMessage ?? "")
+            .preferredColorScheme(.dark)
+            .environment(\.locale, appState.appLanguage.locale)
+        }
+        // Компактная шторка вложений (+)
+        .sheet(isPresented: $isShowingAttachmentSheet, onDismiss: {
+            executePendingAttachmentAction()
+        }) {
+            AttachmentToolsSheet(
+                isWebSearchEnabled: $appState.isWebSearchEnabled,
+                tavilySearchDepth: $appState.tavilySearchDepth,
+                isLocalMode: appState.selectedMode == .local,
+                onAction: { action in
+                    pendingAttachmentAction = action
+                    isShowingAttachmentSheet = false
+                }
+            )
+            .presentationDetents([.height(345)])
+            .presentationDragIndicator(.visible)
+            .presentationBackground(OmniTheme.graphiteCard)
+            .preferredColorScheme(.dark)
+            .environment(\.locale, appState.appLanguage.locale)
+        }
+        // Выбор фото из галереи
+        .photosPicker(isPresented: $isShowingPhotoPicker, selection: $selectedPhotoItem, matching: .images)
+        .onChange(of: selectedPhotoItem) { _, newItem in
+            guard let newItem else { return }
+            let capturedSessionID = appState.currentSessionID
+            Task {
+                if let data = try? await newItem.loadTransferable(type: Data.self),
+                   appState.currentSessionID == capturedSessionID {
+                    appState.addImageAttachment(data: data)
+                }
+                selectedPhotoItem = nil
+            }
+        }
+        // Камера iPhone
+        .fullScreenCover(isPresented: $isShowingCamera) {
+            CameraCaptureView { imageData in
+                appState.addImageAttachment(data: imageData)
+            }
+            .ignoresSafeArea()
+        }
+        // Нативный сканер текста (VisionKit + Vision OCR)
+        .fullScreenCover(isPresented: $isShowingTextScanner) {
+            DocumentTextScannerView(
+                onRecognized: { scannedText in
+                    HapticSoundService.shared.success()
+                    if appState.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        appState.inputText = scannedText
+                    } else {
+                        appState.inputText += "\n\n" + scannedText
+                    }
+                },
+                onError: { err in
+                    HapticSoundService.shared.error()
+                    appState.chatAlertMessage = err
+                }
+            )
+            .ignoresSafeArea()
+        }
+        // Полноэкранный голосовой Live-режим
+        .fullScreenCover(isPresented: $isShowingLiveVoice) {
+            LiveVoiceOverlayView(
+                activeModelTitle: activeModelPillTitle,
+                localeIdentifier: appState.appLanguage.speechLocaleIdentifier,
+                onSendTranscript: { transcript in
+                    await appState.sendVoiceMessage(transcript)
+                },
+                onClose: {
+                    isShowingLiveVoice = false
+                }
+            )
+            .environment(\.locale, appState.appLanguage.locale)
+        }
+        .alert("OmniMind AI", isPresented: Binding(
+            get: { appState.chatAlertMessage != nil },
+            set: { if !$0 { appState.chatAlertMessage = nil } }
+        )) {
+            Button("ОК", role: .cancel) { appState.chatAlertMessage = nil }
+        } message: {
+            Text(appState.chatAlertMessage ?? "")
+        }
+    }
+    
+    // MARK: - Вспомогательные вью и хелперы
+    private var loadingIndicatorRow: some View {
+        HStack(spacing: 10) {
+            ProgressView()
+                .tint(OmniTheme.neonCyan)
+                .scaleEffect(0.85)
+            Text(loadingStatusLabel)
+                .font(.caption)
+                .foregroundColor(.white.opacity(0.68))
+                .lineLimit(2)
+                .animation(.easeInOut(duration: 0.2), value: loadingStatusLabel)
+            Spacer()
+            if appState.sendingElapsedSeconds > 0 {
+                Text("\(appState.sendingElapsedSeconds) с")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundColor(OmniTheme.neonCyan)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(OmniTheme.elevatedCard)
+                    .overlay(Capsule().stroke(OmniTheme.subtleBorder, lineWidth: 1))
+                    .clipShape(Capsule())
+            }
+        }
+        .padding(.vertical, 6)
+    }
+    
+    private var pendingAttachmentsStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(appState.pendingAttachments) { attachment in
+                    HStack(spacing: 6) {
+                        Image(systemName: attachment.isImage ? "photo" : (attachment.isPDF ? "doc.richtext" : "doc.text"))
+                            .foregroundColor(OmniTheme.neonCyan)
+                        Text(attachment.fileName)
+                            .font(.caption)
+                            .foregroundColor(.white.opacity(0.9))
+                            .lineLimit(1)
+                        Button {
+                            appState.removeAttachment(attachment)
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundColor(.white.opacity(0.5))
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(OmniTheme.elevatedCard)
+                    .overlay(Capsule().stroke(OmniTheme.subtleBorder, lineWidth: 1))
+                    .clipShape(Capsule())
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+        }
+    }
+    
+    private func closeOverlays() {
+        withAnimation(.easeOut(duration: 0.18)) {
+            isShowingQuickMenu = false
+            isShowingModelPicker = false
+        }
+    }
+    
+    private func executePendingAttachmentAction() {
+        guard let action = pendingAttachmentAction else { return }
+        pendingAttachmentAction = nil
+        
+        switch action {
+        case .camera:
+            if CameraCaptureView.isAvailable {
+                isShowingCamera = true
+            } else {
+                appState.chatAlertMessage = "Камера недоступна на этом устройстве."
+            }
+        case .photoLibrary:
+            isShowingPhotoPicker = true
+        case .files:
+            NativeDocumentPicker.present(
+                contentTypes: [.pdf, .plainText, .sourceCode, .json, .xml, .commaSeparatedText, .data],
+                asCopy: true,
+                allowsMultipleSelection: true,
+                delaySeconds: 0.12
+            ) { urls in
+                for url in urls {
+                    appState.addFileAttachment(url: url)
+                }
+            }
+        case .scanText:
+            if DocumentTextScannerView.isSupported {
+                isShowingTextScanner = true
+            } else {
+                appState.chatAlertMessage = "Сканер документов не поддерживается на этом устройстве."
             }
         }
     }
     
-    private func openChatFilePicker() {
-        NativeDocumentPicker.present(
-            contentTypes: [.pdf, .plainText, .sourceCode, .json, .xml, .commaSeparatedText, .data],
-            asCopy: true,
-            allowsMultipleSelection: true,
-            delaySeconds: 0.25
-        ) { urls in
-            for url in urls {
-                appState.addFileAttachment(url: url)
+    private var activeModelPillTitle: String {
+        switch appState.selectedMode {
+        case .local:
+            if let loaded = llmService.loadedModelName {
+                return ModelBrandFormatter.format(loaded).shortModelName
             }
+            return "Локальный ИИ"
+        case .cloud:
+            return ModelBrandFormatter.format(appState.selectedTextModel).shortModelName
+        case .council:
+            return "Консилиум"
+        }
+    }
+    
+    private var activeModelPillIcon: String {
+        switch appState.selectedMode {
+        case .local: return "cpu"
+        case .cloud: return "sparkles"
+        case .council: return "person.3.sequence.fill"
         }
     }
     
@@ -285,55 +466,842 @@ struct ChatView: View {
     private var canSend: Bool {
         !appState.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !appState.pendingAttachments.isEmpty
     }
+}
+
+// MARK: - Единый компактный верхний бар (3 стеклянных элемента)
+private struct ChatTopBarView: View {
+    let pillTitle: String
+    let pillIcon: String
+    let isLocalLoaded: Bool
+    let selectedMode: AIMode
+    let isMenuOpen: Bool
+    let isModelPickerOpen: Bool
+    let onMenuTap: () -> Void
+    let onModelPillTap: () -> Void
+    let onNewChatTap: () -> Void
     
-    private var emptyStateView: some View {
-        VStack(spacing: 12) {
-            Spacer(minLength: 60)
-            Image(systemName: "sparkles")
-                .font(.system(size: 44))
-                .foregroundColor(.blue)
-            Text("OmniMind AI готов к работе")
-                .font(.headline)
-            Text("Задай вопрос, попроси собрать .docx, .xlsx или .pdf, прикрепи файлы через «+» или открой историю через «≡».")
-                .font(.subheadline)
-                .foregroundColor(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
+    var body: some View {
+        HStack(spacing: 12) {
+            GlassCircleButton(
+                systemName: isMenuOpen ? "xmark" : "line.3.horizontal",
+                isHighlighted: isMenuOpen,
+                action: onMenuTap
+            )
+            .accessibilityLabel("Меню")
+            
+            Spacer(minLength: 4)
+            
+            Button {
+                HapticSoundService.shared.select()
+                onModelPillTap()
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: pillIcon)
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(OmniTheme.neonHorizontalGradient)
+                    
+                    Text(pillTitle)
+                        .font(OmniTheme.roundedDisplay(14, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.95))
+                        .lineLimit(1)
+                    
+                    if selectedMode == .local {
+                        Circle()
+                            .fill(isLocalLoaded ? Color.green : Color.orange)
+                            .frame(width: 6, height: 6)
+                    }
+                    
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(.white.opacity(0.6))
+                        .rotationEffect(.degrees(isModelPickerOpen ? 180 : 0))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(
+                            isModelPickerOpen ? AnyShapeStyle(OmniTheme.subtleNeonBorder) : AnyShapeStyle(OmniTheme.subtleBorder),
+                            lineWidth: 1
+                        )
+                )
+            }
+            .buttonStyle(.plain)
+            
+            Spacer(minLength: 4)
+            
+            GlassCircleButton(
+                systemName: "square.and.pencil",
+                action: onNewChatTap
+            )
+            .accessibilityLabel("Новый диалог")
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+    }
+}
+
+// MARK: - Пустой OLED-экран с дышащим Metal-логотипом и приветствием
+private struct ChatEmptyStateView: View {
+    let userName: String
+    let selectedMode: AIMode
+    let loadedLocalModelName: String?
+    let selectedCloudModel: String
+    let isWebSearchEnabled: Bool
+    
+    private var cleanName: String {
+        userName.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    
+    var body: some View {
+        VStack(spacing: 18) {
+            OmniMindNeonLogoView(size: 106)
+            
+            VStack(spacing: 8) {
+                if cleanName.isEmpty {
+                    Text("Привет. Чем займёмся?")
+                        .font(OmniTheme.roundedDisplay(23, weight: .bold))
+                        .foregroundColor(.white)
+                        .multilineTextAlignment(.center)
+                } else {
+                    Text("Привет, \(cleanName). Чем займёмся?")
+                        .font(OmniTheme.roundedDisplay(23, weight: .bold))
+                        .foregroundColor(.white)
+                        .multilineTextAlignment(.center)
+                }
+                
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(statusDotColor)
+                        .frame(width: 7, height: 7)
+                    Text(modeSubtitle)
+                        .font(.caption)
+                        .foregroundColor(.white.opacity(0.62))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(OmniTheme.graphiteCard, in: Capsule())
+                .overlay(Capsule().stroke(OmniTheme.subtleBorder, lineWidth: 1))
+            }
+            .padding(.horizontal, 24)
+        }
+    }
+    
+    private var statusDotColor: Color {
+        switch selectedMode {
+        case .local: return loadedLocalModelName != nil ? .green : .orange
+        case .cloud: return OmniTheme.neonCyan
+        case .council: return OmniTheme.neonViolet
+        }
+    }
+    
+    private var modeSubtitle: String {
+        switch selectedMode {
+        case .local:
+            if let loaded = loadedLocalModelName {
+                let shortName = ModelBrandFormatter.format(loaded).shortModelName
+                return "Работает полностью локально на iPhone • \(shortName)"
+            }
+            return "Локальный режим • Загрузите модель в меню"
+        case .cloud:
+            let modelName = ModelBrandFormatter.format(selectedCloudModel).shortModelName
+            return isWebSearchEnabled
+                ? "\(modelName) • Онлайн-поиск Tavily активен"
+                : "\(modelName) • Облачный режим"
+        case .council:
+            return isWebSearchEnabled
+                ? "Консилиум ИИ • 3 агента + поиск Tavily"
+                : "Консилиум ИИ • 3 нейросети в связке"
         }
     }
 }
 
-// MARK: - Шторка со списком всех диалогов
+// MARK: - Парящая капсула ввода снизу (2 ряда + неоновая обводка)
+private struct ChatFloatingInputCapsule: View {
+    @Binding var text: String
+    var isFocused: FocusState<Bool>.Binding
+    let isWebSearchEnabled: Bool
+    let isSending: Bool
+    let canSend: Bool
+    let voiceLevels: [CGFloat]
+    let isVoiceActive: Bool
+    let onPlusTap: () -> Void
+    let onSearchToggle: () -> Void
+    let onLiveVoiceTap: () -> Void
+    let onSendTap: () -> Void
+    
+    var body: some View {
+        VStack(spacing: 10) {
+            TextField("Спроси о чём угодно...", text: $text, axis: .vertical)
+                .font(.body)
+                .foregroundColor(.white)
+                .tint(OmniTheme.neonCyan)
+                .lineLimit(1...5)
+                .focused(isFocused)
+                .padding(.horizontal, 6)
+                .padding(.top, 2)
+            
+            HStack(spacing: 8) {
+                // Кнопка «+» (Камера, Фото, Файлы, Сканер текста, Tavily)
+                Button {
+                    HapticSoundService.shared.tap()
+                    onPlusTap()
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundColor(.white.opacity(0.9))
+                        .frame(width: 34, height: 34)
+                        .background(OmniTheme.elevatedCard, in: Circle())
+                        .overlay(Circle().stroke(OmniTheme.subtleBorder, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Прикрепить файл")
+                
+                // Кнопка-глобус Поиск (Tavily)
+                Button(action: onSearchToggle) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "globe")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text("Поиск")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(isWebSearchEnabled ? AnyShapeStyle(OmniTheme.neonHorizontalGradient) : AnyShapeStyle(Color.white.opacity(0.62)))
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 7)
+                    .background(
+                        isWebSearchEnabled ? OmniTheme.neonCyan.opacity(0.14) : OmniTheme.elevatedCard,
+                        in: Capsule()
+                    )
+                    .overlay(
+                        Capsule()
+                            .stroke(
+                                isWebSearchEnabled ? OmniTheme.neonCyan.opacity(0.55) : OmniTheme.subtleBorder,
+                                lineWidth: 1
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
+                
+                Spacer(minLength: 4)
+                
+                // Кнопка голосовой волны (Live-режим)
+                Button(action: onLiveVoiceTap) {
+                    VoiceWaveformView(
+                        levels: Array(voiceLevels.prefix(5)),
+                        isActive: isVoiceActive,
+                        barWidth: 2.5,
+                        maxHeight: 15,
+                        spacing: 2.2
+                    )
+                    .frame(width: 36, height: 34)
+                    .background(OmniTheme.elevatedCard, in: Circle())
+                    .overlay(
+                        Circle()
+                            .stroke(
+                                isVoiceActive ? AnyShapeStyle(OmniTheme.subtleNeonBorder) : AnyShapeStyle(OmniTheme.subtleBorder),
+                                lineWidth: 1
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Голосовой Live-режим")
+                
+                // Круглая кнопка «Отправить»
+                Button(action: onSendTap) {
+                    Group {
+                        if isSending {
+                            ProgressView()
+                                .tint(.white)
+                                .scaleEffect(0.75)
+                        } else {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundColor(canSend ? .white : .white.opacity(0.35))
+                        }
+                    }
+                    .frame(width: 36, height: 34)
+                    .background(
+                        canSend && !isSending
+                            ? AnyShapeStyle(OmniTheme.neonGradient)
+                            : AnyShapeStyle(OmniTheme.elevatedCard),
+                        in: Circle()
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSend || isSending)
+                .accessibilityLabel("Отправить сообщение")
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .fill(OmniTheme.graphiteCard.opacity(0.95))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .stroke(OmniTheme.subtleNeonBorder, lineWidth: 1.1)
+        )
+        .shadow(color: OmniTheme.neonIndigo.opacity(0.18), radius: 16, y: 4)
+    }
+}
+
+// MARK: - Компактная карточка-меню из кнопки-гамбургера
+private struct CompactMainMenuOverlay: View {
+    let sessionsCount: Int
+    let isLocalModelLoaded: Bool
+    let onSelect: (ChatView.MenuDestination) -> Void
+    let onDismiss: () -> Void
+    
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Color.black.opacity(0.55)
+                .ignoresSafeArea()
+                .onTapGesture(perform: onDismiss)
+            
+            VStack(alignment: .leading, spacing: 4) {
+                menuRow(
+                    title: "История чатов",
+                    icon: "bubble.left.and.bubble.right.fill",
+                    tint: OmniTheme.neonCyan,
+                    badge: "\(sessionsCount)"
+                ) {
+                    onSelect(.history)
+                }
+                
+                Divider().background(OmniTheme.subtleBorder)
+                
+                menuRow(
+                    title: "Локальные модели",
+                    icon: "cpu.fill",
+                    tint: isLocalModelLoaded ? .green : .orange,
+                    badge: isLocalModelLoaded ? "ON" : nil
+                ) {
+                    onSelect(.localModels)
+                }
+                
+                Divider().background(OmniTheme.subtleBorder)
+                
+                menuRow(
+                    title: "Медиа-студия",
+                    icon: "wand.and.stars",
+                    tint: OmniTheme.neonViolet,
+                    badge: nil
+                ) {
+                    onSelect(.mediaStudio)
+                }
+                
+                Divider().background(OmniTheme.subtleBorder)
+                
+                menuRow(
+                    title: "Настройки",
+                    icon: "slider.horizontal.3",
+                    tint: .white.opacity(0.85),
+                    badge: nil
+                ) {
+                    onSelect(.settings)
+                }
+            }
+            .padding(10)
+            .frame(width: 256)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .background(
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .fill(OmniTheme.graphiteCard.opacity(0.86))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .stroke(OmniTheme.strongBorder, lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(0.65), radius: 22, y: 10)
+            .padding(.top, 56)
+            .padding(.leading, 16)
+            .transition(.scale(scale: 0.92, anchor: .topLeading).combined(with: .opacity))
+        }
+    }
+    
+    private func menuRow(
+        title: LocalizedStringKey,
+        icon: String,
+        tint: Color,
+        badge: String?,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            HapticSoundService.shared.select()
+            action()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(tint)
+                    .frame(width: 30, height: 30)
+                    .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                
+                Text(title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundColor(.white)
+                
+                Spacer()
+                
+                if let badge {
+                    Text(badge)
+                        .font(.caption2.bold())
+                        .foregroundColor(tint)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(tint.opacity(0.15), in: Capsule())
+                }
+                
+                Image(systemName: "chevron.right")
+                    .font(.caption2.bold())
+                    .foregroundColor(.white.opacity(0.35))
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - Центральная карточка выбора режима и моделей (по тапу на пилюлю)
+private struct ModelSelectorOverlay: View {
+    @ObservedObject var appState: AppViewModel
+    @ObservedObject var llmService: LocalLLMService
+    let onOpenLocalModels: () -> Void
+    let onOpenSettings: () -> Void
+    let onDismiss: () -> Void
+    
+    @State private var localFiles: [String] = []
+    @State private var loadingFile: String? = nil
+    @State private var localError: String? = nil
+    
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.68)
+                .ignoresSafeArea()
+                .onTapGesture(perform: onDismiss)
+            
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text("Режим и модель")
+                        .font(OmniTheme.roundedDisplay(17, weight: .bold))
+                        .foregroundColor(.white)
+                    Spacer()
+                    Button {
+                        HapticSoundService.shared.tap()
+                        onDismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.bold())
+                            .foregroundColor(.white.opacity(0.7))
+                            .frame(width: 28, height: 28)
+                            .background(OmniTheme.elevatedCard, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                
+                // 3 главных режима
+                HStack(spacing: 8) {
+                    ForEach(AIMode.allCases) { mode in
+                        let isSelected = appState.selectedMode == mode
+                        Button {
+                            HapticSoundService.shared.select()
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                appState.selectedMode = mode
+                            }
+                        } label: {
+                            VStack(spacing: 6) {
+                                Image(systemName: mode.icon)
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(isSelected ? AnyShapeStyle(OmniTheme.neonGradient) : AnyShapeStyle(Color.white.opacity(0.65)))
+                                Text(shortModeTitle(mode))
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundColor(isSelected ? .white : .white.opacity(0.65))
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(isSelected ? OmniTheme.elevatedCard : OmniTheme.oledBlack.opacity(0.5))
+                            .cornerRadius(14)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .stroke(
+                                        isSelected ? AnyShapeStyle(OmniTheme.subtleNeonBorder) : AnyShapeStyle(OmniTheme.subtleBorder),
+                                        lineWidth: isSelected ? 1.2 : 1
+                                    )
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                
+                Divider().background(OmniTheme.subtleBorder)
+                
+                // Контекстный список моделей выбранного режима
+                switch appState.selectedMode {
+                case .local:
+                    localModelsSection
+                case .cloud:
+                    cloudModelsSection
+                case .council:
+                    councilSection
+                }
+            }
+            .padding(18)
+            .frame(maxWidth: 350)
+            .background(
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .fill(OmniTheme.graphiteCard)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .stroke(OmniTheme.subtleNeonBorder, lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(0.75), radius: 28, y: 12)
+            .padding(.horizontal, 20)
+            .transition(.scale(scale: 0.94).combined(with: .opacity))
+        }
+        .onAppear {
+            localFiles = llmService.listDownloadedModels()
+        }
+    }
+    
+    private var localModelsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if localFiles.isEmpty {
+                Text("На устройстве пока нет скачанных моделей GGUF.")
+                    .font(.caption)
+                    .foregroundColor(.white.opacity(0.6))
+            } else {
+                ScrollView {
+                    VStack(spacing: 6) {
+                        ForEach(localFiles, id: \.self) { file in
+                            let isActive = llmService.loadedModelName == file
+                            Button {
+                                guard !isActive, loadingFile == nil else { return }
+                                loadLocalFile(file)
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: isActive ? "checkmark.circle.fill" : "cpu")
+                                        .foregroundColor(isActive ? .green : OmniTheme.neonCyan)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(ModelBrandFormatter.format(file).shortModelName)
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundColor(.white)
+                                            .lineLimit(1)
+                                        Text(llmService.fileSizeLabel(for: file))
+                                            .font(.caption2)
+                                            .foregroundColor(.white.opacity(0.5))
+                                    }
+                                    Spacer()
+                                    if loadingFile == file {
+                                        ProgressView().scaleEffect(0.75).tint(OmniTheme.neonCyan)
+                                    }
+                                }
+                                .padding(10)
+                                .background(isActive ? Color.green.opacity(0.12) : OmniTheme.elevatedCard)
+                                .cornerRadius(12)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .frame(maxHeight: 165)
+            }
+            
+            if let localError {
+                Text(localError)
+                    .font(.caption2)
+                    .foregroundColor(.red)
+                    .lineLimit(3)
+            }
+            
+            Button(action: onOpenLocalModels) {
+                HStack {
+                    Label("Каталог и управление моделями", systemImage: "arrow.down.circle")
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption2)
+                }
+                .foregroundStyle(OmniTheme.neonHorizontalGradient)
+                .padding(.top, 4)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+    
+    private var cloudModelsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ScrollView {
+                VStack(spacing: 6) {
+                    ForEach(appState.availableTextModels.prefix(8), id: \.self) { model in
+                        let isSelected = appState.selectedTextModel == model
+                        Button {
+                            HapticSoundService.shared.select()
+                            appState.selectedTextModel = model
+                            appState.saveSettings()
+                            onDismiss()
+                        } label: {
+                            HStack {
+                                Text(ModelBrandFormatter.format(model).fullDisplayName)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.white)
+                                    .lineLimit(1)
+                                Spacer()
+                                if isSelected {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundColor(OmniTheme.neonCyan)
+                                }
+                            }
+                            .padding(10)
+                            .background(isSelected ? OmniTheme.neonCyan.opacity(0.14) : OmniTheme.elevatedCard)
+                            .cornerRadius(12)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .frame(maxHeight: 185)
+            
+            Button(action: onOpenSettings) {
+                HStack {
+                    Label("Все модели и API-ключи", systemImage: "slider.horizontal.3")
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption2)
+                }
+                .foregroundStyle(OmniTheme.neonHorizontalGradient)
+                .padding(.top, 2)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+    
+    private var councilSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            councilRow(role: "🏛 Архитектор", model: appState.councilArchitectModel)
+            councilRow(role: "🔍 Критик", model: appState.councilCriticModel)
+            councilRow(role: "⚡️ Синтезатор", model: appState.councilSynthesizerModel)
+            
+            HStack(spacing: 8) {
+                Button {
+                    HapticSoundService.shared.select()
+                    appState.applyFreeCouncilPreset()
+                } label: {
+                    Text("Бесплатный ($0)")
+                        .font(.caption2.bold())
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(Color.green.opacity(0.16), in: RoundedRectangle(cornerRadius: 10))
+                        .foregroundColor(.green)
+                }
+                .buttonStyle(.plain)
+                
+                Button(action: onOpenSettings) {
+                    Text("Настроить состав")
+                        .font(.caption2.bold())
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(OmniTheme.elevatedCard, in: RoundedRectangle(cornerRadius: 10))
+                        .foregroundColor(OmniTheme.neonCyan)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.top, 4)
+        }
+    }
+    
+    private func councilRow(role: String, model: String) -> some View {
+        HStack {
+            Text(role)
+                .font(.caption)
+                .foregroundColor(.white.opacity(0.65))
+            Spacer()
+            Text(ModelBrandFormatter.format(model).shortModelName)
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.white)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(OmniTheme.elevatedCard, in: RoundedRectangle(cornerRadius: 10))
+    }
+    
+    private func shortModeTitle(_ mode: AIMode) -> LocalizedStringKey {
+        switch mode {
+        case .local: return "Локально"
+        case .cloud: return "Gemini"
+        case .council: return "Консилиум"
+        }
+    }
+    
+    private func loadLocalFile(_ file: String) {
+        loadingFile = file
+        localError = nil
+        Task {
+            do {
+                try await llmService.loadModel(fileName: file)
+                HapticSoundService.shared.success()
+                loadingFile = nil
+                onDismiss()
+            } catch {
+                HapticSoundService.shared.error()
+                localError = error.localizedDescription
+                loadingFile = nil
+            }
+        }
+    }
+}
+
+// MARK: - Компактная шторка вложений (+) с плитками Камера/Фото/Файлы, Сканером и Tavily
+private struct AttachmentToolsSheet: View {
+    @Binding var isWebSearchEnabled: Bool
+    @Binding var tavilySearchDepth: TavilySearchDepth
+    let isLocalMode: Bool
+    let onAction: (ChatView.AttachmentSheetAction) -> Void
+    
+    var body: some View {
+        VStack(spacing: 16) {
+            // 3 плитки: Камера, Фото, Файлы
+            HStack(spacing: 12) {
+                tileButton(title: "Камера", icon: "camera.fill", tint: OmniTheme.neonCyan) {
+                    onAction(.camera)
+                }
+                tileButton(title: "Фото", icon: "photo.on.rectangle.angled", tint: OmniTheme.neonIndigo) {
+                    onAction(.photoLibrary)
+                }
+                tileButton(title: "Файлы", icon: "doc.fill", tint: OmniTheme.neonViolet) {
+                    onAction(.files)
+                }
+            }
+            
+            // Строка «Сканировать текст» (Vision OCR)
+            Button {
+                HapticSoundService.shared.tap()
+                onAction(.scanText)
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "doc.text.viewfinder")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(OmniTheme.neonHorizontalGradient)
+                        .frame(width: 34, height: 34)
+                        .background(OmniTheme.neonCyan.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                    
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Сканировать текст")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.white)
+                        Text("Распознать текст с камеры и вставить в запрос")
+                            .font(.caption2)
+                            .foregroundColor(.white.opacity(0.55))
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundColor(.white.opacity(0.4))
+                }
+                .padding(12)
+                .oledCard(cornerRadius: 16, elevated: true)
+            }
+            .buttonStyle(.plain)
+            
+            // Блок живого поиска Tavily
+            VStack(spacing: 10) {
+                Toggle(isOn: $isWebSearchEnabled) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "globe")
+                            .foregroundColor(isWebSearchEnabled ? OmniTheme.neonCyan : .white.opacity(0.5))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Живой поиск (Tavily)")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(.white)
+                            Text(isLocalMode ? "1x кредит • для локальной модели" : "Актуальные данные из сети")
+                                .font(.caption2)
+                                .foregroundColor(.white.opacity(0.52))
+                        }
+                    }
+                }
+                .tint(OmniTheme.neonCyan)
+                
+                if isWebSearchEnabled && !isLocalMode {
+                    Picker("Глубина поиска", selection: $tavilySearchDepth) {
+                        ForEach(TavilySearchDepth.allCases) { depth in
+                            Text(depth.title).tag(depth)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+            }
+            .padding(12)
+            .oledCard(cornerRadius: 16, elevated: true)
+            
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 20)
+    }
+    
+    private func tileButton(title: LocalizedStringKey, icon: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button {
+            HapticSoundService.shared.tap()
+            action()
+        } label: {
+            VStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundColor(tint)
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.white.opacity(0.92))
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 18)
+            .oledCard(cornerRadius: 18, elevated: true)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - Шторка со списком всех диалогов (OLED)
 struct ChatHistorySheet: View {
     @ObservedObject var appState: AppViewModel
-    @Binding var isPresented: Bool
+    let onClose: () -> Void
     
     var body: some View {
         NavigationStack {
             List {
                 ForEach(appState.sessions) { session in
                     Button {
+                        HapticSoundService.shared.select()
                         appState.selectChat(session)
-                        isPresented = false
+                        onClose()
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(session.title)
                                     .font(.headline)
-                                    .foregroundColor(.primary)
+                                    .foregroundColor(.white)
                                     .lineLimit(1)
                                 
                                 Text("\(session.messages.count) сообщ. • \(session.updatedAt.formatted(date: .abbreviated, time: .shortened))")
                                     .font(.caption)
-                                    .foregroundColor(.secondary)
+                                    .foregroundColor(.white.opacity(0.55))
                             }
                             Spacer()
                             if session.id == appState.currentSessionID {
                                 Image(systemName: "checkmark.circle.fill")
-                                    .foregroundColor(.blue)
+                                    .foregroundColor(OmniTheme.neonCyan)
                             }
                         }
                     }
+                    .listRowBackground(OmniTheme.graphiteCard)
                 }
                 .onDelete { indexSet in
                     let sessionsToDelete = indexSet.compactMap { idx in
@@ -344,18 +1312,18 @@ struct ChatHistorySheet: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(OmniTheme.oledBlack.ignoresSafeArea())
             .navigationTitle("История диалогов")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Закрыть") {
-                        isPresented = false
-                    }
+                    Button("Закрыть", action: onClose)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         appState.createNewChat()
-                        isPresented = false
+                        onClose()
                     } label: {
                         Label("Новый чат", systemImage: "plus")
                     }
@@ -378,15 +1346,14 @@ struct ModelBrandBadgeView: View {
         HStack(spacing: 6) {
             Image(systemName: info.iconSystemName)
                 .font(.system(size: 10, weight: .bold))
-                .foregroundColor(info.brandColor == .primary ? Color(.systemBackground) : .white)
+                .foregroundColor(info.brandColor == .primary ? .black : .white)
                 .frame(width: 18, height: 18)
                 .background(info.brandColor)
                 .clipShape(Circle())
             
             Text(info.fullDisplayName)
-                .font(.caption2)
-                .fontWeight(.semibold)
-                .foregroundColor(.primary)
+                .font(.caption2.weight(.semibold))
+                .foregroundColor(.white.opacity(0.75))
                 .lineLimit(1)
             
             if isCouncilFinal {
@@ -394,15 +1361,15 @@ struct ModelBrandBadgeView: View {
                     .font(.system(size: 9, weight: .bold))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(Color.purple.opacity(0.16))
-                    .foregroundColor(.purple)
+                    .background(OmniTheme.neonViolet.opacity(0.20))
+                    .foregroundColor(OmniTheme.neonViolet)
                     .clipShape(Capsule())
             }
         }
     }
 }
 
-// MARK: - Карточка сгенерированного офисного файла с ShareLink
+// MARK: - Карточка сгенерированного офисного файла с ShareLink (OLED)
 struct GeneratedDocumentCardView: View {
     let document: GeneratedDocument
     
@@ -411,15 +1378,14 @@ struct GeneratedDocumentCardView: View {
             Image(systemName: document.format.iconSystemName)
                 .font(.title3)
                 .foregroundColor(.white)
-                .frame(width: 36, height: 36)
+                .frame(width: 38, height: 38)
                 .background(document.format.tintColor)
-                .cornerRadius(9)
+                .cornerRadius(10)
             
             VStack(alignment: .leading, spacing: 2) {
                 Text(document.displayTitle)
-                    .font(.caption)
-                    .fontWeight(.semibold)
-                    .foregroundColor(.primary)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.white)
                     .lineLimit(2)
                 
                 HStack(spacing: 6) {
@@ -427,13 +1393,13 @@ struct GeneratedDocumentCardView: View {
                         .font(.system(size: 9, weight: .bold))
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1.5)
-                        .background(document.format.tintColor.opacity(0.15))
+                        .background(document.format.tintColor.opacity(0.2))
                         .foregroundColor(document.format.tintColor)
                         .cornerRadius(4)
                     
                     Text(document.formattedSize)
                         .font(.caption2)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.white.opacity(0.55))
                 }
             }
             
@@ -442,8 +1408,7 @@ struct GeneratedDocumentCardView: View {
             if document.fileExists {
                 ShareLink(item: document.fileURL) {
                     Image(systemName: "square.and.arrow.up")
-                        .font(.subheadline)
-                        .fontWeight(.semibold)
+                        .font(.subheadline.weight(.semibold))
                         .foregroundColor(.white)
                         .padding(8)
                         .background(document.format.tintColor)
@@ -457,194 +1422,270 @@ struct GeneratedDocumentCardView: View {
                     .foregroundColor(.secondary)
             }
         }
-        .padding(10)
-        .background(Color(.systemBackground))
-        .cornerRadius(12)
+        .padding(11)
+        .background(OmniTheme.graphiteCard)
+        .cornerRadius(14)
         .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(document.format.tintColor.opacity(0.3), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(document.format.tintColor.opacity(0.38), lineWidth: 1)
         )
     }
 }
 
-// MARK: - Пузырь сообщения в чате + панель действий
+// MARK: - Сообщения v2.0: пузыри пользователя справа, чистые ответы ИИ слева без пузыря
 struct MessageBubbleView: View {
     @EnvironmentObject var appState: AppViewModel
+    @ObservedObject private var voiceService = VoiceLiveService.shared
     let message: ChatMessage
     
     @State private var isShowingThoughts = false
     @State private var isCopied = false
+    @State private var isSpeakingThis = false
     
     var isUser: Bool {
         message.role == .user
     }
     
     var body: some View {
+        if isUser {
+            userMessageView
+        } else {
+            assistantMessageView
+        }
+    }
+    
+    private var userMessageView: some View {
         HStack {
-            if isUser { Spacer(minLength: 40) }
+            Spacer(minLength: 44)
             
-            VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
-                VStack(alignment: isUser ? .trailing : .leading, spacing: 8) {
-                    if !isUser, let agent = message.agentName {
-                        HStack {
-                            let hasThoughts = !(message.consiliumThoughts?.isEmpty ?? true)
-                            ModelBrandBadgeView(rawModelIdentifier: agent, isCouncilFinal: hasThoughts)
-                            Spacer()
-                        }
-                    }
-                    
-                    if let attachments = message.attachments, !attachments.isEmpty {
-                        ForEach(attachments) { att in
-                            if att.isImage, let base64 = att.base64Data,
-                               let data = Data(base64Encoded: base64),
-                               let uiImage = UIImage(data: data) {
-                                Image(uiImage: uiImage)
-                                    .resizable()
-                                    .scaledToFit()
-                                    .frame(maxHeight: 180)
-                                    .cornerRadius(12)
-                            } else {
-                                HStack(spacing: 6) {
-                                    Image(systemName: att.isPDF ? "doc.richtext.fill" : "doc.text.fill")
-                                    Text(att.fileName)
-                                        .font(.caption)
-                                        .lineLimit(1)
-                                }
-                                .padding(8)
-                                .background(Color.black.opacity(0.15))
-                                .cornerRadius(8)
-                            }
-                        }
-                    }
-                    
-                    MarkdownMessageBodyView(rawText: message.content, isUser: isUser)
-                    
-                    if let docs = message.generatedDocuments, !docs.isEmpty {
-                        VStack(spacing: 6) {
-                            ForEach(docs) { doc in
-                                GeneratedDocumentCardView(document: doc)
-                            }
-                        }
-                        .padding(.top, 2)
-                    }
-                    
-                    if let thoughts = message.consiliumThoughts, !thoughts.isEmpty, !isUser {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Button {
-                                withAnimation(.easeInOut(duration: 0.22)) {
-                                    isShowingThoughts.toggle()
-                                }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "person.3.sequence.fill")
-                                        .font(.caption2)
-                                    Text(isShowingThoughts ? "Скрыть ход Консилиума" : "Показать ход Консилиума (\(thoughts.count))")
-                                        .font(.caption)
-                                        .fontWeight(.medium)
-                                    Spacer()
-                                    Image(systemName: isShowingThoughts ? "chevron.up" : "chevron.down")
-                                        .font(.caption2)
-                                }
-                                .foregroundColor(.purple)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
-                                .background(Color.purple.opacity(0.10))
-                                .cornerRadius(10)
-                            }
-                            .buttonStyle(.plain)
-                            
-                            if isShowingThoughts {
-                                VStack(alignment: .leading, spacing: 10) {
-                                    ForEach(thoughts) { step in
-                                        VStack(alignment: .leading, spacing: 6) {
-                                            HStack {
-                                                Text(step.roleTitle)
-                                                    .font(.caption)
-                                                    .fontWeight(.bold)
-                                                    .foregroundColor(.primary)
-                                                Spacer()
-                                                ModelBrandBadgeView(rawModelIdentifier: step.modelId)
-                                            }
-                                            
-                                            Divider()
-                                            
-                                            MarkdownMessageBodyView(rawText: step.content, isUser: false, compactFont: true)
-                                        }
-                                        .padding(10)
-                                        .background(Color(.tertiarySystemBackground))
-                                        .cornerRadius(10)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 10)
-                                                .stroke(Color.purple.opacity(0.2), lineWidth: 1)
-                                        )
-                                    }
-                                }
-                                .transition(.opacity.combined(with: .move(edge: .top)))
-                            }
-                        }
-                        .padding(.top, 2)
-                    }
-                    
-                    if let sources = message.sources, !sources.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Источники:")
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
-                            ForEach(sources.prefix(5)) { src in
-                                if let url = URL(string: src.url),
-                                   let scheme = url.scheme?.lowercased(),
-                                   scheme == "http" || scheme == "https" {
-                                    Link("🔗 \(src.title)", destination: url)
-                                        .font(.caption2)
-                                        .lineLimit(1)
-                                }
-                            }
-                        }
-                        .padding(.top, 2)
-                    }
+            VStack(alignment: .trailing, spacing: 8) {
+                if let attachments = message.attachments, !attachments.isEmpty {
+                    attachmentsStack(attachments)
                 }
-                .padding(12)
-                .background(isUser ? Color.blue : Color(.secondarySystemBackground))
-                .cornerRadius(16)
                 
-                HStack(spacing: 14) {
-                    Button {
-                        UIPasteboard.general.string = message.content
-                        isCopied = true
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                            isCopied = false
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
-                            Text(isCopied ? "Скопировано" : "Копировать")
-                        }
-                        .font(.caption2)
-                        .foregroundColor(isCopied ? .green : .secondary)
-                    }
-                    .buttonStyle(.plain)
-                    
-                    Menu {
-                        ForEach(ExportFileFormat.allCases) { format in
-                            Button {
-                                exportAndShare(format: format)
-                            } label: {
-                                Label(format.displayName, systemImage: format.iconSystemName)
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "square.and.arrow.up")
-                            Text("Экспорт")
-                        }
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                    }
-                }
-                .padding(.horizontal, 6)
+                MarkdownMessageBodyView(rawText: message.content, isUser: true)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .background(
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.14, green: 0.20, blue: 0.38),
+                        Color(red: 0.13, green: 0.13, blue: 0.26)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .stroke(OmniTheme.subtleNeonBorder.opacity(0.65), lineWidth: 0.9)
+            )
+        }
+    }
+    
+    private var assistantMessageView: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let agent = message.agentName {
+                let hasThoughts = !(message.consiliumThoughts?.isEmpty ?? true)
+                ModelBrandBadgeView(rawModelIdentifier: agent, isCouncilFinal: hasThoughts)
             }
             
-            if !isUser { Spacer(minLength: 28) }
+            if let attachments = message.attachments, !attachments.isEmpty {
+                attachmentsStack(attachments)
+            }
+            
+            MarkdownMessageBodyView(rawText: message.content, isUser: false)
+            
+            if let docs = message.generatedDocuments, !docs.isEmpty {
+                VStack(spacing: 6) {
+                    ForEach(docs) { doc in
+                        GeneratedDocumentCardView(document: doc)
+                    }
+                }
+                .padding(.top, 2)
+            }
+            
+            if let thoughts = message.consiliumThoughts, !thoughts.isEmpty {
+                councilThoughtsSection(thoughts)
+            }
+            
+            if let sources = message.sources, !sources.isEmpty {
+                sourcesSection(sources)
+            }
+            
+            // Аккуратная строка действий под ответом ИИ
+            HStack(spacing: 16) {
+                Button {
+                    HapticSoundService.shared.tap()
+                    UIPasteboard.general.string = message.content
+                    isCopied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        isCopied = false
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
+                        Text(isCopied ? "Скопировано" : "Копировать")
+                    }
+                    .font(.caption2)
+                    .foregroundColor(isCopied ? .green : .white.opacity(0.5))
+                }
+                .buttonStyle(.plain)
+                
+                Menu {
+                    ForEach(ExportFileFormat.allCases) { format in
+                        Button {
+                            exportAndShare(format: format)
+                        } label: {
+                            Label(format.displayName, systemImage: format.iconSystemName)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "square.and.arrow.up")
+                        Text("Экспорт")
+                    }
+                    .font(.caption2)
+                    .foregroundColor(.white.opacity(0.5))
+                }
+                
+                Button {
+                    HapticSoundService.shared.tap()
+                    if isSpeakingThis && voiceService.isSpeaking {
+                        voiceService.stopSpeaking()
+                        isSpeakingThis = false
+                    } else {
+                        isSpeakingThis = true
+                        voiceService.speak(message.content, localeIdentifier: appState.appLanguage.speechLocaleIdentifier) {
+                            isSpeakingThis = false
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: isSpeakingThis && voiceService.isSpeaking ? "stop.circle" : "speaker.wave.2")
+                        Text(isSpeakingThis && voiceService.isSpeaking ? "Стоп" : "Озвучить")
+                    }
+                    .font(.caption2)
+                    .foregroundColor(isSpeakingThis && voiceService.isSpeaking ? OmniTheme.neonCyan : .white.opacity(0.5))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.top, 2)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    
+    @ViewBuilder
+    private func attachmentsStack(_ attachments: [ChatAttachment]) -> some View {
+        ForEach(attachments) { att in
+            if att.isImage, let base64 = att.base64Data,
+               let data = Data(base64Encoded: base64),
+               let uiImage = UIImage(data: data) {
+                Image(uiImage: uiImage)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxHeight: 190)
+                    .cornerRadius(14)
+            } else {
+                HStack(spacing: 6) {
+                    Image(systemName: att.isPDF ? "doc.richtext.fill" : "doc.text.fill")
+                        .foregroundColor(OmniTheme.neonCyan)
+                    Text(att.fileName)
+                        .font(.caption)
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                }
+                .padding(8)
+                .background(Color.white.opacity(0.08))
+                .cornerRadius(9)
+            }
+        }
+    }
+    
+    private func councilThoughtsSection(_ thoughts: [ConsiliumAgentThought]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                HapticSoundService.shared.tap()
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    isShowingThoughts.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "person.3.sequence.fill")
+                        .font(.caption2)
+                    Text(isShowingThoughts ? "Скрыть ход Консилиума" : "Показать ход Консилиума (\(thoughts.count))")
+                        .font(.caption.weight(.medium))
+                    Spacer()
+                    Image(systemName: isShowingThoughts ? "chevron.up" : "chevron.down")
+                        .font(.caption2)
+                }
+                .foregroundColor(OmniTheme.neonViolet)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(OmniTheme.neonViolet.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(OmniTheme.neonViolet.opacity(0.28), lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            
+            if isShowingThoughts {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(thoughts) { step in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(step.roleTitle)
+                                    .font(.caption.bold())
+                                    .foregroundColor(.white)
+                                Spacer()
+                                ModelBrandBadgeView(rawModelIdentifier: step.modelId)
+                            }
+                            Divider().background(OmniTheme.subtleBorder)
+                            MarkdownMessageBodyView(rawText: step.content, isUser: false, compactFont: true)
+                        }
+                        .padding(12)
+                        .oledCard(cornerRadius: 12)
+                    }
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+    }
+    
+    private func sourcesSection(_ sources: [SearchSource]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Источники")
+                .font(.caption2.weight(.semibold))
+                .foregroundColor(.white.opacity(0.5))
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(sources.prefix(5)) { src in
+                        if let url = URL(string: src.url),
+                           let scheme = url.scheme?.lowercased(),
+                           scheme == "http" || scheme == "https" {
+                            Link(destination: url) {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "link")
+                                        .font(.caption2)
+                                        .foregroundColor(OmniTheme.neonCyan)
+                                    Text(src.title)
+                                        .font(.caption2)
+                                        .foregroundColor(.white.opacity(0.85))
+                                        .lineLimit(1)
+                                }
+                                .frame(maxWidth: 200)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(OmniTheme.graphiteCard, in: Capsule())
+                                .overlay(Capsule().stroke(OmniTheme.subtleBorder, lineWidth: 1))
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     
@@ -654,7 +1695,7 @@ struct MessageBubbleView: View {
     }
 }
 
-// MARK: - Многострочная Markdown-таблица с горизонтальным скроллом
+// MARK: - Многострочная Markdown-таблица с горизонтальным скроллом (OLED)
 private struct MarkdownTableView: View {
     let headers: [String]
     let rows: [[String]]
@@ -676,19 +1717,19 @@ private struct MarkdownTableView: View {
         ScrollView(.horizontal, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 0) {
                 headerRow(widths: widths)
-                Divider()
+                Divider().background(OmniTheme.strongBorder)
                 ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
                     dataRow(rowIdx: rowIdx, row: row, widths: widths)
                     if rowIdx < rows.count - 1 {
-                        Divider()
+                        Divider().background(OmniTheme.subtleBorder)
                     }
                 }
             }
-            .background(Color(.systemBackground))
-            .cornerRadius(10)
+            .background(OmniTheme.graphiteCard)
+            .cornerRadius(12)
             .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(OmniTheme.subtleBorder, lineWidth: 1)
             )
         }
     }
@@ -697,9 +1738,8 @@ private struct MarkdownTableView: View {
         HStack(alignment: .top, spacing: 0) {
             ForEach(Array(headers.enumerated()), id: \.offset) { idx, header in
                 Text(renderCell(header))
-                    .font(.caption)
-                    .fontWeight(.bold)
-                    .foregroundColor(.primary)
+                    .font(.caption.bold())
+                    .foregroundColor(.white)
                     .lineLimit(nil)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
@@ -710,14 +1750,14 @@ private struct MarkdownTableView: View {
                     .overlay(alignment: .trailing) {
                         if idx < headers.count - 1 {
                             Rectangle()
-                                .fill(Color.secondary.opacity(0.25))
+                                .fill(OmniTheme.subtleBorder)
                                 .frame(width: 0.75)
                         }
                     }
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .background(Color.blue.opacity(0.12))
+        .background(OmniTheme.neonCyan.opacity(0.14))
     }
     
     private func dataRow(rowIdx: Int, row: [String], widths: [CGFloat]) -> some View {
@@ -726,7 +1766,7 @@ private struct MarkdownTableView: View {
                 let cellValue = colIdx < row.count ? row[colIdx] : ""
                 Text(renderCell(cellValue))
                     .font(.caption)
-                    .foregroundColor(.primary)
+                    .foregroundColor(.white.opacity(0.88))
                     .lineLimit(nil)
                     .multilineTextAlignment(.leading)
                     .textSelection(.enabled)
@@ -738,14 +1778,14 @@ private struct MarkdownTableView: View {
                     .overlay(alignment: .trailing) {
                         if colIdx < headers.count - 1 {
                             Rectangle()
-                                .fill(Color.secondary.opacity(0.22))
+                                .fill(OmniTheme.subtleBorder)
                                 .frame(width: 0.75)
                         }
                     }
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .background(rowIdx % 2 == 1 ? Color(.tertiarySystemBackground).opacity(0.6) : Color.clear)
+        .background(rowIdx % 2 == 1 ? OmniTheme.elevatedCard.opacity(0.75) : Color.clear)
     }
     
     private func longestLineLength(in text: String) -> Int {
@@ -872,8 +1912,9 @@ struct MarkdownMessageBodyView: View {
                 case .text(_, let content):
                     Text(attributedMarkdown(for: content))
                         .font(compactFont ? .subheadline : .body)
+                        .lineSpacing(3)
                         .textSelection(.enabled)
-                        .foregroundColor(isUser ? .white : .primary)
+                        .foregroundColor(.white.opacity(isUser ? 0.98 : 0.92))
                         .fixedSize(horizontal: false, vertical: true)
                     
                 case .code(_, let language, let code):
@@ -1010,7 +2051,7 @@ struct MarkdownMessageBodyView: View {
     }
 }
 
-// MARK: - Карточка блока программного кода с кнопкой копирования
+// MARK: - Карточка блока программного кода (OLED)
 struct CodeBlockCardView: View {
     let language: String
     let code: String
@@ -1020,11 +2061,11 @@ struct CodeBlockCardView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(language.isEmpty ? "code" : language)
-                    .font(.caption2)
-                    .fontWeight(.semibold)
-                    .foregroundColor(.secondary)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(.white.opacity(0.6))
                 Spacer()
                 Button {
+                    HapticSoundService.shared.tap()
                     UIPasteboard.general.string = code
                     copied = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
@@ -1036,29 +2077,29 @@ struct CodeBlockCardView: View {
                         Text(copied ? "Скопировано" : "Копировать")
                     }
                     .font(.caption2)
-                    .foregroundColor(copied ? .green : .blue)
+                    .foregroundColor(copied ? .green : OmniTheme.neonCyan)
                 }
                 .buttonStyle(.plain)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Color(.tertiarySystemBackground))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(OmniTheme.elevatedCard)
             
-            Divider()
+            Divider().background(OmniTheme.subtleBorder)
             
             ScrollView(.horizontal, showsIndicators: true) {
                 Text(code)
                     .font(.system(.caption, design: .monospaced))
-                    .foregroundColor(.primary)
+                    .foregroundColor(.white.opacity(0.92))
                     .textSelection(.enabled)
-                    .padding(10)
+                    .padding(12)
             }
         }
-        .background(Color(.systemBackground))
-        .cornerRadius(10)
+        .background(OmniTheme.graphiteCard)
+        .cornerRadius(12)
         .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(OmniTheme.subtleBorder, lineWidth: 1)
         )
     }
 }
