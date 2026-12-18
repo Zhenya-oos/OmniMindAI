@@ -17,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.5.0</string>
+	<string>2.0.0</string>
 	<key>CFBundleVersion</key>
-	<string>5</string>
+	<string>6</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -42,6 +42,12 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Разрешите доступ к камере, чтобы фотографировать для ИИ и сканировать текст с документов.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Разрешите доступ к микрофону для голосового ввода и общения с ИИ в Live-режиме.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Разрешите распознавание речи для преобразования голоса в текст в реальном времени.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Разрешите доступ к фото, чтобы сохранять сгенерированные изображения и видео в галерею.</string>
 	<key>UIApplicationSceneManifest</key>
