@@ -130,7 +130,7 @@ extension View {
     }
 }
 
-// MARK: - Фирменный неоновый логотип OmniMind с Metal-шейдером «дыхания»
+// MARK: - Фирменный неоновый логотип OmniMind с «дышащей» GPU-аурой
 struct OmniMindNeonLogoView: View {
     var size: CGFloat = 112
     var audioLevel: CGFloat = 0.0
@@ -139,22 +139,33 @@ struct OmniMindNeonLogoView: View {
     
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { context in
-            let elapsed = Float(context.date.timeIntervalSince(startDate))
+            let elapsed = context.date.timeIntervalSince(startDate)
             let auraSize = size * 1.48
-            let breathScale = 1.0 + 0.03 * sin(Double(elapsed) * 1.65) + Double(audioLevel) * 0.14
+            let breath = 0.5 + 0.5 * sin(elapsed * 1.65)
+            let activeBoost = min(max(Double(audioLevel), 0.0), 1.5)
+            let breathScale = 1.0 + 0.03 * sin(elapsed * 1.65) + activeBoost * 0.14
             
             ZStack {
-                // GPU-аура через Metal-шейдер NeonBreathShader.metal
-                Rectangle()
-                    .fill(Color.white)
-                    .frame(width: auraSize, height: auraSize)
-                    .colorEffect(
-                        ShaderLibrary.neonBreathAura(
-                            .float2(Float(auraSize), Float(auraSize)),
-                            .float(elapsed),
-                            .float(Float(audioLevel))
+                // Вращающаяся неоновая аура (GPU-рендеринг без MetalToolchain)
+                Circle()
+                    .fill(
+                        AngularGradient(
+                            colors: [
+                                OmniTheme.neonCyan,
+                                OmniTheme.neonIndigo,
+                                OmniTheme.neonViolet,
+                                OmniTheme.neonCyan
+                            ],
+                            center: .center,
+                            angle: .degrees(elapsed * 32.0)
                         )
                     )
+                    .frame(
+                        width: size * (0.94 + 0.10 * breath + 0.16 * activeBoost),
+                        height: size * (0.94 + 0.10 * breath + 0.16 * activeBoost)
+                    )
+                    .blur(radius: size * 0.25)
+                    .opacity(0.42 + 0.22 * breath + 0.24 * activeBoost)
                     .allowsHitTesting(false)
                 
                 // Внешнее неоновое кольцо
@@ -182,7 +193,7 @@ struct OmniMindNeonLogoView: View {
                             colors: [.white, OmniTheme.neonCyan, OmniTheme.neonIndigo],
                             center: .center,
                             startRadius: 1,
-                            endPoint: size * 0.22
+                            endRadius: size * 0.22
                         )
                     )
                     .frame(width: size * 0.28, height: size * 0.28)
@@ -190,7 +201,7 @@ struct OmniMindNeonLogoView: View {
                 
                 // 4 орбитальных узла
                 ForEach(0..<4, id: \.self) { idx in
-                    let deg = Double(idx) * 90.0 + Double(elapsed) * 14.0
+                    let deg = Double(idx) * 90.0 + elapsed * 14.0
                     let rad = deg * .pi / 180.0
                     let orbitR = size * 0.42
                     Circle()
@@ -202,6 +213,7 @@ struct OmniMindNeonLogoView: View {
             }
             .scaleEffect(breathScale)
             .frame(width: auraSize, height: auraSize)
+            .drawingGroup()
         }
     }
 }
