@@ -22,7 +22,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/SourcePackages
-          key: ${{ runner.os }}-spm-llm-main-v1.5
+          key: ${{ runner.os }}-spm-llm-main-v1.5-nosdk
 
       - name: Install XcodeGen
         run: |
@@ -150,7 +150,6 @@ jobs:
             -project OmniMindAI.xcodeproj \
             -scheme OmniMindAI \
             -configuration Release \
-            -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
             -skipMacroValidation \
