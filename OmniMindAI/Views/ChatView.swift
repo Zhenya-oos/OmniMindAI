@@ -6,7 +6,6 @@ import UniformTypeIdentifiers
 struct ChatView: View {
     @EnvironmentObject var appState: AppViewModel
     @ObservedObject private var llmService = LocalLLMService.shared
-    @ObservedObject private var voiceService = VoiceLiveService.shared
     
     @State private var isShowingQuickMenu = false
     @State private var isShowingModelPicker = false
@@ -155,8 +154,8 @@ struct ChatView: View {
                     isWebSearchEnabled: appState.isWebSearchEnabled,
                     isSending: appState.isSending,
                     canSend: canSend,
-                    voiceLevels: voiceService.barLevels,
-                    isVoiceActive: voiceService.isRecording || voiceService.isSpeaking,
+                    voiceLevels: Array(repeating: 0.14, count: 5),
+                    isVoiceActive: false,
                     onPlusTap: {
                         isInputFocused = false
                         isShowingAttachmentSheet = true
@@ -601,9 +600,8 @@ private struct ChatEmptyStateView: View {
     private var modeSubtitle: String {
         switch selectedMode {
         case .local:
-            if let loaded = loadedLocalModelName {
-                let shortName = ModelBrandFormatter.format(loaded).shortModelName
-                return "Работает полностью локально на iPhone • \(shortName)"
+            if loadedLocalModelName != nil {
+                return isWebSearchEnabled ? "Локальная модель • Веб-поиск включён" : "Работает локально на iPhone"
             }
             return "Локальный режим • Загрузите модель в меню"
         case .cloud:
@@ -1039,8 +1037,8 @@ private struct ModelSelectorOverlay: View {
     private var cloudModelsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             ScrollView {
-                VStack(spacing: 6) {
-                    ForEach(appState.availableTextModels.prefix(8), id: \.self) { model in
+                LazyVStack(spacing: 6) {
+                    ForEach(appState.availableTextModels, id: \.self) { model in
                         let isSelected = appState.selectedTextModel == model
                         Button {
                             HapticSoundService.shared.select()
@@ -1048,8 +1046,13 @@ private struct ModelSelectorOverlay: View {
                             appState.saveSettings()
                             onDismiss()
                         } label: {
-                            HStack {
-                                Text(ModelBrandFormatter.format(model).fullDisplayName)
+                            HStack(spacing: 10) {
+                                let brand = ModelBrandFormatter.format(model)
+                                Image(systemName: brand.iconSystemName)
+                                    .foregroundStyle(brand.brandColor)
+                                    .frame(width: 28, height: 28)
+                                    .background(brand.brandColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                                Text(brand.fullDisplayName)
                                     .font(.caption.weight(.semibold))
                                     .foregroundColor(.white)
                                     .lineLimit(1)
@@ -1067,7 +1070,7 @@ private struct ModelSelectorOverlay: View {
                     }
                 }
             }
-            .frame(maxHeight: 185)
+            .frame(maxHeight: 240)
             
             Button(action: onOpenSettings) {
                 HStack {

@@ -693,15 +693,7 @@ struct LocalModelsView: View {
     }
     
     private func humanReadableGGUFName(_ fileName: String) -> String {
-        var name = fileName
-        if let range = name.range(of: ".gguf", options: .caseInsensitive) {
-            name = String(name[..<range.lowerBound])
-        }
-        let suffixes = ["-Q4_K_M", "-Q4_K_S", "-Q5_K_M", "-Q8_0", "-Q4_0", "-Q3_K_M", "-IQ4_XS", "-Instruct", "-instruct", "-it"]
-        for suffix in suffixes {
-            name = name.replacingOccurrences(of: suffix, with: "")
-        }
-        return name.replacingOccurrences(of: "-", with: " ")
+        ModelBrandFormatter.format(fileName).shortModelName
     }
     
     private func refreshFilesList() {

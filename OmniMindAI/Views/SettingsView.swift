@@ -23,8 +23,84 @@ struct SettingsView: View {
     
     var body: some View {
         NavigationStack {
-            Form {
-                // MARK: - 1. Персонализация, язык и отклик (v2.0)
+            List {
+                Section {
+                    HStack(spacing: 14) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 27, weight: .semibold))
+                            .foregroundStyle(OmniTheme.neonGradient)
+                            .frame(width: 56, height: 56)
+                            .background(OmniTheme.elevatedCard, in: RoundedRectangle(cornerRadius: 16))
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("OmniMind AI").font(.title2.bold())
+                            Text("Твоё пространство искусственного интеллекта").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.padding(.vertical, 8)
+                }.listRowBackground(OmniTheme.graphiteCard)
+                Section("Личное") {
+                    settingsLink("Персонализация", subtitle: "Имя, язык, отклик", icon: "person.crop.circle", color: .cyan) { personalSection }
+                    settingsLink("Память", subtitle: "Контекст о пользователе", icon: "brain.head.profile", color: .purple) { memorySection }
+                }
+                Section("Искусственный интеллект") {
+                    settingsLink("Модели Google", subtitle: "Чат, изображения и видео", icon: "sparkles", color: .blue) { modelsSection }
+                    settingsLink("Консилиум", subtitle: "OpenRouter и роли моделей", icon: "person.3.fill", color: .purple) { councilSection }
+                    settingsLink("Подключения", subtitle: "Gemini и Tavily", icon: "key.fill", color: .mint) { connectionsSection }
+                }
+            }
+
+            .scrollContentBackground(.hidden)
+            .background(OmniTheme.oledBlack.ignoresSafeArea())
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle("Настройки")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Закрыть") {
+                        HapticSoundService.shared.tap()
+                        appState.saveSettings()
+                        dismiss()
+                    }
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Готово") {
+                        let wasORKey = (focusedField == .openRouterKey)
+                        focusedField = nil
+                        if wasORKey {
+                            Task {
+                                await appState.saveAndVerifySettings()
+                            }
+                        } else {
+                            appState.saveSettings()
+                        }
+                    }
+                }
+            }
+        }
+    }
+    
+    private func settingsLink<Content: View>(_ title: String, subtitle: String, icon: String, color: Color, @ViewBuilder content: @escaping () -> Content) -> some View {
+        NavigationLink {
+            Form { content() }
+                .scrollContentBackground(.hidden)
+                .background(OmniTheme.oledBlack.ignoresSafeArea())
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .onDisappear { appState.saveSettings() }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: icon).font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(color).frame(width: 40, height: 40)
+                    .background(color.opacity(0.13), in: RoundedRectangle(cornerRadius: 12))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.body.weight(.medium))
+                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                }
+            }.padding(.vertical, 5)
+        }.listRowBackground(OmniTheme.graphiteCard)
+    }
+
+    private var personalSection: some View {
                 Section {
                     HStack {
                         Text("Твоё имя")
@@ -61,7 +137,9 @@ struct SettingsView: View {
                 }
                 .listRowBackground(OmniTheme.graphiteCard)
                 
-                // MARK: - 2. Долгосрочная память о пользователе
+    }
+
+    private var memorySection: some View {
                 Section {
                     ZStack(alignment: .topLeading) {
                         if appState.userProfile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -98,7 +176,9 @@ struct SettingsView: View {
                 }
                 .listRowBackground(OmniTheme.graphiteCard)
                 
-                // MARK: - 3. OpenRouter (OAuth, проверка /api/v1/key и Консилиум)
+    }
+
+    private var councilSection: some View {
                 Section {
                     let hasORKey = !appState.openRouterApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     
@@ -213,21 +293,21 @@ struct SettingsView: View {
                     }
                     
                     councilRolePickerRow(
-                        title: "🏛 Архитектор",
+                        title: "Архитектор",
                         placeholder: "ID модели Архитектора (например: openrouter/free)",
                         selection: $appState.councilArchitectModel,
                         field: .customArchitectModel
                     )
                     
                     councilRolePickerRow(
-                        title: "🔍 Критик",
+                        title: "Критик",
                         placeholder: "ID модели Критика",
                         selection: $appState.councilCriticModel,
                         field: .customCriticModel
                     )
                     
                     councilRolePickerRow(
-                        title: "⚡️ Синтезатор",
+                        title: "Синтезатор",
                         placeholder: "ID модели Синтезатора",
                         selection: $appState.councilSynthesizerModel,
                         field: .customSynthesizerModel
@@ -245,14 +325,19 @@ struct SettingsView: View {
                 }
                 .listRowBackground(OmniTheme.graphiteCard)
                 
-                // MARK: - 4. Прямые API-ключи (Google AI Studio & Tavily)
+    }
+
+    @ViewBuilder
+    private var connectionsSection: some View {
                 Section {
-                    SecureField("Gemini API Key (AIza...)", text: $appState.geminiApiKey)
+                    Text("Gemini").font(.subheadline.weight(.semibold))
+                    SecureField("API-ключ Gemini", text: $appState.geminiApiKey)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .focused($focusedField, equals: .geminiKey)
                     
-                    SecureField("Tavily Search API Key (tvly-...)", text: $appState.tavilyApiKey)
+                    Text("Tavily").font(.subheadline.weight(.semibold))
+                    SecureField("API-ключ Tavily", text: $appState.tavilyApiKey)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .focused($focusedField, equals: .tavilyKey)
@@ -270,7 +355,7 @@ struct SettingsView: View {
                     } label: {
                         HStack {
                             Label(
-                                keychainSavedBanner ? "Ключи надёжно сохранены в Keychain" : "Сохранить и проверить ключи",
+                                keychainSavedBanner ? "Настройки сохранены" : "Сохранить ключи",
                                 systemImage: keychainSavedBanner ? "checkmark.circle.fill" : "checkmark.shield.fill"
                             )
                             .foregroundColor(keychainSavedBanner ? .green : OmniTheme.neonCyan)
@@ -281,7 +366,9 @@ struct SettingsView: View {
                 }
                 .listRowBackground(OmniTheme.graphiteCard)
                 
-                // MARK: - 5. Актуальные модели Google (ListModels)
+    }
+
+    private var modelsSection: some View {
                 Section {
                     Button {
                         focusedField = nil
@@ -340,37 +427,7 @@ struct SettingsView: View {
                     Text("Нажми «Обновить список моделей с сервера», чтобы автоматически загрузить все модели, доступные твоему API-ключу.")
                 }
                 .listRowBackground(OmniTheme.graphiteCard)
-            }
-            .scrollContentBackground(.hidden)
-            .background(OmniTheme.oledBlack.ignoresSafeArea())
-            .scrollDismissesKeyboard(.interactively)
-            .navigationTitle("Настройки")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Закрыть") {
-                        HapticSoundService.shared.tap()
-                        dismiss()
-                    }
-                }
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button("Готово") {
-                        let wasORKey = (focusedField == .openRouterKey)
-                        focusedField = nil
-                        if wasORKey {
-                            Task {
-                                await appState.saveAndVerifySettings()
-                            }
-                        } else {
-                            appState.saveSettings()
-                        }
-                    }
-                }
-            }
-        }
     }
-    
     @ViewBuilder
     private var openRouterKeyStatusView: some View {
         if let info = appState.openRouterKeyInfo {
@@ -474,12 +531,14 @@ struct SettingsView: View {
                 appState.saveSettings()
             }
             
+            DisclosureGroup("ID модели") {
             TextField(placeholder, text: selection)
                 .font(.caption2)
                 .foregroundColor(.secondary)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .focused($focusedField, equals: field)
+            }
         }
     }
     
@@ -502,7 +561,7 @@ struct SettingsView: View {
         
         Picker(title, selection: selection) {
             ForEach(effectiveList, id: \.self) { model in
-                Text(useBrandFormatter ? ModelBrandFormatter.format(model).fullDisplayName : model)
+                Label(ModelBrandFormatter.format(model).fullDisplayName, systemImage: ModelBrandFormatter.format(model).iconSystemName)
                     .tag(model)
             }
         }
@@ -510,11 +569,13 @@ struct SettingsView: View {
             appState.saveSettings()
         }
         
+        DisclosureGroup("ID модели") {
         TextField(placeholder, text: selection)
             .font(.caption)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .focused($focusedField, equals: field)
+        }
     }
     
     private func isPositiveStatus(_ message: String) -> Bool {
