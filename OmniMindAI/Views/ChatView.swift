@@ -543,7 +543,7 @@ private struct ChatTopBarView: View {
     }
 }
 
-// MARK: - Пустой OLED-экран с дышащим Metal-логотипом и приветствием
+// MARK: - Пустой OLED-экран с дышащим логотипом и приветствием
 private struct ChatEmptyStateView: View {
     let userName: String
     let selectedMode: AIMode
@@ -1480,7 +1480,7 @@ struct MessageBubbleView: View {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .stroke(OmniTheme.subtleNeonBorder.opacity(0.65), lineWidth: 0.9)
+                    .stroke(OmniTheme.subtleNeonBorder, lineWidth: 0.9)
             )
         }
     }
