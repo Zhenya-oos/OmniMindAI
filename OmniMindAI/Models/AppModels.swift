@@ -411,7 +411,7 @@ struct ModelBrandInfo: Hashable {
         if vendorName.isEmpty || shortModelName.lowercased().hasPrefix(vendorName.lowercased()) {
             return shortModelName
         }
-        return "\(vendorName) \(shortModelName)"
+        return shortModelName
     }
 }
 
@@ -462,6 +462,7 @@ enum ModelBrandFormatter {
             "a3b", "a22b"
         ]
         
+        modelSlug = modelSlug.replacingOccurrences(of: #"(?i)[-_ ](?:i?q[0-9]+(?:[-_][a-z0-9]+)*|bf16|fp16|fp8)$"#, with: "", options: .regularExpression)
         let rawTokens = modelSlug
             .replacingOccurrences(of: "_", with: "-")
             .split(separator: "-")
@@ -498,7 +499,11 @@ enum ModelBrandFormatter {
             }
         }
         
-        let cleanModelName = formattedWords.isEmpty ? modelSlug : formattedWords.joined(separator: " ")
+        var cleanModelName = formattedWords.isEmpty ? modelSlug : formattedWords.joined(separator: " ")
+        cleanModelName = cleanModelName.replacingOccurrences(of: #"(?i)\s+generate\s+\d{3}$"#, with: "", options: .regularExpression)
+        if cleanModelName.lowercased().contains("ministral") {
+            cleanModelName = cleanModelName.replacingOccurrences(of: #"(?i)^(?:mistral )?ministral 3 (\d+B)(?:.*)$"#, with: "Ministral $1", options: .regularExpression)
+        }
         let brand = vendorStyle(for: providerRaw, isCloudFallback: hasCloudPrefix)
         
         return ModelBrandInfo(
@@ -511,7 +516,7 @@ enum ModelBrandFormatter {
     }
     
     private static func detectVendorFromSlug(_ lower: String, isLocal: Bool) -> String {
-        if lower.contains("gemini") || lower.contains("gemma") { return "google" }
+        if lower.contains("gemini") || lower.contains("gemma") || lower.contains("imagen") || lower.contains("veo") { return "google" }
         if lower.contains("llama") { return "meta-llama" }
         if lower.contains("qwen") { return "qwen" }
         if lower.contains("nemotron") { return "nvidia" }
