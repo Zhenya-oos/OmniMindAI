@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 
 struct LocalModelsView: View {
     @ObservedObject private var llmService = LocalLLMService.shared
+    @Environment(\.dismiss) private var dismiss
     
     @State private var hardware = DeviceHardwareInfo.current()
     @State private var downloadedFiles: [String] = []
@@ -32,8 +33,8 @@ struct LocalModelsView: View {
                                     .font(.caption)
                                     .foregroundColor(.secondary)
                                 Text(humanReadableGGUFName(activeName))
-                                    .font(.subheadline)
-                                    .fontWeight(.semibold)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundColor(.white)
                             }
                         }
                     } else {
@@ -52,21 +53,22 @@ struct LocalModelsView: View {
                             icon: "memorychip",
                             title: hardware.formattedRAM,
                             subtitle: hardware.formattedRAMBudget,
-                            color: .purple
+                            color: OmniTheme.neonViolet
                         )
                         HardwareMetricPill(
                             icon: "internaldrive",
                             title: hardware.formattedFreeDisk,
                             subtitle: "свободно на диске",
-                            color: hardware.freeDiskGB < 3.0 ? .red : .blue
+                            color: hardware.freeDiskGB < 3.0 ? .red : OmniTheme.neonCyan
                         )
                     }
                     .padding(.vertical, 2)
                 } header: {
                     Text("Состояние движка и железо iPhone")
                 }
+                .listRowBackground(OmniTheme.graphiteCard)
                 
-                // MARK: - 2. Прогресс текущей загрузки (Подключение / Скачивание / Проверка)
+                // MARK: - 2. Прогресс текущей загрузки
                 if llmService.downloadPhase != .idle || llmService.downloadError != nil {
                     Section {
                         if llmService.downloadPhase != .idle {
@@ -74,22 +76,24 @@ struct LocalModelsView: View {
                                 HStack(spacing: 8) {
                                     if llmService.downloadPhase == .connecting || llmService.downloadPhase == .verifying {
                                         ProgressView()
+                                            .tint(OmniTheme.neonCyan)
                                             .scaleEffect(0.8)
                                     }
                                     Text(downloadHeaderTitle)
-                                        .font(.caption)
-                                        .fontWeight(.medium)
+                                        .font(.caption.weight(.medium))
+                                        .foregroundColor(.white)
                                         .lineLimit(1)
                                     Spacer()
                                     if llmService.downloadPhase == .downloading {
                                         Text("\(Int(llmService.downloadProgress * 100))%")
-                                            .font(.caption)
-                                            .monospacedDigit()
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundColor(OmniTheme.neonCyan)
                                     }
                                 }
                                 
                                 if llmService.downloadPhase == .downloading {
                                     ProgressView(value: llmService.downloadProgress)
+                                        .tint(OmniTheme.neonCyan)
                                 }
                                 
                                 HStack {
@@ -137,6 +141,7 @@ struct LocalModelsView: View {
                     } header: {
                         Text("Загрузка файла")
                     }
+                    .listRowBackground(OmniTheme.graphiteCard)
                 }
                 
                 // MARK: - 3. Модели на устройстве + Нативный импорт .gguf
@@ -154,8 +159,8 @@ struct LocalModelsView: View {
                                 HStack(spacing: 10) {
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text(humanReadableGGUFName(fileName))
-                                            .font(.subheadline)
-                                            .fontWeight(.semibold)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundColor(.white)
                                             .lineLimit(1)
                                         
                                         HStack(spacing: 6) {
@@ -170,17 +175,17 @@ struct LocalModelsView: View {
                                     
                                     if llmService.loadedModelName == fileName {
                                         Text("Активна")
-                                            .font(.caption)
-                                            .fontWeight(.semibold)
+                                            .font(.caption.weight(.semibold))
                                             .padding(.horizontal, 10)
                                             .padding(.vertical, 6)
                                             .background(Color.green.opacity(0.18))
                                             .foregroundColor(.green)
                                             .cornerRadius(8)
                                     } else if isLoadingModel && loadingFileName == fileName {
-                                        ProgressView()
+                                        ProgressView().tint(OmniTheme.neonCyan)
                                     } else {
                                         Button("Загрузить") {
+                                            HapticSoundService.shared.tap()
                                             if assessment.level == .impossibleRAM, let warn = assessment.warningMessage {
                                                 pendingRiskyAction = (
                                                     title: "Осторожно: тяжёлая модель",
@@ -192,6 +197,7 @@ struct LocalModelsView: View {
                                             }
                                         }
                                         .buttonStyle(.borderedProminent)
+                                        .tint(OmniTheme.neonIndigo)
                                         .controlSize(.small)
                                         .disabled(isLoadingModel)
                                     }
@@ -218,6 +224,7 @@ struct LocalModelsView: View {
                     }
                     
                     Button {
+                        HapticSoundService.shared.tap()
                         openNativeGGUFPicker()
                     } label: {
                         HStack {
@@ -225,9 +232,10 @@ struct LocalModelsView: View {
                                 isImportingFile ? importProgressText : "Импортировать .gguf из «Файлов»",
                                 systemImage: "folder.badge.plus"
                             )
+                            .foregroundColor(OmniTheme.neonCyan)
                             if isImportingFile {
                                 Spacer()
-                                ProgressView()
+                                ProgressView().tint(OmniTheme.neonCyan)
                             }
                         }
                     }
@@ -237,6 +245,7 @@ struct LocalModelsView: View {
                 } footer: {
                     Text("Нативный выбор без лишнего копирования в ОЗУ (asCopy: false) — безопасно для файлов на несколько гигабайт.")
                 }
+                .listRowBackground(OmniTheme.graphiteCard)
                 
                 // MARK: - 4. Рекомендуемые модели (Gemma 3 + Llama 3.2) и Каталог Hugging Face
                 Section {
@@ -251,13 +260,14 @@ struct LocalModelsView: View {
                             HStack(alignment: .top) {
                                 Text(preset.name)
                                     .font(.headline)
+                                    .foregroundColor(.white)
                                 Spacer()
                                 Text(preset.sizeLabel)
                                     .font(.caption)
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 3)
-                                    .background(Color.blue.opacity(0.15))
-                                    .foregroundColor(.blue)
+                                    .background(OmniTheme.neonCyan.opacity(0.16))
+                                    .foregroundColor(OmniTheme.neonCyan)
                                     .cornerRadius(6)
                             }
                             
@@ -286,6 +296,7 @@ struct LocalModelsView: View {
                                     .padding(.top, 2)
                             } else {
                                 Button {
+                                    HapticSoundService.shared.tap()
                                     requestDownload(
                                         fileName: preset.fileName,
                                         url: preset.downloadURL,
@@ -295,6 +306,7 @@ struct LocalModelsView: View {
                                 } label: {
                                     Label("Скачать модель", systemImage: "arrow.down.circle.fill")
                                         .font(.subheadline)
+                                        .foregroundStyle(OmniTheme.neonHorizontalGradient)
                                 }
                                 .disabled(llmService.downloadPhase != .idle)
                                 .padding(.top, 2)
@@ -304,17 +316,17 @@ struct LocalModelsView: View {
                     }
                     
                     Button {
+                        HapticSoundService.shared.tap()
                         isShowingHFCatalog = true
                     } label: {
                         HStack(spacing: 10) {
                             Image(systemName: "magnifyingglass.circle.fill")
                                 .font(.title2)
-                                .foregroundColor(.orange)
+                                .foregroundStyle(OmniTheme.neonGradient)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Поиск в каталоге Hugging Face")
-                                    .font(.subheadline)
-                                    .fontWeight(.semibold)
-                                    .foregroundColor(.primary)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundColor(.white)
                                 Text("Gemma 3/4, Llama, DeepSeek и тысячи GGUF с проверкой под iPhone")
                                     .font(.caption)
                                     .foregroundColor(.secondary)
@@ -329,8 +341,20 @@ struct LocalModelsView: View {
                 } header: {
                     Text("Рекомендуемые модели и каталог")
                 }
+                .listRowBackground(OmniTheme.graphiteCard)
             }
+            .scrollContentBackground(.hidden)
+            .background(OmniTheme.oledBlack.ignoresSafeArea())
             .navigationTitle("Локальные модели")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Закрыть") {
+                        HapticSoundService.shared.tap()
+                        dismiss()
+                    }
+                }
+            }
             .onAppear {
                 refreshFilesList()
                 hardware = DeviceHardwareInfo.current()
@@ -346,6 +370,7 @@ struct LocalModelsView: View {
                 hardware = DeviceHardwareInfo.current()
             }) {
                 HuggingFaceCatalogSheet(hardware: hardware)
+                    .preferredColorScheme(.dark)
             }
             .onDrop(of: [.fileURL, .item, .data], isTargeted: nil) { providers in
                 guard !isImportingFile, let provider = providers.first else { return false }
@@ -454,7 +479,7 @@ struct LocalModelsView: View {
         llmService.downloadModel(fileName: fileName, downloadURL: url, expectedSizeBytes: sizeBytes)
     }
     
-    // MARK: - Потоковое фоновое копирование .gguf (без Jetsam и без Swift 6 warnings)
+    // MARK: - Потоковое фоновое копирование .gguf
     private func handleIncomingFile(url: URL) {
         guard !isImportingFile else { return }
         
@@ -496,8 +521,10 @@ struct LocalModelsView: View {
                 case .success:
                     refreshFilesList()
                     hardware = DeviceHardwareInfo.current()
+                    HapticSoundService.shared.success()
                     statusAlertMessage = "Модель «\(humanReadableGGUFName(cleanFileName))» успешно добавлена!"
                 case .failure(let error):
+                    HapticSoundService.shared.error()
                     statusAlertMessage = "Не удалось импортировать модель: \(error.localizedDescription)"
                 }
             }
@@ -687,7 +714,9 @@ struct LocalModelsView: View {
         Task {
             do {
                 try await llmService.loadModel(fileName: fileName)
+                HapticSoundService.shared.success()
             } catch {
+                HapticSoundService.shared.error()
                 statusAlertMessage = error.localizedDescription
             }
             isLoadingModel = false
@@ -710,8 +739,8 @@ struct HardwareMetricPill: View {
                 .foregroundColor(color)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
-                    .font(.caption)
-                    .fontWeight(.bold)
+                    .font(.caption.bold())
+                    .foregroundColor(.white)
                     .lineLimit(1)
                 Text(subtitle)
                     .font(.caption2)
@@ -721,8 +750,12 @@ struct HardwareMetricPill: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(color.opacity(0.10))
+        .padding(.vertical, 8)
+        .background(color.opacity(0.12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(color.opacity(0.25), lineWidth: 1)
+        )
         .cornerRadius(10)
     }
 }
@@ -735,18 +768,17 @@ struct HardwareFitBadge: View {
             Image(systemName: level.iconName)
                 .font(.system(size: 9, weight: .bold))
             Text(level.badgeTitle)
-                .font(.caption2)
-                .fontWeight(.semibold)
+                .font(.caption2.weight(.semibold))
         }
         .padding(.horizontal, 7)
         .padding(.vertical, 3)
-        .background(level.color.opacity(0.15))
+        .background(level.color.opacity(0.16))
         .foregroundColor(level.color)
         .clipShape(Capsule())
     }
 }
 
-// MARK: - Шторка поиска и выбора GGUF-моделей из Hugging Face
+// MARK: - Шторка поиска и выбора GGUF-моделей из Hugging Face (OLED)
 struct HuggingFaceCatalogSheet: View {
     let hardware: DeviceHardwareInfo
     
@@ -770,14 +802,15 @@ struct HuggingFaceCatalogSheet: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                // Баннер активной загрузки, чтобы пользователь видел статус прямо в каталоге
                 if llmService.downloadPhase != .idle {
                     HStack(spacing: 8) {
                         ProgressView()
+                            .tint(OmniTheme.neonCyan)
                             .scaleEffect(0.8)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(llmService.downloadPhase.statusTitle)
                                 .font(.caption.bold())
+                                .foregroundColor(.white)
                             if let name = llmService.downloadingFileName {
                                 Text(name)
                                     .font(.caption2)
@@ -789,6 +822,7 @@ struct HuggingFaceCatalogSheet: View {
                         if llmService.downloadPhase == .downloading {
                             Text("\(Int(llmService.downloadProgress * 100))%")
                                 .font(.caption.monospacedDigit())
+                                .foregroundColor(OmniTheme.neonCyan)
                         }
                         Button("Отмена", role: .destructive) {
                             llmService.cancelDownload()
@@ -797,7 +831,7 @@ struct HuggingFaceCatalogSheet: View {
                     }
                     .padding(.horizontal)
                     .padding(.vertical, 8)
-                    .background(Color.blue.opacity(0.10))
+                    .background(OmniTheme.neonCyan.opacity(0.12))
                 }
                 
                 VStack(spacing: 8) {
@@ -806,6 +840,7 @@ struct HuggingFaceCatalogSheet: View {
                             Image(systemName: "magnifyingglass")
                                 .foregroundColor(.secondary)
                             TextField("Поиск GGUF (например Gemma-3 4B, Llama)...", text: $searchQuery)
+                                .foregroundColor(.white)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .submitLabel(.search)
@@ -824,28 +859,31 @@ struct HuggingFaceCatalogSheet: View {
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 8)
-                        .background(Color(.secondarySystemBackground))
-                        .cornerRadius(10)
+                        .oledCard(cornerRadius: 12, elevated: true)
                         
                         Button("Найти") {
                             Task { await performSearch() }
                         }
                         .buttonStyle(.borderedProminent)
+                        .tint(OmniTheme.neonIndigo)
                         .controlSize(.small)
                     }
                     
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             ForEach(quickTags, id: \.self) { tag in
+                                let active = searchQuery.lowercased() == tag.lowercased()
                                 Button(tag) {
+                                    HapticSoundService.shared.select()
                                     searchQuery = tag
                                     Task { await performSearch() }
                                 }
                                 .font(.caption)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(searchQuery.lowercased() == tag.lowercased() ? Color.blue.opacity(0.2) : Color(.secondarySystemBackground))
-                                .foregroundColor(searchQuery.lowercased() == tag.lowercased() ? .blue : .primary)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .background(active ? OmniTheme.neonCyan.opacity(0.20) : OmniTheme.graphiteCard)
+                                .foregroundColor(active ? OmniTheme.neonCyan : .white.opacity(0.85))
+                                .overlay(Capsule().stroke(active ? OmniTheme.neonCyan.opacity(0.6) : OmniTheme.subtleBorder, lineWidth: 1))
                                 .clipShape(Capsule())
                             }
                         }
@@ -854,7 +892,7 @@ struct HuggingFaceCatalogSheet: View {
                     HStack {
                         Image(systemName: "cpu")
                             .font(.caption2)
-                            .foregroundColor(.purple)
+                            .foregroundColor(OmniTheme.neonViolet)
                         Text("\(hardware.formattedRAM) (\(hardware.formattedRAMBudget)) • Свободно \(hardware.formattedFreeDisk)")
                             .font(.caption2)
                             .foregroundColor(.secondary)
@@ -864,11 +902,12 @@ struct HuggingFaceCatalogSheet: View {
                 .padding(.horizontal)
                 .padding(.vertical, 10)
                 
-                Divider()
+                Divider().background(OmniTheme.subtleBorder)
                 
                 if isSearching && repos.isEmpty {
                     Spacer()
                     ProgressView("Ищем GGUF-модели на Hugging Face...")
+                        .tint(OmniTheme.neonCyan)
                     Spacer()
                 } else if let searchError, repos.isEmpty {
                     Spacer()
@@ -897,9 +936,8 @@ struct HuggingFaceCatalogSheet: View {
                                     HStack(alignment: .top, spacing: 10) {
                                         VStack(alignment: .leading, spacing: 4) {
                                             Text(repo.repoName)
-                                                .font(.subheadline)
-                                                .fontWeight(.semibold)
-                                                .foregroundColor(.primary)
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundColor(.white)
                                                 .multilineTextAlignment(.leading)
                                             
                                             HStack(spacing: 10) {
@@ -926,7 +964,7 @@ struct HuggingFaceCatalogSheet: View {
                                 if expandedRepoId == repo.id {
                                     if loadingRepoId == repo.id {
                                         HStack(spacing: 8) {
-                                            ProgressView().scaleEffect(0.8)
+                                            ProgressView().scaleEffect(0.8).tint(OmniTheme.neonCyan)
                                             Text("Загружаем список .gguf файлов...")
                                                 .font(.caption)
                                                 .foregroundColor(.secondary)
@@ -961,11 +999,14 @@ struct HuggingFaceCatalogSheet: View {
                                 }
                             }
                             .padding(.vertical, 4)
+                            .listRowBackground(OmniTheme.graphiteCard)
                         }
                     }
+                    .scrollContentBackground(.hidden)
                     .listStyle(.plain)
                 }
             }
+            .background(OmniTheme.oledBlack.ignoresSafeArea())
             .navigationTitle("Каталог Hugging Face")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1079,17 +1120,16 @@ private struct HFFileRow: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text(file.quantizationBadge)
-                    .font(.caption2)
-                    .fontWeight(.bold)
+                    .font(.caption2.bold())
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
-                    .background(Color.blue.opacity(0.14))
-                    .foregroundColor(.blue)
+                    .background(OmniTheme.neonCyan.opacity(0.16))
+                    .foregroundColor(OmniTheme.neonCyan)
                     .cornerRadius(6)
                 
                 Text(file.formattedSize)
-                    .font(.caption)
-                    .fontWeight(.semibold)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.white)
                 
                 HardwareFitBadge(level: assessment.level)
                 
@@ -1100,11 +1140,12 @@ private struct HFFileRow: View {
                         .foregroundColor(.green)
                 } else {
                     Button {
+                        HapticSoundService.shared.tap()
                         onDownload()
                     } label: {
                         Image(systemName: "arrow.down.circle.fill")
                             .font(.title3)
-                            .foregroundColor(assessment.level == .impossibleDisk || isAnyDownloading ? .gray : .blue)
+                            .foregroundColor(assessment.level == .impossibleDisk || isAnyDownloading ? .gray : OmniTheme.neonCyan)
                     }
                     .buttonStyle(.plain)
                     .disabled(isAnyDownloading)
@@ -1123,8 +1164,7 @@ private struct HFFileRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(9)
-        .background(Color(.secondarySystemBackground))
-        .cornerRadius(10)
+        .padding(10)
+        .oledCard(cornerRadius: 12, elevated: true)
     }
 }
