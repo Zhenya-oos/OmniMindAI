@@ -16,57 +16,96 @@ workflows:
             brew install xcodegen
           fi
 
-      - name: Generate App Icon (1024x1024)
+      - name: Prepare App Icon & In-App Logo Assets
         script: |
           mkdir -p OmniMindAI/Assets.xcassets/AppIcon.appiconset
-          cat << 'EOF' > make_icon.swift
+          mkdir -p OmniMindAI/Assets.xcassets/OmniLogo.imageset
+          cat << 'EOF' > prepare_icon.swift
           import Cocoa
+          import CoreGraphics
 
-          let size = CGSize(width: 1024, height: 1024)
-          let image = NSImage(size: size)
-          image.lockFocus()
+          func saveOpaquePNG(from cgImage: CGImage, size: Int, cropRatio: CGFloat, to path: String) {
+              let minSide = CGFloat(min(cgImage.width, cgImage.height))
+              let cropSide = floor(minSide * cropRatio)
+              let originX = floor((CGFloat(cgImage.width) - cropSide) / 2.0)
+              let originY = floor((CGFloat(cgImage.height) - cropSide) / 2.0)
+              let cropRect = CGRect(x: originX, y: originY, width: cropSide, height: cropSide)
+              let source = cgImage.cropping(to: cropRect) ?? cgImage
 
-          let ctx = NSGraphicsContext.current!.cgContext
+              let colorSpace = CGColorSpaceCreateDeviceRGB()
+              let bitmapInfo = CGImageAlphaInfo.noneSkipLast.rawValue
+              guard let ctx = CGContext(
+                  data: nil,
+                  width: size,
+                  height: size,
+                  bitsPerComponent: 8,
+                  bytesPerRow: 0,
+                  space: colorSpace,
+                  bitmapInfo: bitmapInfo
+              ) else {
+                  fatalError("Failed to create CGContext")
+              }
 
-          // Dark cosmic background gradient (edge-to-edge, no border)
-          let colors = [
-              NSColor(red: 0.04, green: 0.05, blue: 0.11, alpha: 1.0).cgColor,
-              NSColor(red: 0.09, green: 0.13, blue: 0.28, alpha: 1.0).cgColor
-          ] as CFArray
-          let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0.0, 1.0])!
-          ctx.drawLinearGradient(gradient, start: CGPoint(x: 0, y: 1024), end: CGPoint(x: 1024, y: 0), options: [])
+              // Глубокий графитовый фон без альфа-канала (требование iOS AppIcon)
+              ctx.setFillColor(red: 0.055, green: 0.063, blue: 0.082, alpha: 1.0)
+              ctx.fill(CGRect(x: 0, y: 0, width: size, height: size))
+              ctx.interpolationQuality = .high
+              ctx.draw(source, in: CGRect(x: 0, y: 0, width: size, height: size))
 
-          // Outer neon ring
-          ctx.setStrokeColor(NSColor(red: 0.24, green: 0.72, blue: 1.0, alpha: 0.90).cgColor)
-          ctx.setLineWidth(26)
-          ctx.strokeEllipse(in: CGRect(x: 172, y: 172, width: 680, height: 680))
-
-          // Inner glowing ring
-          ctx.setStrokeColor(NSColor(red: 0.58, green: 0.34, blue: 1.0, alpha: 0.92).cgColor)
-          ctx.setLineWidth(14)
-          ctx.strokeEllipse(in: CGRect(x: 245, y: 245, width: 534, height: 534))
-
-          // Center neural core
-          ctx.setFillColor(NSColor(red: 0.34, green: 0.80, blue: 1.0, alpha: 1.0).cgColor)
-          ctx.fillEllipse(in: CGRect(x: 412, y: 412, width: 200, height: 200))
-
-          // Orbital nodes
-          let nodes: [(CGFloat, CGFloat)] = [(512, 852), (512, 172), (172, 512), (852, 512)]
-          ctx.setFillColor(NSColor.white.cgColor)
-          for (nx, ny) in nodes {
-              ctx.fillEllipse(in: CGRect(x: nx - 28, y: ny - 28, width: 56, height: 56))
+              guard let outCG = ctx.makeImage() else {
+                  fatalError("Failed to create output CGImage")
+              }
+              let rep = NSBitmapImageRep(cgImage: outCG)
+              guard let pngData = rep.representation(using: .png, properties: [:]) else {
+                  fatalError("Failed to encode PNG")
+              }
+              try! pngData.write(to: URL(fileURLWithPath: path))
           }
 
-          image.unlockFocus()
-
-          if let tiff = image.tiffRepresentation,
-             let bitmap = NSBitmapImageRep(data: tiff),
-             let pngData = bitmap.representation(using: .png, properties: [:]) {
-              try! pngData.write(to: URL(fileURLWithPath: "OmniMindAI/Assets.xcassets/AppIcon.appiconset/AppIcon.png"))
+          let sourcePath = "OmniMindAI/Resources/AppIcon.png"
+          if let nsImage = NSImage(contentsOfFile: sourcePath),
+             let cgImage = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+              // Вырезаем центральные 65%, чтобы убрать внешние чёрные поля и рамку с исходника
+              saveOpaquePNG(
+                  from: cgImage,
+                  size: 1024,
+                  cropRatio: 0.65,
+                  to: "OmniMindAI/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
+              )
+              saveOpaquePNG(
+                  from: cgImage,
+                  size: 512,
+                  cropRatio: 0.65,
+                  to: "OmniMindAI/Assets.xcassets/OmniLogo.imageset/OmniLogo.png"
+              )
+              print("Prepared custom AppIcon and OmniLogo from \(sourcePath)")
+          } else {
+              // Резервный генератор на случай отсутствия AppIcon.png
+              let size = CGSize(width: 1024, height: 1024)
+              let image = NSImage(size: size)
+              image.lockFocus()
+              let ctx = NSGraphicsContext.current!.cgContext
+              let colors = [
+                  NSColor(red: 0.04, green: 0.05, blue: 0.11, alpha: 1.0).cgColor,
+                  NSColor(red: 0.09, green: 0.13, blue: 0.28, alpha: 1.0).cgColor
+              ] as CFArray
+              let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0.0, 1.0])!
+              ctx.drawLinearGradient(gradient, start: CGPoint(x: 0, y: 1024), end: CGPoint(x: 1024, y: 0), options: [])
+              ctx.setStrokeColor(NSColor(red: 0.24, green: 0.72, blue: 1.0, alpha: 0.90).cgColor)
+              ctx.setLineWidth(26)
+              ctx.strokeEllipse(in: CGRect(x: 172, y: 172, width: 680, height: 680))
+              image.unlockFocus()
+              if let tiff = image.tiffRepresentation,
+                 let bitmap = NSBitmapImageRep(data: tiff),
+                 let pngData = bitmap.representation(using: .png, properties: [:]) {
+                  try! pngData.write(to: URL(fileURLWithPath: "OmniMindAI/Assets.xcassets/AppIcon.appiconset/AppIcon.png"))
+                  try! pngData.write(to: URL(fileURLWithPath: "OmniMindAI/Assets.xcassets/OmniLogo.imageset/OmniLogo.png"))
+              }
+              print("Fallback procedural icon generated")
           }
           EOF
-          swift make_icon.swift
-          rm -f make_icon.swift
+          swift prepare_icon.swift
+          rm -f prepare_icon.swift
 
           cat << 'EOF' > OmniMindAI/Assets.xcassets/Contents.json
           {
@@ -85,6 +124,30 @@ workflows:
                 "idiom" : "universal",
                 "platform" : "ios",
                 "size" : "1024x1024"
+              }
+            ],
+            "info" : {
+              "author" : "xcode",
+              "version" : 1
+            }
+          }
+          EOF
+
+          cat << 'EOF' > OmniMindAI/Assets.xcassets/OmniLogo.imageset/Contents.json
+          {
+            "images" : [
+              {
+                "filename" : "OmniLogo.png",
+                "idiom" : "universal",
+                "scale" : "1x"
+              },
+              {
+                "idiom" : "universal",
+                "scale" : "2x"
+              },
+              {
+                "idiom" : "universal",
+                "scale" : "3x"
               }
             ],
             "info" : {
@@ -118,6 +181,7 @@ workflows:
                 - path: OmniMindAI
                   excludes:
                     - Resources/Info.plist
+                    - Resources/AppIcon.png
                     - "**/Info.plist"
               settings:
                 base:
