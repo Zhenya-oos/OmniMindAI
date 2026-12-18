@@ -7,6 +7,18 @@ struct GeminiAvailableModels {
     let videoModels: [String]
 }
 
+struct GeminiToolFileRequest: Hashable {
+    let format: ExportFileFormat
+    let title: String
+    let markdownContent: String
+    let chatReply: String?
+}
+
+struct GeminiChatResponse {
+    let text: String
+    let fileRequests: [GeminiToolFileRequest]
+}
+
 final class GeminiService {
     static let shared = GeminiService()
     private init() {}
@@ -26,7 +38,7 @@ final class GeminiService {
         let (data, response) = try await URLSession.shared.data(from: url)
         if let httpResponse = response as? HTTPURLResponse, !(200...299).contains(httpResponse.statusCode) {
             let errorText = String(data: data, encoding: .utf8) ?? "HTTP \(httpResponse.statusCode)"
-            throw NSError(domain: "GeminiService", code: httpResponse.statusCode, userInfo: [NSLocalizedDescriptionKey: errorText])
+            throw NSError(domain: "HTTP", code: httpResponse.statusCode, userInfo: [NSLocalizedDescriptionKey: errorText])
         }
         
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -70,15 +82,17 @@ final class GeminiService {
         )
     }
     
-    // MARK: - 2. Генерация ответа с полной памятью диалога, вложениями и профилем пользователя
-    func generateChatResponse(
+    // MARK: - 2. Генерация ответа с Function Calling (create_office_file)
+    func generateChatResponseWithTools(
         messages: [ChatMessage],
         model: String,
         apiKey: String,
         userProfile: String,
         searchContext: String? = nil,
-        extraSystemPrompt: String? = nil
-    ) async throws -> String {
+        extraSystemPrompt: String? = nil,
+        enableFileTool: Bool = true,
+        forceFileTool: Bool = false
+    ) async throws -> GeminiChatResponse {
         guard !apiKey.isEmpty else {
             throw NSError(domain: "GeminiService", code: 401, userInfo: [NSLocalizedDescriptionKey: "Добавьте Gemini API Key во вкладке Настройки."])
         }
@@ -88,17 +102,74 @@ final class GeminiService {
             throw URLError(.badURL)
         }
         
-        // Собираем системную инструкцию (долгосрочная память + роль агента при консилиуме)
         var systemParts: [String] = []
         let trimmedProfile = userProfile.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedProfile.isEmpty {
             systemParts.append("Постоянная информация о пользователе (учитывай это в ответах):\n\(trimmedProfile)")
         }
+        if enableFileTool {
+            systemParts.append("""
+            У тебя есть встроенный инструмент create_office_file для создания настоящих файлов Word (.docx), Excel (.xlsx) и PDF (.pdf) прямо на iPhone пользователя.
+            НИКОГДА не говори пользователю, что ты не умеешь создавать файлы, .docx, .xlsx, .pdf или кнопки скачивания.
+            Когда пользователь просит создать, оформить, выгрузить или сохранить документ/таблицу/отчёт в формате Word, Excel или PDF — обязательно вызови инструмент create_office_file и передай туда полное структурированное содержимое в Markdown.
+            """)
+        }
         if let extra = extraSystemPrompt, !extra.isEmpty {
             systemParts.append(extra)
         }
         
-        // Преобразуем всю историю текущего чата в формат Gemini API
+        let contents = buildContents(from: messages, searchContext: searchContext)
+        
+        let payloadWithTools = buildRequestBody(
+            contents: contents,
+            systemParts: systemParts,
+            includeFileTool: enableFileTool,
+            forceFileTool: forceFileTool
+        )
+        
+        do {
+            let data = try await sendGenerateRequest(url: url, body: payloadWithTools)
+            return try parseGenerateResponse(data: data)
+        } catch {
+            // Запасной вариант: если конкретная экспериментальная модель не поддерживает tools (HTTP 400) — повторяем без tools
+            let nsErr = error as NSError
+            if enableFileTool && nsErr.code == 400 {
+                let fallbackBody = buildRequestBody(
+                    contents: contents,
+                    systemParts: systemParts,
+                    includeFileTool: false,
+                    forceFileTool: false
+                )
+                let data = try await sendGenerateRequest(url: url, body: fallbackBody)
+                return try parseGenerateResponse(data: data)
+            }
+            throw error
+        }
+    }
+    
+    // Обратно совместимая обёртка для простых вызовов (Консилиум и т. д.)
+    func generateChatResponse(
+        messages: [ChatMessage],
+        model: String,
+        apiKey: String,
+        userProfile: String,
+        searchContext: String? = nil,
+        extraSystemPrompt: String? = nil
+    ) async throws -> String {
+        let result = try await generateChatResponseWithTools(
+            messages: messages,
+            model: model,
+            apiKey: apiKey,
+            userProfile: userProfile,
+            searchContext: searchContext,
+            extraSystemPrompt: extraSystemPrompt,
+            enableFileTool: false,
+            forceFileTool: false
+        )
+        return result.text
+    }
+    
+    private func buildContents(from messages: [ChatMessage], searchContext: String?) -> [[String: Any]] {
         var contents: [[String: Any]] = []
         let validMessages = messages.filter { $0.role != .system }
         
@@ -106,7 +177,6 @@ final class GeminiService {
             let apiRole = (msg.role == .user) ? "user" : "model"
             var parts: [[String: Any]] = []
             
-            // Добавляем вложения (Фото, PDF, текстовые файлы)
             if let attachments = msg.attachments {
                 for attachment in attachments {
                     if let base64 = attachment.base64Data, !base64.isEmpty {
@@ -125,9 +195,8 @@ final class GeminiService {
             }
             
             var messageText = msg.content
-            // К последнему сообщению пользователя приклеиваем результаты живого поиска Tavily, если он включён
             if index == validMessages.count - 1, msg.role == .user, let searchContext = searchContext, !searchContext.isEmpty {
-                messageText += "\n\n[Актуальные данные из интернета (Tavily Search)]:\n\(searchContext)\n\nИспользуй эти свежие данные в ответе и ссылайся на факты из них."
+                messageText += "\n\n[Актуальные данные из интернета (Tavily Search)]:\n\(searchContext)\n\nИспользуй эти свежие данные только если они напрямую относятся к запросу пользователя. Если они нерелевантны — полностью игнорируй их."
             }
             
             if !messageText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -135,7 +204,6 @@ final class GeminiService {
             }
             
             if !parts.isEmpty {
-                // Gemini требует чередования ролей user / model; если идут подряд две одинаковые роли, объединяем parts
                 if let lastRole = contents.last?["role"] as? String, lastRole == apiRole,
                    var lastParts = contents.last?["parts"] as? [[String: Any]] {
                     lastParts.append(contentsOf: parts)
@@ -148,7 +216,15 @@ final class GeminiService {
                 }
             }
         }
-        
+        return contents
+    }
+    
+    private func buildRequestBody(
+        contents: [[String: Any]],
+        systemParts: [String],
+        includeFileTool: Bool,
+        forceFileTool: Bool
+    ) -> [String: Any] {
         var body: [String: Any] = [
             "contents": contents,
             "generationConfig": [
@@ -165,6 +241,59 @@ final class GeminiService {
             ]
         }
         
+        if includeFileTool {
+            let createOfficeFileDecl: [String: Any] = [
+                "name": "create_office_file",
+                "description": "Создаёт реальный офисный файл (.docx, .xlsx или .pdf) на iPhone пользователя и прикрепляет карточку скачивания прямо в чат.",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "format": [
+                            "type": "STRING",
+                            "enum": ["docx", "xlsx", "pdf"],
+                            "description": "Формат файла: docx (Word), xlsx (Excel) или pdf (PDF)."
+                        ],
+                        "title": [
+                            "type": "STRING",
+                            "description": "Короткое понятное название документа (2–5 слов, без расширения)."
+                        ],
+                        "markdown_content": [
+                            "type": "STRING",
+                            "description": "Полное содержимое файла в Markdown: заголовки #, ##, списки, а для Excel/таблиц — чёткие Markdown-таблицы."
+                        ],
+                        "chat_reply": [
+                            "type": "STRING",
+                            "description": "Краткое дружелюбное сообщение пользователю в чат о том, что файл готов и что в нём находится."
+                        ]
+                    ],
+                    "required": ["format", "title", "markdown_content", "chat_reply"]
+                ]
+            ]
+            
+            body["tools"] = [
+                ["functionDeclarations": [createOfficeFileDecl]]
+            ]
+            
+            if forceFileTool {
+                body["toolConfig"] = [
+                    "functionCallingConfig": [
+                        "mode": "ANY",
+                        "allowedFunctionNames": ["create_office_file"]
+                    ]
+                ]
+            } else {
+                body["toolConfig"] = [
+                    "functionCallingConfig": [
+                        "mode": "AUTO"
+                    ]
+                ]
+            }
+        }
+        
+        return body
+    }
+    
+    private func sendGenerateRequest(url: URL, body: [String: Any]) async throws -> Data {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -172,12 +301,14 @@ final class GeminiService {
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         
         let (data, response) = try await URLSession.shared.data(for: request)
-        
         if let httpResponse = response as? HTTPURLResponse, !(200...299).contains(httpResponse.statusCode) {
             let errorText = String(data: data, encoding: .utf8) ?? "Ошибка HTTP \(httpResponse.statusCode)"
-            throw NSError(domain: "GeminiService", code: httpResponse.statusCode, userInfo: [NSLocalizedDescriptionKey: errorText])
+            throw NSError(domain: "HTTP", code: httpResponse.statusCode, userInfo: [NSLocalizedDescriptionKey: errorText])
         }
-        
+        return data
+    }
+    
+    private func parseGenerateResponse(data: Data) throws -> GeminiChatResponse {
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let candidates = json["candidates"] as? [[String: Any]],
               let firstCandidate = candidates.first,
@@ -187,11 +318,49 @@ final class GeminiService {
             throw NSError(domain: "GeminiService", code: 500, userInfo: [NSLocalizedDescriptionKey: raw])
         }
         
-        let replyText = parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
-        return replyText.isEmpty ? "Модель вернула пустой ответ." : replyText
+        var textChunks: [String] = []
+        var fileRequests: [GeminiToolFileRequest] = []
+        
+        for part in parts {
+            if let t = part["text"] as? String, !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                textChunks.append(t)
+            }
+            if let fnCall = part["functionCall"] as? [String: Any],
+               let name = fnCall["name"] as? String,
+               name == "create_office_file",
+               let args = fnCall["args"] as? [String: Any] {
+                let rawFmt = (args["format"] as? String ?? "docx").lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+                let format = ExportFileFormat(rawValue: rawFmt) ?? .docx
+                let title = (args["title"] as? String ?? "Документ").trimmingCharacters(in: .whitespacesAndNewlines)
+                let md = (args["markdown_content"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let chatReply = (args["chat_reply"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !md.isEmpty {
+                    fileRequests.append(GeminiToolFileRequest(
+                        format: format,
+                        title: title.isEmpty ? "OmniMind Документ" : title,
+                        markdownContent: md,
+                        chatReply: chatReply
+                    ))
+                }
+            }
+        }
+        
+        var combinedText = textChunks.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        if combinedText.isEmpty, let firstFile = fileRequests.first {
+            if let customReply = firstFile.chatReply, !customReply.isEmpty {
+                combinedText = customReply
+            } else {
+                combinedText = "Готово! Файл «\(firstFile.title)» (\(firstFile.format.shortBadge)) создан и доступен для скачивания ниже."
+            }
+        }
+        
+        return GeminiChatResponse(
+            text: combinedText.isEmpty ? "Модель вернула пустой ответ." : combinedText,
+            fileRequests: fileRequests
+        )
     }
     
-    // MARK: - 3. Генерация изображений (поддерживает и Imagen :predict, и Gemini Image :generateContent)
+    // MARK: - 3. Генерация изображений (Imagen :predict + Gemini Image :generateContent)
     func generateImage(prompt: String, aspectRatio: String, model: String, apiKey: String) async throws -> UIImage {
         guard !apiKey.isEmpty else {
             throw NSError(domain: "GeminiService", code: 401, userInfo: [NSLocalizedDescriptionKey: "Добавьте Gemini API Key во вкладке Настройки."])
@@ -199,7 +368,6 @@ final class GeminiService {
         
         let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "models/", with: "")
         
-        // Вариант А: если выбрана модель семейства Gemini (например, gemini-2.5-flash-image / gemini-2.0-flash-exp-image-generation)
         if cleanModel.lowercased().contains("gemini") {
             guard let url = URL(string: "\(baseURL)/models/\(cleanModel):generateContent?key=\(apiKey)") else {
                 throw URLError(.badURL)
@@ -223,7 +391,7 @@ final class GeminiService {
             let (data, response) = try await URLSession.shared.data(for: request)
             if let httpResponse = response as? HTTPURLResponse, !(200...299).contains(httpResponse.statusCode) {
                 let errorText = String(data: data, encoding: .utf8) ?? "Ошибка HTTP \(httpResponse.statusCode)"
-                throw NSError(domain: "GeminiService", code: httpResponse.statusCode, userInfo: [NSLocalizedDescriptionKey: errorText])
+                throw NSError(domain: "HTTP", code: httpResponse.statusCode, userInfo: [NSLocalizedDescriptionKey: errorText])
             }
             
             if let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -243,7 +411,6 @@ final class GeminiService {
             throw NSError(domain: "GeminiService", code: 500, userInfo: [NSLocalizedDescriptionKey: raw])
         }
         
-        // Вариант Б: классический Imagen (:predict)
         guard let url = URL(string: "\(baseURL)/models/\(cleanModel):predict?key=\(apiKey)") else {
             throw URLError(.badURL)
         }
@@ -267,7 +434,7 @@ final class GeminiService {
         let (data, response) = try await URLSession.shared.data(for: request)
         if let httpResponse = response as? HTTPURLResponse, !(200...299).contains(httpResponse.statusCode) {
             let errorText = String(data: data, encoding: .utf8) ?? "Ошибка HTTP \(httpResponse.statusCode)"
-            throw NSError(domain: "GeminiService", code: httpResponse.statusCode, userInfo: [NSLocalizedDescriptionKey: errorText])
+            throw NSError(domain: "HTTP", code: httpResponse.statusCode, userInfo: [NSLocalizedDescriptionKey: errorText])
         }
         
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -311,7 +478,7 @@ final class GeminiService {
         let (data, response) = try await URLSession.shared.data(for: request)
         if let httpResponse = response as? HTTPURLResponse, !(200...299).contains(httpResponse.statusCode) {
             let errorText = String(data: data, encoding: .utf8) ?? "Ошибка HTTP \(httpResponse.statusCode)"
-            throw NSError(domain: "GeminiService", code: httpResponse.statusCode, userInfo: [NSLocalizedDescriptionKey: errorText])
+            throw NSError(domain: "HTTP", code: httpResponse.statusCode, userInfo: [NSLocalizedDescriptionKey: errorText])
         }
         
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -320,7 +487,6 @@ final class GeminiService {
             throw NSError(domain: "GeminiService", code: 500, userInfo: [NSLocalizedDescriptionKey: raw])
         }
         
-        // Ожидание завершения рендеринга (до 3 минут)
         for _ in 0..<36 {
             try await Task.sleep(nanoseconds: 5_000_000_000)
             guard let pollURL = URL(string: "\(baseURL)/\(operationName)?key=\(apiKey)") else { continue }
