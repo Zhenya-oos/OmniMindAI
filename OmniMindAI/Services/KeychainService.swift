@@ -20,9 +20,13 @@ final class KeychainService {
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrAccount as String: key.rawValue
         ]
-        SecItemDelete(query as CFDictionary)
-        
-        guard !value.isEmpty else { return }
+        guard !value.isEmpty else {
+            SecItemDelete(query as CFDictionary)
+            return
+        }
+        if read(for: key) == value { return }
+        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        guard status == errSecItemNotFound else { return }
         
         var addQuery = query
         addQuery[kSecValueData as String] = data

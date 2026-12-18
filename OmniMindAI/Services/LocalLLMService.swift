@@ -177,6 +177,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
     @Published var loadedModelName: String?
     @Published var loadedModelArchitecture: String?
     @Published var isGenerating: Bool = false
+    private var isLoadingModel = false
     
     private var llm: LLM?
     private var activeSystemSignature: String?
@@ -536,14 +537,14 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         let lowerName = fileName.lowercased()
         let lowerArch = (architecture ?? "").lowercased()
         if lowerArch.contains("mistral3") || lowerName.contains("ministral") || lowerName.contains("mistral-3") {
-            return (40, 0.90, 0.25)
+            return (30, 0.85, 0.20)
         }
         return (40, 0.92, 0.45)
     }
     
     // MARK: - Загрузка в ОЗУ с диагностикой llama.cpp и заголовка GGUF
     func loadModel(fileName: String) async throws {
-        guard !isGenerating else {
+        guard !isGenerating, !isLoadingModel else {
             throw NSError(domain: "LocalLLM", code: 409, userInfo: [NSLocalizedDescriptionKey: "Дождитесь завершения текущего ответа модели."])
         }
         let url = modelsDirectory.appendingPathComponent(fileName)
@@ -551,6 +552,8 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
             throw NSError(domain: "LocalLLM", code: 404, userInfo: [NSLocalizedDescriptionKey: "Файл модели не найден на диске."])
         }
         
+        isLoadingModel = true
+        defer { isLoadingModel = false }
         unloadModel()
         
         let headerInfo = await Task.detached(priority: .userInitiated) {
@@ -622,12 +625,14 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
             throw NSError(domain: "LocalLLM", code: 429, userInfo: [NSLocalizedDescriptionKey: "Локальная модель ещё формирует предыдущий ответ. Подождите пару секунд."])
         }
         
-        isGenerating = true
-        defer { isGenerating = false }
-        
         if llm == nil {
             await autoLoadLastModelIfNeeded()
         }
+        guard !isGenerating else {
+            throw NSError(domain: "LocalLLM", code: 429, userInfo: [NSLocalizedDescriptionKey: "Модель занята."])
+        }
+        isGenerating = true
+        defer { isGenerating = false }
         guard let activeFileName = loadedModelName else {
             throw NSError(domain: "LocalLLM", code: 400, userInfo: [NSLocalizedDescriptionKey: "Локальная модель не загружена. Откройте раздел «Локальные модели» и нажмите «Загрузить»."])
         }
@@ -643,7 +648,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         let currentDateString = formatter.string(from: Date())
         
         var systemText = """
-        Ты — полезный ИИ-ассистент OmniMind AI на iPhone. Отвечай естественно, грамотно и по делу на языке пользователя.
+        Ты — OmniMind AI. Отвечай кратко, ясно и на языке пользователя. Не выдумывай факты.
         Справочно: сегодня \(currentDateString) (упоминай дату только если пользователь сам о ней спрашивает).
         """
         

@@ -26,7 +26,6 @@ final class TavilyService {
     private init() {}
 
     struct TavilyRequest: Encodable {
-        let api_key: String
         let query: String
         let search_depth: String
         let include_answer: Bool
@@ -92,14 +91,14 @@ final class TavilyService {
             return ("", [])
         }
 
-        let url = URL(string: "[https://api.tavily.com/search](https://api.tavily.com/search)")!
+        let url = URL(string: "https://api.tavily.com/search")!
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.timeoutInterval = 18
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = 25
 
         let body = TavilyRequest(
-            api_key: apiKey,
             query: query,
             search_depth: depth.rawValue,
             include_answer: true,
@@ -112,7 +111,7 @@ final class TavilyService {
             throw NSError(domain: "Tavily", code: 500, userInfo: [NSLocalizedDescriptionKey: "Нет ответа от Tavily API"])
         }
         guard (200...299).contains(httpResponse.statusCode) else {
-            let errText = String(data: data, encoding: .utf8) ?? "Ошибка Tavily API (HTTP \(httpResponse.statusCode))"
+            let errText = "Ошибка Tavily API (HTTP \(httpResponse.statusCode))"
             throw NSError(domain: "HTTP", code: httpResponse.statusCode, userInfo: [NSLocalizedDescriptionKey: errText])
         }
 

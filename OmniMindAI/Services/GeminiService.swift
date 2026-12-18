@@ -31,21 +31,30 @@ final class GeminiService {
             throw NSError(domain: "GeminiService", code: 401, userInfo: [NSLocalizedDescriptionKey: "Не указан Gemini API Key"])
         }
         
-        guard let url = URL(string: "\(baseURL)/models?key=\(apiKey)&pageSize=100") else {
-            throw URLError(.badURL)
-        }
-        
-        let (data, response) = try await URLSession.shared.data(from: url)
-        if let httpResponse = response as? HTTPURLResponse, !(200...299).contains(httpResponse.statusCode) {
-            let errorText = String(data: data, encoding: .utf8) ?? "HTTP \(httpResponse.statusCode)"
-            throw NSError(domain: "HTTP", code: httpResponse.statusCode, userInfo: [NSLocalizedDescriptionKey: errorText])
-        }
-        
-        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let modelsArray = json["models"] as? [[String: Any]] else {
-            throw NSError(domain: "GeminiService", code: 500, userInfo: [NSLocalizedDescriptionKey: "Не удалось разобрать список моделей"])
-        }
-        
+        var modelsArray: [[String: Any]] = []
+        var pageToken: String? = nil
+        var seenTokens = Set<String>()
+        repeat {
+            guard var components = URLComponents(string: "\(baseURL)/models") else { throw URLError(.badURL) }
+            var items = [URLQueryItem(name: "pageSize", value: "100")]
+            if let pageToken { items.append(URLQueryItem(name: "pageToken", value: pageToken)) }
+            components.queryItems = items
+            guard let url = components.url else { throw URLError(.badURL) }
+            var request = URLRequest(url: url)
+            request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
+            request.timeoutInterval = 30
+            let (data, response) = try await URLSession.shared.data(for: request)
+            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                throw NSError(domain: "HTTP", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Google API: HTTP \(http.statusCode)"])
+            }
+            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw URLError(.cannotParseResponse)
+            }
+            modelsArray.append(contentsOf: json["models"] as? [[String: Any]] ?? [])
+            pageToken = json["nextPageToken"] as? String
+            if let token = pageToken, !seenTokens.insert(token).inserted { throw URLError(.cannotParseResponse) }
+        } while pageToken?.isEmpty == false
+
         var textModels: [String] = []
         var imageModels: [String] = []
         var videoModels: [String] = []
@@ -65,20 +74,10 @@ final class GeminiService {
             }
         }
         
-        if textModels.isEmpty {
-            textModels = ["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-pro"]
-        }
-        if imageModels.isEmpty {
-            imageModels = ["imagen-3.0-generate-002", "gemini-2.5-flash-image"]
-        }
-        if videoModels.isEmpty {
-            videoModels = ["veo-2.0-generate-001"]
-        }
-        
         return GeminiAvailableModels(
-            textModels: textModels.sorted(by: >),
-            imageModels: imageModels.sorted(by: >),
-            videoModels: videoModels.sorted(by: >)
+            textModels: Set(textModels).sorted(by: >),
+            imageModels: Set(imageModels).sorted(by: >),
+            videoModels: Set(videoModels).sorted(by: >)
         )
     }
     

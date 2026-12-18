@@ -248,7 +248,7 @@ final class HuggingFaceCatalogService {
     }
     
     func searchGGUFRepos(query: String, limit: Int = 25) async throws -> [HFModelRepo] {
-        var components = URLComponents(string: "[https://huggingface.co/api/models](https://huggingface.co/api/models)")!
+        var components = URLComponents(string: "https://huggingface.co/api/models")!
         var items: [URLQueryItem] = [
             URLQueryItem(name: "filter", value: "gguf"),
             URLQueryItem(name: "sort", value: "downloads"),
@@ -286,7 +286,7 @@ final class HuggingFaceCatalogService {
     }
     
     func fetchGGUFFiles(repoId: String) async throws -> [HFGGUFFile] {
-        guard let url = URL(string: "[https://huggingface.co/api/models/](https://huggingface.co/api/models/)\(repoId)/tree/main?recursive=true") else {
+        guard let url = URL(string: "https://huggingface.co/api/models/\(repoId)/tree/main?recursive=true") else {
             throw URLError(.badURL)
         }
         
@@ -323,7 +323,7 @@ final class HuggingFaceCatalogService {
                 }
                 .joined(separator: "/")
             
-            let downloadURL = "[https://huggingface.co/](https://huggingface.co/)\(repoId)/resolve/main/\(encodedPath)?download=true"
+            let downloadURL = "https://huggingface.co/\(repoId)/resolve/main/\(encodedPath)?download=true"
             return HFGGUFFile(
                 repoId: repoId,
                 path: entry.path,
