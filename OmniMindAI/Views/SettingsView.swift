@@ -2,10 +2,13 @@ import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject var appState: AppViewModel
+    @ObservedObject private var feedback = HapticSoundService.shared
+    @Environment(\.dismiss) private var dismiss
     @FocusState private var focusedField: Field?
     @State private var keychainSavedBanner: Bool = false
     
     enum Field: Hashable {
+        case displayName
         case geminiKey
         case tavilyKey
         case openRouterKey
@@ -21,7 +24,44 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                // MARK: - 1. Долгосрочная память о пользователе
+                // MARK: - 1. Персонализация, язык и отклик (v2.0)
+                Section {
+                    HStack {
+                        Text("Твоё имя")
+                            .foregroundColor(.white.opacity(0.85))
+                        Spacer()
+                        TextField("Женя", text: $appState.userDisplayName)
+                            .multilineTextAlignment(.trailing)
+                            .foregroundColor(.white)
+                            .focused($focusedField, equals: .displayName)
+                    }
+                    
+                    Picker("Язык интерфейса", selection: $appState.appLanguage) {
+                        ForEach(AppLanguage.allCases) { lang in
+                            Text(lang.displayName).tag(lang)
+                        }
+                    }
+                    .onChange(of: appState.appLanguage) { _, _ in
+                        HapticSoundService.shared.select()
+                    }
+                    
+                    Toggle(isOn: $feedback.isHapticsEnabled) {
+                        Label("Тактильный отклик (Haptics)", systemImage: "iphone.radiowaves.left.and.right")
+                    }
+                    .tint(OmniTheme.neonCyan)
+                    
+                    Toggle(isOn: $feedback.isSoundEnabled) {
+                        Label("Звуки интерфейса", systemImage: "speaker.wave.2")
+                    }
+                    .tint(OmniTheme.neonCyan)
+                } header: {
+                    Label("Интерфейс и персонализация", systemImage: "sparkles")
+                } footer: {
+                    Text("Имя отображается в приветствии на пустом экране. Язык применяется сразу ко всему приложению и голосовому вводу.")
+                }
+                .listRowBackground(OmniTheme.graphiteCard)
+                
+                // MARK: - 2. Долгосрочная память о пользователе
                 Section {
                     ZStack(alignment: .topLeading) {
                         if appState.userProfile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -56,8 +96,9 @@ struct SettingsView: View {
                 } footer: {
                     Text("Эта информация передаётся в каждый диалог (включая облачные модели и Консилиум) и сохраняется при создании нового чата.")
                 }
+                .listRowBackground(OmniTheme.graphiteCard)
                 
-                // MARK: - 2. OpenRouter (OAuth, проверка /api/v1/key и Настройка Консилиума)
+                // MARK: - 3. OpenRouter (OAuth, проверка /api/v1/key и Консилиум)
                 Section {
                     let hasORKey = !appState.openRouterApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     
@@ -71,11 +112,13 @@ struct SettingsView: View {
                             HStack {
                                 if appState.isConnectingOpenRouter {
                                     ProgressView()
+                                        .tint(OmniTheme.neonCyan)
                                         .padding(.trailing, 6)
                                     Text("Подключение OpenRouter...")
                                 } else {
                                     Label("Войти через OpenRouter (1 клик)", systemImage: "person.badge.key.fill")
                                         .fontWeight(.semibold)
+                                        .foregroundStyle(OmniTheme.neonHorizontalGradient)
                                 }
                             }
                         }
@@ -83,7 +126,7 @@ struct SettingsView: View {
                     } else {
                         HStack {
                             Label("Ключ OpenRouter сохранён", systemImage: "key.fill")
-                                .foregroundColor(.blue)
+                                .foregroundColor(OmniTheme.neonCyan)
                                 .font(.subheadline)
                             Spacer()
                             Button("Выйти", role: .destructive) {
@@ -109,7 +152,6 @@ struct SettingsView: View {
                             }
                         }
                     
-                    // Карточка проверки валидности ключа и остатка лимита (/api/v1/key)
                     if hasORKey {
                         openRouterKeyStatusView
                         
@@ -146,9 +188,9 @@ struct SettingsView: View {
                     }
                     .disabled(appState.isConnectingOpenRouter)
                     
-                    // Быстрые пресеты состава Консилиума
                     HStack(spacing: 10) {
                         Button {
+                            HapticSoundService.shared.select()
                             appState.applyFreeCouncilPreset()
                         } label: {
                             Text("Бесплатный состав ($0)")
@@ -159,6 +201,7 @@ struct SettingsView: View {
                         .tint(.green)
                         
                         Button {
+                            HapticSoundService.shared.select()
                             appState.applyProCouncilPreset()
                         } label: {
                             Text("Pro-состав (GPT/Claude)")
@@ -166,7 +209,7 @@ struct SettingsView: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.bordered)
-                        .tint(.blue)
+                        .tint(OmniTheme.neonCyan)
                     }
                     
                     councilRolePickerRow(
@@ -200,8 +243,9 @@ struct SettingsView: View {
                 } footer: {
                     Text("Модели с пометкой «Бесплатно» (:free) и «Авто-выбор» работают через OpenRouter при балансе $0. Статус и остаток лимита проверяются через OpenRouter API (/api/v1/key).")
                 }
+                .listRowBackground(OmniTheme.graphiteCard)
                 
-                // MARK: - 3. Прямые API-ключи (Google AI Studio & Tavily)
+                // MARK: - 4. Прямые API-ключи (Google AI Studio & Tavily)
                 Section {
                     SecureField("Gemini API Key (AIza...)", text: $appState.geminiApiKey)
                         .textInputAutocapitalization(.never)
@@ -215,6 +259,7 @@ struct SettingsView: View {
                     
                     Button {
                         focusedField = nil
+                        HapticSoundService.shared.success()
                         Task {
                             await appState.saveAndVerifySettings()
                         }
@@ -228,14 +273,15 @@ struct SettingsView: View {
                                 keychainSavedBanner ? "Ключи надёжно сохранены в Keychain" : "Сохранить и проверить ключи",
                                 systemImage: keychainSavedBanner ? "checkmark.circle.fill" : "checkmark.shield.fill"
                             )
-                            .foregroundColor(keychainSavedBanner ? .green : .blue)
+                            .foregroundColor(keychainSavedBanner ? .green : OmniTheme.neonCyan)
                         }
                     }
                 } header: {
                     Text("Прямые API-ключи (Хранятся в iOS Keychain)")
                 }
+                .listRowBackground(OmniTheme.graphiteCard)
                 
-                // MARK: - 4. Актуальные модели Google (ListModels)
+                // MARK: - 5. Актуальные модели Google (ListModels)
                 Section {
                     Button {
                         focusedField = nil
@@ -246,6 +292,7 @@ struct SettingsView: View {
                         HStack {
                             if appState.isRefreshingModels {
                                 ProgressView()
+                                    .tint(OmniTheme.neonCyan)
                                     .padding(.trailing, 6)
                                 Text("Загрузка списка моделей...")
                             } else {
@@ -292,10 +339,20 @@ struct SettingsView: View {
                 } footer: {
                     Text("Нажми «Обновить список моделей с сервера», чтобы автоматически загрузить все модели, доступные твоему API-ключу.")
                 }
+                .listRowBackground(OmniTheme.graphiteCard)
             }
+            .scrollContentBackground(.hidden)
+            .background(OmniTheme.oledBlack.ignoresSafeArea())
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Настройки")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Закрыть") {
+                        HapticSoundService.shared.tap()
+                        dismiss()
+                    }
+                }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button("Готово") {
@@ -322,16 +379,15 @@ struct SettingsView: View {
                     Image(systemName: "checkmark.seal.fill")
                         .foregroundColor(.green)
                     Text("Ключ активен")
-                        .font(.caption)
-                        .fontWeight(.semibold)
+                        .font(.caption.weight(.semibold))
                         .foregroundColor(.green)
                     Spacer()
                     Text(info.isFreeTier ? "Free Tier" : "Paid / Credits")
                         .font(.caption2.bold())
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
-                        .background((info.isFreeTier ? Color.mint : Color.blue).opacity(0.16))
-                        .foregroundColor(info.isFreeTier ? .mint : .blue)
+                        .background((info.isFreeTier ? Color.mint : OmniTheme.neonCyan).opacity(0.16))
+                        .foregroundColor(info.isFreeTier ? .mint : OmniTheme.neonCyan)
                         .clipShape(Capsule())
                 }
                 
@@ -368,7 +424,7 @@ struct SettingsView: View {
                 }
             }
             .padding(10)
-            .background(Color.green.opacity(0.08))
+            .background(Color.green.opacity(0.10))
             .cornerRadius(10)
         } else if let err = appState.openRouterKeyError {
             HStack(alignment: .top, spacing: 8) {
@@ -382,7 +438,7 @@ struct SettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(10)
-            .background(Color.red.opacity(0.08))
+            .background(Color.red.opacity(0.10))
             .cornerRadius(10)
         }
     }
