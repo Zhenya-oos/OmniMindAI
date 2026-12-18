@@ -41,17 +41,42 @@ final class TavilyService {
     func shouldSkipSearch(for query: String) -> Bool {
         let cleaned = query
             .lowercased()
-            .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+            .replacingOccurrences(of: #"[^\p{L}\p{N}\s]"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
 
         if cleaned.count < 4 { return true }
 
         let conversationalPhrases: Set<String> = [
-            "привет", "здравствуй", "здравствуйте", "добрый день", "добрый вечер", "доброе утро",
+            "привет", "привет ии", "привет ии как сам", "привет как дела", "привет как сам",
+            "как дела", "как сам", "как ты", "что нового", "здорова", "здарова", "хай",
+            "здравствуй", "здравствуйте", "добрый день", "добрый вечер", "доброе утро",
             "спасибо", "благодарю", "ок", "окей", "понял", "понятно", "ясно", "хорошо", "отлично",
             "супер", "круто", "молодец", "да", "нет", "ага", "угу", "пока", "до свидания",
-            "hi", "hello", "thanks", "thank you", "ok", "okay", "bye"
+            "hi", "hello", "hey", "how are you", "how are you doing", "whats up", "what is up",
+            "thanks", "thank you", "ok", "okay", "bye", "good morning", "good evening"
         ]
-        return conversationalPhrases.contains(cleaned)
+        if conversationalPhrases.contains(cleaned) {
+            return true
+        }
+
+        let words = cleaned.split(separator: " ").map(String.init)
+        let greetingStarts: Set<String> = [
+            "привет", "приветик", "здарова", "здорова", "здравствуй", "здравствуйте",
+            "хай", "салют", "hi", "hello", "hey"
+        ]
+        if words.count <= 6, let first = words.first, greetingStarts.contains(first) {
+            let smallTalkWords: Set<String> = [
+                "привет", "приветик", "здарова", "здорова", "здравствуй", "здравствуйте", "хай", "салют",
+                "ии", "друг", "брат", "собрат", "бот", "ассистент", "как", "дела", "сам", "ты", "жизнь", "настроение", "там",
+                "hi", "hello", "hey", "bro", "ai", "assistant", "how", "are", "you", "doing", "man", "friend"
+            ]
+            if words.allSatisfy({ smallTalkWords.contains($0) }) {
+                return true
+            }
+        }
+
+        return false
     }
 
     func search(
@@ -67,7 +92,7 @@ final class TavilyService {
             return ("", [])
         }
 
-        let url = URL(string: "https://api.tavily.com/search")!
+        let url = URL(string: "[https://api.tavily.com/search](https://api.tavily.com/search)")!
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -94,7 +119,9 @@ final class TavilyService {
         let decoded = try JSONDecoder().decode(TavilyResponse.self, from: data)
         var formattedContext = """
         Актуальные данные из поиска в реальном времени (Tavily, режим \(depth.title)):
-        Важно: используй эти факты в ответе естественно, НЕ вставляй в текст квадратные скобки со ссылками вроде [1] или [2, 3], так как список источников отображается пользователю отдельным блоком под сообщением.
+        Правила:
+        1. Используй факты из этих источников только если они напрямую относятся к запросу пользователя. Если результаты нерелевантны — полностью игнорируй их.
+        2. Не вставляй в текст квадратные скобки со ссылками вроде [1] или [2, 3] — список источников отображается отдельно.
 
         """
         if let ans = decoded.answer, !ans.isEmpty {
