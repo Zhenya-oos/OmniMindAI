@@ -16,6 +16,19 @@ final class AppViewModel: ObservableObject {
         sessions.first(where: { $0.id == currentSessionID })?.title ?? "OmniMind AI"
     }
     
+    // MARK: - Персонализация и язык интерфейса (v2.0)
+    @Published var userDisplayName: String = "Женя" {
+        didSet {
+            UserDefaults.standard.set(userDisplayName, forKey: "omnimind_user_display_name")
+        }
+    }
+    
+    @Published var appLanguage: AppLanguage = .system {
+        didSet {
+            UserDefaults.standard.set(appLanguage.rawValue, forKey: "omnimind_app_language")
+        }
+    }
+    
     // MARK: - Режим работы и ввод
     @Published var selectedMode: AIMode = .cloud {
         didSet {
@@ -137,6 +150,13 @@ final class AppViewModel: ObservableObject {
         openRouterApiKey = KeychainService.shared.read(for: .openRouterAPIKey) ?? ""
         userProfile = UserDefaults.standard.string(forKey: "omnimind_user_profile") ?? ""
         
+        if let savedName = UserDefaults.standard.string(forKey: "omnimind_user_display_name") {
+            userDisplayName = savedName
+        }
+        if let savedLang = UserDefaults.standard.string(forKey: "omnimind_app_language"),
+           let parsedLang = AppLanguage(rawValue: savedLang) {
+            appLanguage = parsedLang
+        }
         if let savedDepth = UserDefaults.standard.string(forKey: "omnimind_tavily_depth"),
            let parsedDepth = TavilySearchDepth(rawValue: savedDepth) {
             tavilySearchDepth = parsedDepth
@@ -180,6 +200,8 @@ final class AppViewModel: ObservableObject {
         KeychainService.shared.save(tavilyApiKey.trimmingCharacters(in: .whitespacesAndNewlines), for: .tavilyAPIKey)
         KeychainService.shared.save(trimmedOR, for: .openRouterAPIKey)
         UserDefaults.standard.set(userProfile, forKey: "omnimind_user_profile")
+        UserDefaults.standard.set(userDisplayName, forKey: "omnimind_user_display_name")
+        UserDefaults.standard.set(appLanguage.rawValue, forKey: "omnimind_app_language")
         UserDefaults.standard.set(selectedTextModel, forKey: "omnimind_text_model")
         UserDefaults.standard.set(selectedImageModel, forKey: "omnimind_image_model")
         UserDefaults.standard.set(selectedVideoModel, forKey: "omnimind_video_model")
@@ -416,14 +438,16 @@ final class AppViewModel: ObservableObject {
                 format: format,
                 suggestedTitle: nil
             )
+            HapticSoundService.shared.success()
             return doc
         } catch {
+            HapticSoundService.shared.error()
             chatAlertMessage = "Не удалось собрать файл \(format.shortBadge): \(error.localizedDescription)"
             return nil
         }
     }
     
-    // MARK: - Работа с вложениями (Фото, PDF, текст, код)
+    // MARK: - Работа с вложениями (Камера, Фото, PDF, текст, код)
     func addImageAttachment(data: Data) {
         guard let uiImage = UIImage(data: data) else { return }
         let resized = resizeImageIfNeeded(uiImage, maxDimension: 1600)
@@ -435,6 +459,7 @@ final class AppViewModel: ObservableObject {
             textContent: nil
         )
         pendingAttachments.append(attachment)
+        HapticSoundService.shared.select()
     }
     
     private func resizeImageIfNeeded(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
@@ -478,6 +503,7 @@ final class AppViewModel: ObservableObject {
                 textContent: nil
             )
             pendingAttachments.append(attachment)
+            HapticSoundService.shared.select()
         } else if ["jpg", "jpeg", "png", "webp", "heic"].contains(ext) {
             addImageAttachment(data: data)
         } else {
@@ -490,6 +516,7 @@ final class AppViewModel: ObservableObject {
                 textContent: trimmedText
             )
             pendingAttachments.append(attachment)
+            HapticSoundService.shared.select()
         }
     }
     
@@ -502,7 +529,7 @@ final class AppViewModel: ObservableObject {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "ru_RU")
         formatter.dateFormat = "EEEE, d MMMM yyyy 'г.', HH:mm (zzzz)"
-        return "Текущие дата и время на устройстве пользователя: \(formatter.string(from: Date())). Ориентируйся на эту дату как на «сегодня»."
+        return "Справочно — текущие дата и время на устройстве: \(formatter.string(from: Date())). Упоминай дату только если пользователь сам спрашивает о дате, расписании или свежих событиях."
     }
     
     private func buildContextualSearchQuery(currentQuery: String, history: [ChatMessage]) -> String {
@@ -614,20 +641,33 @@ final class AppViewModel: ObservableObject {
         return [doc]
     }
     
-    // MARK: - Отправка сообщения
+    // MARK: - Отправка сообщения (текст + Live-голос + Function Calling)
     func sendMessage() async {
-        let text = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let attachmentsToSend = pendingAttachments
-        guard !text.isEmpty || !attachmentsToSend.isEmpty else { return }
-        guard !isSending else { return }
+        _ = await sendMessageReturningReply(overrideText: nil)
+    }
+    
+    func sendVoiceMessage(_ transcript: String) async -> String? {
+        await sendMessageReturningReply(overrideText: transcript)
+    }
+    
+    @discardableResult
+    private func sendMessageReturningReply(overrideText: String?) async -> String? {
+        let rawInput = overrideText ?? inputText
+        let text = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let attachmentsToSend = overrideText == nil ? pendingAttachments : []
+        guard !text.isEmpty || !attachmentsToSend.isEmpty else { return nil }
+        guard !isSending else { return nil }
         
         let targetSessionID = currentSessionID
         let requestedDocFormat = DocumentExportService.detectRequestedFormat(in: text)
         
-        inputText = ""
-        pendingAttachments.removeAll()
+        if overrideText == nil {
+            inputText = ""
+            pendingAttachments.removeAll()
+        }
         isSending = true
         councilStatusText = nil
+        HapticSoundService.shared.sendMessage()
         startSendingTimer()
         defer {
             stopSendingTimer()
@@ -697,11 +737,13 @@ final class AppViewModel: ObservableObject {
                     sources: search.sources,
                     generatedDocuments: generatedDocs
                 ), to: targetSessionID)
+                HapticSoundService.shared.receiveMessage()
+                return reply
             } catch {
-                appendMessage(ChatMessage(
-                    role: .assistant,
-                    content: "⚠️ \(APIErrorMapper.humanReadable(error))"
-                ), to: targetSessionID)
+                let errText = "⚠️ \(APIErrorMapper.humanReadable(error))"
+                appendMessage(ChatMessage(role: .assistant, content: errText), to: targetSessionID)
+                HapticSoundService.shared.error()
+                return nil
             }
             
         case .cloud:
@@ -719,28 +761,49 @@ final class AppViewModel: ObservableObject {
                     councilStatusText = "✨ Gemini формирует ответ..."
                 }
                 
-                let reply = try await GeminiService.shared.generateChatResponse(
+                let geminiResult = try await GeminiService.shared.generateChatResponseWithTools(
                     messages: historyForContext,
                     model: selectedTextModel,
                     apiKey: geminiApiKey,
                     userProfile: userProfile,
                     searchContext: search.context,
-                    extraSystemPrompt: combinedSystemInstruction
+                    extraSystemPrompt: combinedSystemInstruction,
+                    enableFileTool: true,
+                    forceFileTool: requestedDocFormat != nil
                 )
-                let generatedDocs = buildRequestedDocumentsIfNeeded(from: reply, requestedFormat: requestedDocFormat)
+                
+                // Собираем офисные файлы, если модель вызвала Function Calling (create_office_file)
+                var generatedDocs: [GeneratedDocument] = []
+                for req in geminiResult.fileRequests {
+                    if let doc = try? DocumentExportService.shared.export(
+                        markdown: req.markdownContent,
+                        format: req.format,
+                        suggestedTitle: req.title
+                    ) {
+                        generatedDocs.append(doc)
+                    }
+                }
+                
+                // Фолбэк: если модель не вызвала tool, но пользователь просил файл — компилируем из ответа
+                if generatedDocs.isEmpty,
+                   let fallbackDocs = buildRequestedDocumentsIfNeeded(from: geminiResult.text, requestedFormat: requestedDocFormat) {
+                    generatedDocs = fallbackDocs
+                }
                 
                 appendMessage(ChatMessage(
                     role: .assistant,
-                    content: reply,
+                    content: geminiResult.text,
                     agentName: selectedTextModel,
                     sources: search.sources,
-                    generatedDocuments: generatedDocs
+                    generatedDocuments: generatedDocs.isEmpty ? nil : generatedDocs
                 ), to: targetSessionID)
+                HapticSoundService.shared.receiveMessage()
+                return geminiResult.text
             } catch {
-                appendMessage(ChatMessage(
-                    role: .assistant,
-                    content: "⚠️ \(APIErrorMapper.humanReadable(error))"
-                ), to: targetSessionID)
+                let errText = "⚠️ \(APIErrorMapper.humanReadable(error))"
+                appendMessage(ChatMessage(role: .assistant, content: errText), to: targetSessionID)
+                HapticSoundService.shared.error()
+                return nil
             }
             
         case .council:
@@ -755,7 +818,7 @@ final class AppViewModel: ObservableObject {
                     let search = await performOptionalWebSearch(query: text, history: historyForContext, depth: tavilySearchDepth)
                     foundSources = search.sources
                     if let ctx = search.context, !ctx.isEmpty {
-                        searchContextBlock = "\n\nАктуальные результаты поиска в интернете (используй для проверки фактов):\n\(ctx)"
+                        searchContextBlock = "\n\nАктуальные результаты поиска в интернете (используй только если релевантны):\n\(ctx)"
                         let count = search.sources?.count ?? 0
                         councilStatusText = "📨 Найдено \(count) источн. → Передача данных Архитектору..."
                         try? await Task.sleep(nanoseconds: 350_000_000)
@@ -824,6 +887,8 @@ final class AppViewModel: ObservableObject {
                     consiliumThoughts: thoughts,
                     generatedDocuments: generatedDocs
                 ), to: targetSessionID)
+                HapticSoundService.shared.receiveMessage()
+                return finalResult.text
             } catch {
                 if let arch = savedArchitect {
                     var partialThoughts = [
@@ -851,11 +916,15 @@ final class AppViewModel: ObservableObject {
                         consiliumThoughts: partialThoughts,
                         generatedDocuments: generatedDocs
                     ), to: targetSessionID)
+                    HapticSoundService.shared.receiveMessage()
+                    return arch.text
                 } else {
                     appendMessage(ChatMessage(
                         role: .assistant,
                         content: "⚠️ \(APIErrorMapper.humanReadable(error))"
                     ), to: targetSessionID)
+                    HapticSoundService.shared.error()
+                    return nil
                 }
             }
         }
@@ -869,6 +938,7 @@ final class AppViewModel: ObservableObject {
         isGeneratingMedia = true
         studioError = nil
         generatedVideoURL = nil
+        HapticSoundService.shared.sendMessage()
         defer { isGeneratingMedia = false }
         
         do {
@@ -879,8 +949,10 @@ final class AppViewModel: ObservableObject {
                 apiKey: geminiApiKey
             )
             generatedImage = img
+            HapticSoundService.shared.success()
         } catch {
             studioError = APIErrorMapper.humanReadable(error)
+            HapticSoundService.shared.error()
         }
     }
     
@@ -891,6 +963,7 @@ final class AppViewModel: ObservableObject {
         isGeneratingMedia = true
         studioError = nil
         generatedImage = nil
+        HapticSoundService.shared.sendMessage()
         defer { isGeneratingMedia = false }
         
         do {
@@ -901,8 +974,10 @@ final class AppViewModel: ObservableObject {
                 apiKey: geminiApiKey
             )
             generatedVideoURL = url
+            HapticSoundService.shared.success()
         } catch {
             studioError = APIErrorMapper.humanReadable(error)
+            HapticSoundService.shared.error()
         }
     }
 }
