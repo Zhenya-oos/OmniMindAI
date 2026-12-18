@@ -267,7 +267,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         return formatter.string(fromByteCount: size)
     }
     
-    // MARK: - Загрузка и отмена загрузки (вынесено из жизненного цикла Sheet)
+    // MARK: - Загрузка и отмена загрузки
     func downloadModel(preset: LocalModelPreset) {
         downloadModel(
             fileName: preset.fileName,
@@ -307,7 +307,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         
         var request = URLRequest(url: url)
         request.timeoutInterval = 30
-        request.setValue("OmniMindAI/1.5 (iOS)", forHTTPHeaderField: "User-Agent")
+        request.setValue("OmniMindAI/2.0 (iOS)", forHTTPHeaderField: "User-Agent")
         
         let task = urlSession.downloadTask(with: request)
         let currentTaskId = task.taskIdentifier
@@ -464,7 +464,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         try? FileManager.default.removeItem(at: url)
     }
     
-    // MARK: - Шаблоны чата под архитектуры GGUF (исправлен Gemma без двойного <bos>)
+    // MARK: - Шаблоны чата и сэмплинг под архитектуры GGUF
     private nonisolated static func llama3Template(systemPrompt: String) -> Template {
         Template(
             prefix: "",
@@ -487,12 +487,25 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         )
     }
     
-    private nonisolated static func mistralTemplate(systemPrompt: String) -> Template {
+    // Формат Mistral v7-tekken (Ministral 3 2512, Mistral Small 3, Mistral Nemo)
+    private nonisolated static func mistralV7Template(systemPrompt: String) -> Template {
         Template(
             prefix: "",
-            system: ("[INST] ", "\n\n"),
-            user: ("[INST] ", " [/INST]"),
-            bot: (" ", "</s>"),
+            system: ("[SYSTEM_PROMPT]", "[/SYSTEM_PROMPT]"),
+            user: ("[INST]", "[/INST]"),
+            bot: ("", "</s>"),
+            stopSequence: "</s>",
+            systemPrompt: systemPrompt
+        )
+    }
+    
+    // Сбалансированный формат для классических Mistral v1/v3
+    private nonisolated static func mistralLegacyTemplate(systemPrompt: String) -> Template {
+        Template(
+            prefix: "",
+            system: ("[INST] ", " [/INST]Понял.</s>"),
+            user: ("[INST] ", "[/INST]"),
+            bot: ("", "</s>"),
             stopSequence: "</s>",
             systemPrompt: systemPrompt
         )
@@ -508,8 +521,10 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
             return llama3Template(systemPrompt: systemPrompt)
         } else if lowerName.contains("llama-2") || lowerName.contains("llama2") {
             return .llama(systemPrompt)
-        } else if lowerArch.contains("mistral") || lowerName.contains("mistral") || lowerName.contains("ministral") || lowerName.contains("mixtral") {
-            return mistralTemplate(systemPrompt: systemPrompt)
+        } else if lowerArch.contains("mistral3") || lowerName.contains("ministral") || lowerName.contains("mistral-3") || lowerName.contains("small-3") || lowerName.contains("nemo") {
+            return mistralV7Template(systemPrompt: systemPrompt)
+        } else if lowerArch.contains("mistral") || lowerName.contains("mistral") || lowerName.contains("mixtral") {
+            return mistralLegacyTemplate(systemPrompt: systemPrompt)
         } else if lowerName.contains("alpaca") {
             return .alpaca(systemPrompt)
         } else {
@@ -517,7 +532,16 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         }
     }
     
-    // MARK: - Загрузка в ОЗУ с полной диагностикой llama.cpp и заголовка GGUF
+    private nonisolated static func samplingParams(for fileName: String, architecture: String?) -> (topK: Int32, topP: Float, temp: Float) {
+        let lowerName = fileName.lowercased()
+        let lowerArch = (architecture ?? "").lowercased()
+        if lowerArch.contains("mistral3") || lowerName.contains("ministral") || lowerName.contains("mistral-3") {
+            return (40, 0.90, 0.25)
+        }
+        return (40, 0.92, 0.45)
+    }
+    
+    // MARK: - Загрузка в ОЗУ с диагностикой llama.cpp и заголовка GGUF
     func loadModel(fileName: String) async throws {
         guard !isGenerating else {
             throw NSError(domain: "LocalLLM", code: 409, userInfo: [NSLocalizedDescriptionKey: "Дождитесь завершения текущего ответа модели."])
@@ -533,12 +557,13 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
             GGUFHeaderInspector.inspect(url: url)
         }.value
         
-        let defaultSystem = "Ты — полезный ИИ-ассистент OmniMind AI на iPhone. Отвечай чётко, по делу и на языке пользователя."
+        let defaultSystem = "Ты — полезный ИИ-ассистент OmniMind AI на iPhone. Отвечай естественно, грамотно и строго по делу на языке пользователя."
         let template = Self.detectTemplate(for: fileName, architecture: headerInfo?.architecture, systemPrompt: defaultSystem)
+        let sampling = Self.samplingParams(for: fileName, architecture: headerInfo?.architecture)
         
         let loadResult: (instance: LLM?, logs: String) = await Task.detached(priority: .userInitiated) {
             let captured = StderrLogCapture.run {
-                LLM(from: url, template: template)
+                LLM(from: url, template: template, topK: sampling.topK, topP: sampling.topP, temp: sampling.temp)
             }
             return (captured.result, captured.logs)
         }.value
@@ -587,7 +612,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         isModelLoaded = false
     }
     
-    // MARK: - Генерация ответа (защита от «...», чистый сброс KV-кэша и диагностика)
+    // MARK: - Генерация ответа (с чистым сбросом KV-кэша и защитой от «...»)
     func generateResponse(
         messages: [ChatMessage],
         userProfile: String,
@@ -604,7 +629,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
             await autoLoadLastModelIfNeeded()
         }
         guard let activeFileName = loadedModelName else {
-            throw NSError(domain: "LocalLLM", code: 400, userInfo: [NSLocalizedDescriptionKey: "Локальная модель не загружена. Откройте вкладку «Модели» и нажмите «Загрузить»."])
+            throw NSError(domain: "LocalLLM", code: 400, userInfo: [NSLocalizedDescriptionKey: "Локальная модель не загружена. Откройте раздел «Локальные модели» и нажмите «Загрузить»."])
         }
         
         guard let lastUserIndex = messages.lastIndex(where: { $0.role == .user }) else {
@@ -618,8 +643,8 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         let currentDateString = formatter.string(from: Date())
         
         var systemText = """
-        Ты — полезный ИИ-ассистент OmniMind AI на iPhone. Отвечай чётко, по делу и на языке пользователя.
-        Сегодня: \(currentDateString).
+        Ты — полезный ИИ-ассистент OmniMind AI на iPhone. Отвечай естественно, грамотно и по делу на языке пользователя.
+        Справочно: сегодня \(currentDateString) (упоминай дату только если пользователь сам о ней спрашивает).
         """
         
         let trimmedProfile = userProfile.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -631,7 +656,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
            !webContext.isEmpty {
             let safeSnippet = String(webContext.prefix(1500))
             systemText += """
-            \n\nСправочные выдержки из поиска (используй как факты):
+            \n\nСправочные выдержки из поиска (используй только если они напрямую относятся к вопросу пользователя; если нерелевантны — игнорируй):
             <web_search_results>
             \(safeSnippet)
             </web_search_results>
@@ -646,7 +671,6 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
             return Chat(role: msg.role == .user ? .user : .bot, content: trimmed)
         }
         
-        // Гарантированно сбрасываем KV-кэш перед новым сообщением/историей или сменой systemPrompt
         let needsFreshContext = (llm == nil)
             || hasRunInferenceInCurrentContext
             || (activeSystemSignature != systemText)
@@ -668,7 +692,6 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
             return cleanedFirst
         }
         
-        // Попытка 2: свежий KV-кэш с укороченной историей (последняя пара сообщений)
         try await rebuildInstanceForCleanKVCache(fileName: activeFileName, systemPrompt: systemText)
         if let retryLLM = self.llm {
             retryLLM.history = Array(cleanHistory.suffix(2))
@@ -681,7 +704,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         }
         
         throw NSError(domain: "LocalLLM", code: 502, userInfo: [
-            NSLocalizedDescriptionKey: "Локальная модель завершила генерацию с пустым буфером (вероятно, сгенерировала стоп-токен EOS на первом шаге или переполнился контекст). Попробуйте переформулировать запрос или начать новый диалог."
+            NSLocalizedDescriptionKey: "Локальная модель завершила генерацию с пустым буфером (вероятно, ранний EOS или переполнение контекста). Попробуйте переформулировать запрос или начать новый диалог."
         ])
     }
     
@@ -689,13 +712,14 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         let url = modelsDirectory.appendingPathComponent(fileName)
         let arch = self.loadedModelArchitecture
         let template = Self.detectTemplate(for: fileName, architecture: arch, systemPrompt: systemPrompt)
+        let sampling = Self.samplingParams(for: fileName, architecture: arch)
         
         self.llm = nil
         self.hasRunInferenceInCurrentContext = false
         
         let rebuilt: (instance: LLM?, logs: String) = await Task.detached(priority: .userInitiated) {
             let captured = StderrLogCapture.run {
-                LLM(from: url, template: template)
+                LLM(from: url, template: template, topK: sampling.topK, topP: sampling.topP, temp: sampling.temp)
             }
             return (captured.result, captured.logs)
         }.value
@@ -727,7 +751,8 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         var s = text
         let forbiddenTokens = [
             "<|im_end|>", "<|im_start|>", "<|eot_id|>", "<|begin_of_text|>", "<|end_of_text|>",
-            "<start_of_turn>", "<end_of_turn>", "<bos>", "<eos>", "</s>", "<s>"
+            "<start_of_turn>", "<end_of_turn>", "<bos>", "<eos>", "</s>", "<s>",
+            "[INST]", "[/INST]", "[SYSTEM_PROMPT]", "[/SYSTEM_PROMPT]"
         ]
         for tok in forbiddenTokens {
             s = s.replacingOccurrences(of: tok, with: "")
@@ -741,7 +766,9 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         let leadingArtifacts = [
             "<|start_header_id|>assistant<|end_header_id|>",
             "<|im_start|>assistant",
-            "<start_of_turn>model"
+            "<start_of_turn>model",
+            "[/INST]",
+            "[/SYSTEM_PROMPT]"
         ]
         for prefix in leadingArtifacts {
             if cleaned.hasPrefix(prefix) {
@@ -755,6 +782,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
             "<|end_of_text|>",
             "<end_of_turn>",
             "</s>",
+            "[INST]",
             "<|endoftext|>",
             "<|start_header_id|>user<|end_header_id|>",
             "<start_of_turn>user"
