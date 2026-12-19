@@ -40,7 +40,10 @@ final class AppViewModel: ObservableObject {
         }
     }
     @Published var inputText: String = ""
-    @Published var isWebSearchEnabled: Bool = true
+    @Published var isWebSearchEnabled: Bool = true {
+        didSet { if !isWebSearchEnabled { currentSearchTask?.cancel() } }
+    }
+    private var currentSearchTask: Task<(context: String, sources: [SearchSource]), Error>?
     @Published var tavilySearchDepth: TavilySearchDepth = .basic {
         didSet {
             UserDefaults.standard.set(tavilySearchDepth.rawValue, forKey: "omnimind_tavily_depth")
@@ -104,14 +107,31 @@ final class AppViewModel: ObservableObject {
     @Published var isGeneratingMedia: Bool = false
     @Published var studioError: String?
     
-    private let sessionsFileURL: URL = {
+    let cloudAccount = CloudAccountService()
+    private lazy var cloudSync = CloudSyncService(account: cloudAccount)
+    @Published private(set) var cloudStatus = "Гостевой режим"
+    @Published private(set) var cloudBusy = false
+    private var activeAccountID: UUID?
+    private var cloudLoop: Task<Void, Never>?
+    private var cloudSyncRunning = false
+    private var cloudGeneration = 0
+    private var deletedChats: [UUID: Date] = [:]
+    private var cloudPreferences: CloudPreferences?
+    private var applyingCloudSettings = false
+    private var sessionsFileURL: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        return docs.appendingPathComponent("omnimind_sessions.json")
-    }()
+        return docs.appendingPathComponent(activeAccountID.map { "omnimind_sessions_\($0.uuidString).json" } ?? "omnimind_sessions.json")
+    }
+    private var cloudMetadataURL: URL { sessionsFileURL.appendingPathExtension("cloud") }
+    private var cloudEnabled: Bool { activeAccountID != nil && activeAccountID == cloudAccount.session?.user.id && !cloudAccount.recoveryRequired }
+
     
     init() {
+        activeAccountID = cloudAccount.session?.user.id
         loadSettings()
+        loadCloudMetadata()
         loadSessions()
+        startCloudLoop()
         if selectedMode == .local {
             Task {
                 await LocalLLMService.shared.autoLoadLastModelIfNeeded()
@@ -209,6 +229,14 @@ final class AppViewModel: ObservableObject {
         UserDefaults.standard.set(councilCriticModel, forKey: "omnimind_council_critic")
         UserDefaults.standard.set(councilSynthesizerModel, forKey: "omnimind_council_synthesizer")
         
+        if !applyingCloudSettings {
+            let values = currentCloudPreferences()
+            if values != cloudPreferences?.values {
+                cloudPreferences = CloudPreferences(values: values, updatedAt: Date())
+                saveCloudMetadata()
+                cloudGeneration += 1
+            }
+        }
         if trimmedOR.isEmpty {
             openRouterKeyInfo = nil
             openRouterKeyError = nil
@@ -377,6 +405,7 @@ final class AppViewModel: ObservableObject {
     private let sessionWriteQueue = DispatchQueue(label: "omnimind.sessions.write", qos: .utility)
 
     func saveSessions() {
+        cloudGeneration += 1
         let snapshot = sessions
         let targetURL = sessionsFileURL
         sessionWriteQueue.async {
@@ -404,6 +433,8 @@ final class AppViewModel: ObservableObject {
     }
     
     func deleteChat(_ session: ChatSession) {
+        deletedChats[session.id] = Date()
+        saveCloudMetadata()
         sessions.removeAll { $0.id == session.id }
         if sessions.isEmpty {
             let fresh = ChatSession(title: "Новый диалог")
@@ -415,6 +446,145 @@ final class AppViewModel: ObservableObject {
         saveSessions()
     }
     
+    private func currentCloudPreferences() -> [String: String] {
+        ["displayName": userDisplayName, "language": appLanguage.rawValue,
+         "mode": selectedMode.rawValue, "searchEnabled": isWebSearchEnabled ? "1" : "0",
+         "profile": userProfile, "textModel": selectedTextModel, "imageModel": selectedImageModel,
+         "videoModel": selectedVideoModel, "architect": councilArchitectModel,
+         "critic": councilCriticModel, "synthesizer": councilSynthesizerModel]
+    }
+    private func applyCloudPreferences(_ prefs: CloudPreferences) {
+        applyingCloudSettings = true
+        defer { applyingCloudSettings = false }
+        let v = prefs.values
+        userDisplayName = v["displayName"] ?? "Женя"
+        if let language = v["language"], let parsed = AppLanguage(rawValue: language) { appLanguage = parsed }
+        userProfile = v["profile"] ?? ""
+        if let mode = v["mode"], let parsed = AIMode(rawValue: mode), selectedMode != parsed { selectedMode = parsed }
+        if let enabled = v["searchEnabled"] { isWebSearchEnabled = enabled == "1" }
+        selectedTextModel = v["textModel"] ?? selectedTextModel
+        selectedImageModel = v["imageModel"] ?? selectedImageModel
+        selectedVideoModel = v["videoModel"] ?? selectedVideoModel
+        councilArchitectModel = v["architect"] ?? councilArchitectModel
+        councilCriticModel = v["critic"] ?? councilCriticModel
+        councilSynthesizerModel = v["synthesizer"] ?? councilSynthesizerModel
+        saveSettings()
+    }
+    private func saveCloudMetadata() {
+        let metadata = CloudSnapshot(deletedChats: deletedChats, preferences: cloudPreferences)
+        let url = cloudMetadataURL
+        sessionWriteQueue.async {
+            if let data = try? JSONEncoder().encode(metadata) { try? data.write(to: url, options: .atomic) }
+        }
+    }
+    private func loadCloudMetadata() {
+        let data = try? Data(contentsOf: cloudMetadataURL)
+        let saved = data.flatMap { try? JSONDecoder().decode(CloudSnapshot.self, from: $0) }
+        deletedChats = saved?.deletedChats ?? [:]
+        cloudPreferences = saved?.preferences
+        if let prefs = cloudPreferences { applyCloudPreferences(prefs) }
+    }
+    func switchCloudAccount(importGuest: Bool = false) {
+        let next = cloudAccount.session?.user.id
+        guard next != activeAccountID else { return }
+        let wasGuest = activeAccountID == nil
+        let guestChats = wasGuest ? sessions.filter { !$0.messages.isEmpty } : []
+        let guestPrefs = wasGuest ? currentCloudPreferences() : [:]
+        saveSessions()
+        if cloudPreferences == nil { cloudPreferences = CloudPreferences(values: currentCloudPreferences(), updatedAt: Date()) }
+        saveCloudMetadata()
+        sessionWriteQueue.sync {} // finish writing previous account before changing its path
+        activeAccountID = next
+        cloudSync.invalidate()
+        let accountFileExists = FileManager.default.fileExists(atPath: sessionsFileURL.path)
+        // Clear account-specific context before loading another account.
+        userProfile = ""
+        userDisplayName = "Женя"
+        loadCloudMetadata()
+        if !accountFileExists && wasGuest && next != nil && importGuest {
+            sessions = guestChats.isEmpty ? [ChatSession(title: "Новый диалог")] : guestChats
+            currentSessionID = sessions[0].id
+            if cloudPreferences == nil && !guestChats.isEmpty { cloudPreferences = CloudPreferences(values: guestPrefs, updatedAt: Date()) }
+            if let prefs = cloudPreferences { applyCloudPreferences(prefs) }
+            saveCloudMetadata()
+            saveSessions()
+        } else { loadSessions() }
+        pendingAttachments.removeAll()
+        inputText = ""
+        cloudGeneration += 1
+        startCloudLoop()
+    }
+    func cloudAuthAction(importGuest: Bool = false, action: () async throws -> Void) async throws {
+        guard !isSending, !cloudBusy else { throw CloudFailure(message: "Дождитесь окончания текущей операции") }
+        cloudBusy = true
+        defer { cloudBusy = false }
+        try await action()
+        switchCloudAccount(importGuest: importGuest)
+        if cloudEnabled { startCloudLoop(); await syncCloudNow() }
+    }
+    func handleCloudCallback(_ url: URL) async {
+        guard url.scheme == "omnimindai" else { return }
+        do { try await cloudAuthAction(importGuest: UserDefaults.standard.bool(forKey: "omni_import_guest")) { try await self.cloudAccount.handleCallback(url) } }
+        catch { cloudStatus = error.localizedDescription; chatAlertMessage = error.localizedDescription }
+    }
+    private func startCloudLoop() {
+        cloudLoop?.cancel()
+        guard cloudEnabled else { cloudStatus = activeAccountID == nil ? "Гостевой режим" : "Ожидается смена пароля"; return }
+        cloudStatus = "Ожидание синхронизации"
+        cloudLoop = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.syncCloudNow()
+                do { try await Task.sleep(nanoseconds: 20_000_000_000) } catch { break }
+            }
+        }
+    }
+    func syncCloudNow() async {
+        guard cloudEnabled, !cloudSyncRunning, !isSending, let owner = activeAccountID else { return }
+        cloudSyncRunning = true
+        cloudStatus = "Синхронизация…"
+        defer { cloudSyncRunning = false }
+        let values = currentCloudPreferences()
+        if let prefs = cloudPreferences, prefs.values != values {
+            cloudPreferences = CloudPreferences(values: values, updatedAt: Date())
+            saveCloudMetadata()
+            cloudGeneration += 1
+        }
+        let generation = cloudGeneration
+        let snapshot = CloudSnapshot(sessions: sessions.filter { !$0.messages.isEmpty }, deletedChats: deletedChats, preferences: cloudPreferences)
+        do {
+            let token = try await cloudAccount.accessToken()
+            for _ in 0..<3 {
+                try Task.checkCancellation()
+                guard owner == activeAccountID, cloudEnabled else { return }
+                let result = try await cloudSync.synchronize(snapshot, owner: owner, token: token) {
+                    owner == self.activeAccountID && self.cloudEnabled && generation == self.cloudGeneration && !self.isSending
+                }
+                guard let result else { continue }
+                guard owner == activeAccountID, cloudEnabled, generation == cloudGeneration, !isSending else { return }
+                let merged = result.snapshot
+                let metadataChanged = deletedChats != merged.deletedChats || cloudPreferences != merged.preferences
+                deletedChats = merged.deletedChats
+                let empty = sessions.filter { $0.messages.isEmpty && deletedChats[$0.id] == nil }
+                var nextSessions = merged.sessions + empty
+                if nextSessions.isEmpty { nextSessions = [ChatSession(title: "Новый диалог")] }
+                if nextSessions != sessions {
+                    sessions = nextSessions
+                    if !sessions.contains(where: { $0.id == currentSessionID }) { currentSessionID = sessions[0].id }
+                    saveSessions()
+                }
+                cloudPreferences = merged.preferences
+                if let prefs = merged.preferences, currentCloudPreferences() != prefs.values { applyCloudPreferences(prefs) }
+                if metadataChanged { saveCloudMetadata() }
+                cloudSync.commit(result, owner: owner)
+                cloudStatus = "Синхронизировано"
+                return
+            }
+            cloudStatus = "Конфликт изменений — повторим автоматически"
+        } catch is CancellationError {
+            if owner == activeAccountID && !Task.isCancelled { cloudStatus = "Ожидание новых изменений" }
+        } catch { if owner == activeAccountID && !Task.isCancelled { cloudStatus = "Синхронизация: \(error.localizedDescription)" } }
+    }
+
     private func appendMessage(_ message: ChatMessage, to sessionID: UUID) {
         guard let idx = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
         if sessions[idx].messages.isEmpty && message.role == .user {
@@ -434,13 +604,24 @@ final class AppViewModel: ObservableObject {
     }
     
     // MARK: - Экспорт любого сообщения в .pdf / .docx / .xlsx
-    func exportMessage(_ message: ChatMessage, format: ExportFileFormat) -> GeneratedDocument? {
+    func exportMessage(_ message: ChatMessage, format: ExportFileFormat) async -> GeneratedDocument? {
+        let owner = activeAccountID
         do {
-            let doc = try DocumentExportService.shared.export(
+            let doc = try await DocumentExportService.shared.exportAsync(
                 markdown: message.content,
                 format: format,
                 suggestedTitle: nil
             )
+            if owner == activeAccountID,
+               let sessionIndex = sessions.firstIndex(where: { $0.messages.contains(where: { $0.id == message.id }) }),
+               let messageIndex = sessions[sessionIndex].messages.firstIndex(where: { $0.id == message.id }) {
+                var documents = sessions[sessionIndex].messages[messageIndex].generatedDocuments ?? []
+                documents.append(doc)
+                sessions[sessionIndex].messages[messageIndex].generatedDocuments = documents
+                sessions[sessionIndex].messages[messageIndex].updatedAt = Date()
+                sessions[sessionIndex].updatedAt = Date()
+                saveSessions()
+            }
             HapticSoundService.shared.success()
             return doc
         } catch {
@@ -565,14 +746,16 @@ final class AppViewModel: ObservableObject {
         }
         let contextualQuery = buildContextualSearchQuery(currentQuery: query, history: history)
         do {
-            let result = try await TavilyService.shared.search(
-                query: contextualQuery,
-                apiKey: tavilyApiKey.trimmingCharacters(in: .whitespacesAndNewlines),
-                depth: depth
-            )
+            let key = tavilyApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            let task = Task { try await TavilyService.shared.search(query: contextualQuery, apiKey: key, depth: depth) }
+            currentSearchTask = task
+            defer { currentSearchTask = nil }
+            let result = try await task.value
             let ctx = result.context.isEmpty ? nil : result.context
             let srcs = result.sources.isEmpty ? nil : result.sources
             return (ctx, srcs, nil)
+        } catch is CancellationError {
+            return (nil, nil, "Поиск отменён")
         } catch {
             return (nil, nil, APIErrorMapper.humanReadable(error))
         }
@@ -638,9 +821,10 @@ final class AppViewModel: ObservableObject {
         }
     }
     
-    private func buildRequestedDocumentsIfNeeded(from reply: String, requestedFormat: ExportFileFormat?) -> [GeneratedDocument]? {
+    private func buildRequestedDocumentsIfNeeded(from reply: String, requestedFormat: ExportFileFormat?) async -> [GeneratedDocument]? {
         guard let format = requestedFormat else { return nil }
-        guard let doc = try? DocumentExportService.shared.export(markdown: reply, format: format, suggestedTitle: nil) else {
+        guard let doc = try? await DocumentExportService.shared.exportAsync(markdown: reply, format: format, suggestedTitle: nil) else {
+            chatAlertMessage = "Не удалось создать файл \(format.shortBadge). Текст ответа сохранён."
             return nil
         }
         return [doc]
@@ -661,7 +845,7 @@ final class AppViewModel: ObservableObject {
         let text = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachmentsToSend = overrideText == nil ? pendingAttachments : []
         guard !text.isEmpty || !attachmentsToSend.isEmpty else { return nil }
-        guard !isSending else { return nil }
+        guard !isSending, !cloudBusy else { return nil }
         
         let targetSessionID = currentSessionID
         let requestedDocFormat = DocumentExportService.detectRequestedFormat(in: text)
@@ -735,7 +919,7 @@ final class AppViewModel: ObservableObject {
                     webContext: combinedWebAndFilesContext.isEmpty ? nil : combinedWebAndFilesContext
                 )
                 let activeLocalModel = LocalLLMService.shared.loadedModelName ?? "Локальный ИИ"
-                let generatedDocs = buildRequestedDocumentsIfNeeded(from: reply, requestedFormat: requestedDocFormat)
+                let generatedDocs = await buildRequestedDocumentsIfNeeded(from: reply, requestedFormat: requestedDocFormat)
                 
                 appendMessage(ChatMessage(
                     role: .assistant,
@@ -785,7 +969,7 @@ final class AppViewModel: ObservableObject {
                 // Собираем офисные файлы, если модель вызвала Function Calling (create_office_file)
                 var generatedDocs: [GeneratedDocument] = []
                 for req in geminiResult.fileRequests {
-                    if let doc = try? DocumentExportService.shared.export(
+                    if let doc = try? await DocumentExportService.shared.exportAsync(
                         markdown: req.markdownContent,
                         format: req.format,
                         suggestedTitle: req.title
@@ -796,7 +980,7 @@ final class AppViewModel: ObservableObject {
                 
                 // Фолбэк: если модель не вызвала tool, но пользователь просил файл — компилируем из ответа
                 if generatedDocs.isEmpty,
-                   let fallbackDocs = buildRequestedDocumentsIfNeeded(from: geminiResult.text, requestedFormat: requestedDocFormat) {
+                   let fallbackDocs = await buildRequestedDocumentsIfNeeded(from: geminiResult.text, requestedFormat: requestedDocFormat) {
                     generatedDocs = fallbackDocs
                 }
                 
@@ -824,7 +1008,7 @@ final class AppViewModel: ObservableObject {
                 var searchContextBlock = ""
                 var foundSources: [SearchSource]? = nil
                 if shouldSearchNow {
-                    councilStatusText = "🌐 Поиск в Tavily (\(tavilySearchDepth.shortLabel))..."
+                    councilStatusText = "🌐 Поиск в Tavily..."
                     let search = await performOptionalWebSearch(query: text, history: historyForContext, depth: tavilySearchDepth)
                 if let reason = search.failedReason {
                     chatAlertMessage = "Поиск Tavily: \(reason). Ответ будет без веб-источников."
@@ -890,7 +1074,7 @@ final class AppViewModel: ObservableObject {
                         content: criticResult.text
                     )
                 ]
-                let generatedDocs = buildRequestedDocumentsIfNeeded(from: finalResult.text, requestedFormat: requestedDocFormat)
+                let generatedDocs = await buildRequestedDocumentsIfNeeded(from: finalResult.text, requestedFormat: requestedDocFormat)
                 
                 appendMessage(ChatMessage(
                     role: .assistant,
@@ -921,7 +1105,7 @@ final class AppViewModel: ObservableObject {
                         )
                     }
                     let fallbackContent = "\(arch.text)\n\n---\n⚠️ *Финальный этап Консилиума прервался: \(APIErrorMapper.humanReadable(error)). Выше сохранён ответ Архитектора\(savedCritic != nil ? " и разбор Критика" : "").*"
-                    let generatedDocs = buildRequestedDocumentsIfNeeded(from: arch.text, requestedFormat: requestedDocFormat)
+                    let generatedDocs = await buildRequestedDocumentsIfNeeded(from: arch.text, requestedFormat: requestedDocFormat)
                     appendMessage(ChatMessage(
                         role: .assistant,
                         content: fallbackContent,
