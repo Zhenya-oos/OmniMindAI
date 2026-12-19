@@ -1038,7 +1038,7 @@ private struct ModelSelectorOverlay: View {
         VStack(alignment: .leading, spacing: 8) {
             ScrollView {
                 LazyVStack(spacing: 6) {
-                    ForEach(appState.availableTextModels, id: \.self) { model in
+                    ForEach(appState.availableTextModels.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }, id: \.self) { model in
                         let isSelected = appState.selectedTextModel == model
                         Button {
                             HapticSoundService.shared.select()
@@ -1225,7 +1225,7 @@ private struct AttachmentToolsSheet: View {
                             Text("Живой поиск (Tavily)")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundColor(.white)
-                            Text(isLocalMode ? "1x кредит • для локальной модели" : "Актуальные данные из сети")
+                            Text("Автоматическая глубина поиска")
                                 .font(.caption2)
                                 .foregroundColor(.white.opacity(0.52))
                         }
@@ -1233,14 +1233,7 @@ private struct AttachmentToolsSheet: View {
                 }
                 .tint(OmniTheme.neonCyan)
                 
-                if isWebSearchEnabled && !isLocalMode {
-                    Picker("Глубина поиска", selection: $tavilySearchDepth) {
-                        ForEach(TavilySearchDepth.allCases) { depth in
-                            Text(depth.title).tag(depth)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                }
+
             }
             .padding(12)
             .oledCard(cornerRadius: 16, elevated: true)
@@ -1665,7 +1658,7 @@ struct MessageBubbleView: View {
                 .foregroundColor(.white.opacity(0.5))
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    ForEach(sources.prefix(5)) { src in
+                    ForEach(sources) { src in
                         if let url = URL(string: src.url),
                            let scheme = url.scheme?.lowercased(),
                            scheme == "http" || scheme == "https" {
@@ -1693,8 +1686,10 @@ struct MessageBubbleView: View {
     }
     
     private func exportAndShare(format: ExportFileFormat) {
-        guard let doc = appState.exportMessage(message, format: format) else { return }
-        NativeShareSheet.present(url: doc.fileURL, delaySeconds: 0.25)
+        Task {
+            guard let doc = await appState.exportMessage(message, format: format) else { return }
+            NativeShareSheet.present(url: doc.fileURL, delaySeconds: 0.25)
+        }
     }
 }
 

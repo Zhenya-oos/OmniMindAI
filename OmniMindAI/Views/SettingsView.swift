@@ -38,6 +38,7 @@ struct SettingsView: View {
                     }.padding(.vertical, 8)
                 }.listRowBackground(OmniTheme.graphiteCard)
                 Section("Личное") {
+                    settingsLink("Аккаунт и синхронизация", subtitle: "Google, email, облако", icon: "person.crop.circle.badge.checkmark", color: .cyan) { CloudAccountView(account: appState.cloudAccount) }
                     settingsLink("Персонализация", subtitle: "Имя, язык, отклик", icon: "person.crop.circle", color: .cyan) { personalSection }
                     settingsLink("Память", subtitle: "Контекст о пользователе", icon: "brain.head.profile", color: .purple) { memorySection }
                 }
@@ -517,7 +518,7 @@ struct SettingsView: View {
         
         VStack(alignment: .leading, spacing: 4) {
             Picker(title, selection: selection) {
-                ForEach(effectiveList, id: \.self) { model in
+                ForEach(effectiveList.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }, id: \.self) { model in
                     let info = ModelBrandFormatter.format(model)
                     Label {
                         Text(info.isFreeTier ? "\(info.fullDisplayName) • Бесплатно" : info.fullDisplayName)
@@ -560,7 +561,7 @@ struct SettingsView: View {
         }()
         
         Picker(title, selection: selection) {
-            ForEach(effectiveList, id: \.self) { model in
+            ForEach(effectiveList.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }, id: \.self) { model in
                 Label(ModelBrandFormatter.format(model).fullDisplayName, systemImage: ModelBrandFormatter.format(model).iconSystemName)
                     .tag(model)
             }
