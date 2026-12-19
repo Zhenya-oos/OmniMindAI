@@ -9,6 +9,10 @@ final class KeychainService {
     private init() {}
     
     enum KeyName: String {
+        case cloudSession = "com.omnimind.cloudSession"
+        case cloudVerifier = "com.omnimind.cloudVerifier"
+        case cloudPendingRecovery = "com.omnimind.cloudPendingRecovery"
+        case cloudRecovery = "com.omnimind.cloudRecovery"
         case geminiAPIKey = "com.omnimind.geminiApiKey"
         case tavilyAPIKey = "com.omnimind.tavilyApiKey"
         case openRouterAPIKey = "com.omnimind.openRouterApiKey"
@@ -30,6 +34,7 @@ final class KeychainService {
         
         var addQuery = query
         addQuery[kSecValueData as String] = data
+        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         SecItemAdd(addQuery as CFDictionary, nil)
     }
     

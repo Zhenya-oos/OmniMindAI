@@ -552,6 +552,10 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
             throw NSError(domain: "LocalLLM", code: 404, userInfo: [NSLocalizedDescriptionKey: "Файл модели не найден на диске."])
         }
         
+        // Reject weights larger than physical RAM before attempting allocation.
+        if let size = fileSizeBytes(for: fileName), size > Int64(ProcessInfo.processInfo.physicalMemory) {
+            throw NSError(domain: "LocalLLM", code: 413, userInfo: [NSLocalizedDescriptionKey: "Размер весов превышает физическую ОЗУ устройства. Выберите более компактную модель или облачный режим."])
+        }
         isLoadingModel = true
         defer { isLoadingModel = false }
         unloadModel()
@@ -596,7 +600,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
     }
     
     func autoLoadLastModelIfNeeded() async {
-        guard !isModelLoaded, llm == nil else { return }
+        guard !isModelLoaded, llm == nil, !isLoadingModel, !isGenerating else { return }
         if let saved = UserDefaults.standard.string(forKey: lastModelDefaultsKey),
            isModelDownloaded(saved) {
             try? await loadModel(fileName: saved)
@@ -659,7 +663,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         
         if let webContext = webContext?.trimmingCharacters(in: .whitespacesAndNewlines),
            !webContext.isEmpty {
-            let safeSnippet = String(webContext.prefix(1500))
+            let safeSnippet = String(webContext.prefix(4000))
             systemText += """
             \n\nСправочные выдержки из поиска (используй только если они напрямую относятся к вопросу пользователя; если нерелевантны — игнорируй):
             <web_search_results>
@@ -672,7 +676,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         let cleanHistory: [Chat] = priorMessages.suffix(6).compactMap { msg in
             let sanitized = Self.sanitizeForLocalPrompt(msg.content)
             guard !sanitized.isEmpty, sanitized != "...", !sanitized.hasPrefix("⚠️") else { return nil }
-            let trimmed = String(sanitized.prefix(900))
+            let trimmed = String(sanitized.prefix(webContext == nil ? 900 : 450))
             return Chat(role: msg.role == .user ? .user : .bot, content: trimmed)
         }
         

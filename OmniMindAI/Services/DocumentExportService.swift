@@ -58,10 +58,11 @@ final class DocumentExportService {
             "создай", "сделай", "сгенерируй", "подготовь", "собери", "оформи",
             "экспорт", "выгрузи", "сохрани", "запиши", "сформируй", "в виде файла",
             "в формате", "файл", "документ", "таблицу", "отчёт", "отчет",
-            "create", "generate", "export", "make a", "save as", "build a"
+            "create", "generate", "export", "make a", "save as", "build a", "презентаци", "presentation"
         ]
         guard actionTriggers.contains(where: { lower.contains($0) }) else { return nil }
         
+        if lower.contains("pptx") || lower.contains("powerpoint") || lower.contains("презентаци") || lower.contains("presentation") { return .pptx }
         if lower.contains(".xlsx") || lower.contains("xlsx") || lower.contains("excel") || lower.contains("эксел") || lower.contains("эксель") {
             return .xlsx
         }
@@ -76,6 +77,8 @@ final class DocumentExportService {
     
     static func systemPromptHint(for format: ExportFileFormat) -> String {
         switch format {
+        case .pptx:
+            return "Создай презентацию: # общий заголовок, ## заголовок каждого слайда, далее короткие тезисы. Приложение преобразует Markdown в настоящий PPTX."
         case .xlsx:
             return """
             ВАЖНО: В приложение OmniMind AI встроен нативный компилятор офисных файлов (.xlsx, .docx, .pdf).
@@ -97,6 +100,12 @@ final class DocumentExportService {
         }
     }
     
+    func exportAsync(markdown: String, format: ExportFileFormat, suggestedTitle: String? = nil) async throws -> GeneratedDocument {
+        try await Task.detached(priority: .userInitiated) {
+            try self.export(markdown: markdown, format: format, suggestedTitle: suggestedTitle)
+        }.value
+    }
+
     func export(
         markdown: String,
         format: ExportFileFormat,
@@ -105,7 +114,7 @@ final class DocumentExportService {
         let blocks = parseMarkdownBlocks(markdown)
         let title = resolveDocumentTitle(blocks: blocks, suggested: suggestedTitle)
         let safeBaseName = sanitizeFileName(title)
-        let timestampSuffix = Int(Date().timeIntervalSince1970) % 10000
+        let timestampSuffix = UUID().uuidString.lowercased()
         let fileName = "\(safeBaseName)_\(timestampSuffix).\(format.fileExtension)"
         let targetURL = GeneratedDocument.documentsDirectory.appendingPathComponent(fileName)
         
@@ -117,6 +126,8 @@ final class DocumentExportService {
             data = buildDOCXData(title: title, blocks: blocks)
         case .xlsx:
             data = buildXLSXData(title: title, blocks: blocks)
+        case .pptx:
+            data = buildPPTXData(title: title, blocks: blocks)
         }
         
         try data.write(to: targetURL, options: .atomic)
@@ -1029,6 +1040,7 @@ final class DocumentExportService {
               <alignment vertical="top" wrapText="1"/>
             </xf>
           </cellXfs>
+          <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
         </styleSheet>
         """
         
@@ -1061,6 +1073,67 @@ final class DocumentExportService {
         return result
     }
     
+    private func buildPPTXData(title: String, blocks: [DocBlock]) -> Data {
+        var slides: [(String, [String])] = []
+        var heading = title
+        var lines: [String] = []
+        func flush() {
+            if !lines.isEmpty { slides.append((heading, lines)); lines = [] }
+        }
+        func add(_ text: String) {
+            for line in text.components(separatedBy: .newlines) where !line.isEmpty {
+                var rest = line[...]
+                while !rest.isEmpty {
+                    let end = rest.index(rest.startIndex, offsetBy: min(rest.count, 86))
+                    let chunk = String(rest[..<end])
+                    lines.append(chunk)
+                    rest = rest[end...]
+                    if lines.count >= 8 { flush() }
+                }
+            }
+        }
+        for block in blocks {
+            switch block {
+            case .heading(_, let text): flush(); heading = text
+            case .paragraph(let text): add(text)
+            case .bullet(let text): add("• " + text)
+            case .code(_, let text): add(text)
+            case .table(let headers, let rows):
+                add(headers.joined(separator: " | "))
+                for row in rows { add(row.joined(separator: " | ")) }
+            case .divider: flush()
+            }
+        }
+        flush()
+        if slides.isEmpty { slides = [(heading, [title])] }
+        var entries: [(path: String, data: Data)] = PptxTemplate.parts.compactMap { name, encoded in
+            Data(base64Encoded: encoded).map { (path: name, data: $0) }
+        }
+        func put(_ path: String, _ xml: String) { entries.append((path: path, data: Data(xml.utf8))) }
+        let content = PptxTemplate.text("[Content_Types].xml")
+        let pres = PptxTemplate.text("ppt/presentation.xml")
+        let rel = PptxTemplate.text("ppt/_rels/presentation.xml.rels")
+        var overrides = "", ids = "", relations = ""
+        for (index, slide) in slides.enumerated() {
+            let n = index + 1
+            let rid = n + 6
+            overrides += "<Override PartName=\"/ppt/slides/slide\(n).xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slide+xml\"/>"
+            ids += "<p:sldId id=\"\(255+n)\" r:id=\"rId\(rid)\"/>"
+            relations += "<Relationship Id=\"rId\(rid)\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\" Target=\"slides/slide\(n).xml\"/>"
+            let body = slide.1.map(xmlEscape).joined(separator: "</a:t></a:r><a:br/><a:r><a:rPr sz=\"1800\"/><a:t>")
+            // Replace the body before title so user content cannot be treated as a template marker.
+            let template = PptxTemplate.text("ppt/slides/slide1.xml")
+            let pieces = template.components(separatedBy: "OMNI_TITLE")
+            let tail = pieces[1].replacingOccurrences(of: "OMNI_BODY", with: body)
+            put("ppt/slides/slide\(n).xml", pieces[0] + xmlEscape(String(slide.0.prefix(85))) + tail)
+            put("ppt/slides/_rels/slide\(n).xml.rels", PptxTemplate.text("ppt/slides/_rels/slide1.xml.rels"))
+        }
+        put("[Content_Types].xml", content.replacingOccurrences(of: #"<Override PartName="/ppt/slides/slide1.xml"[^>]*/>"#, with: overrides, options: .regularExpression))
+        put("ppt/presentation.xml", pres.replacingOccurrences(of: #"<p:sldId id="256" r:id="rId7"/>"#, with: ids))
+        put("ppt/_rels/presentation.xml.rels", rel.replacingOccurrences(of: #"<Relationship Id="rId7"[^>]*/>"#, with: relations, options: .regularExpression))
+        return MinimalZipWriter.buildArchive(entries: entries)
+    }
+
     private func xmlEscape(_ text: String) -> String {
         var out = ""
         out.reserveCapacity(text.count)

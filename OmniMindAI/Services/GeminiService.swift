@@ -108,9 +108,9 @@ final class GeminiService {
         }
         if enableFileTool {
             systemParts.append("""
-            У тебя есть встроенный инструмент create_office_file для создания настоящих файлов Word (.docx), Excel (.xlsx) и PDF (.pdf) прямо на iPhone пользователя.
+            У тебя есть встроенный инструмент create_office_file для создания настоящих файлов Word (.docx), Excel (.xlsx), PowerPoint (.pptx) и PDF (.pdf) прямо на iPhone пользователя.
             НИКОГДА не говори пользователю, что ты не умеешь создавать файлы, .docx, .xlsx, .pdf или кнопки скачивания.
-            Когда пользователь просит создать, оформить, выгрузить или сохранить документ/таблицу/отчёт в формате Word, Excel или PDF — обязательно вызови инструмент create_office_file и передай туда полное структурированное содержимое в Markdown.
+            Когда пользователь просит создать, оформить, выгрузить или сохранить документ/таблицу/отчёт в формате Word, Excel, PowerPoint или PDF — обязательно вызови инструмент create_office_file и передай туда полное структурированное содержимое в Markdown.
             """)
         }
         if let extra = extraSystemPrompt, !extra.isEmpty {
@@ -243,14 +243,14 @@ final class GeminiService {
         if includeFileTool {
             let createOfficeFileDecl: [String: Any] = [
                 "name": "create_office_file",
-                "description": "Создаёт реальный офисный файл (.docx, .xlsx или .pdf) на iPhone пользователя и прикрепляет карточку скачивания прямо в чат.",
+                "description": "Создаёт реальный офисный файл (.docx, .xlsx, .pptx или .pdf) на iPhone пользователя и прикрепляет карточку скачивания прямо в чат.",
                 "parameters": [
                     "type": "OBJECT",
                     "properties": [
                         "format": [
                             "type": "STRING",
-                            "enum": ["docx", "xlsx", "pdf"],
-                            "description": "Формат файла: docx (Word), xlsx (Excel) или pdf (PDF)."
+                            "enum": ["docx", "xlsx", "pdf", "pptx"],
+                            "description": "Формат файла: docx (Word), xlsx (Excel), pptx (PowerPoint) или pdf (PDF)."
                         ],
                         "title": [
                             "type": "STRING",

@@ -275,7 +275,8 @@ final class HuggingFaceCatalogService {
         }
         
         let decoded = try JSONDecoder().decode([RawHFModel].self, from: data)
-        return decoded.map { raw in
+        var seen = Set<String>()
+        return decoded.filter { seen.insert($0.id).inserted }.map { raw in
             HFModelRepo(
                 id: raw.id,
                 downloads: raw.downloads ?? 0,
