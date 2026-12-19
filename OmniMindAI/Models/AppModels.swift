@@ -132,6 +132,7 @@ enum ExportFileFormat: String, Codable, CaseIterable, Identifiable, Hashable {
     case pdf
     case docx
     case xlsx
+    case pptx
     
     var id: String { rawValue }
     
@@ -142,6 +143,7 @@ enum ExportFileFormat: String, Codable, CaseIterable, Identifiable, Hashable {
         case .pdf: return "PDF документ"
         case .docx: return "Word (.docx)"
         case .xlsx: return "Excel (.xlsx)"
+        case .pptx: return "PowerPoint (.pptx)"
         }
     }
     
@@ -154,6 +156,7 @@ enum ExportFileFormat: String, Codable, CaseIterable, Identifiable, Hashable {
         case .pdf: return "doc.richtext.fill"
         case .docx: return "doc.text.fill"
         case .xlsx: return "tablecells.fill"
+        case .pptx: return "rectangle.on.rectangle"
         }
     }
     
@@ -162,6 +165,7 @@ enum ExportFileFormat: String, Codable, CaseIterable, Identifiable, Hashable {
         case .pdf: return .red
         case .docx: return .blue
         case .xlsx: return .green
+        case .pptx: return .orange
         }
     }
 }
@@ -185,7 +189,8 @@ struct GeneratedDocument: Identifiable, Codable, Hashable {
     }
     
     var fileURL: URL {
-        Self.documentsDirectory.appendingPathComponent(fileName)
+        let safe = !fileName.isEmpty && fileName != "." && fileName != ".." && !fileName.contains("/") && !fileName.contains("\\") && !fileName.contains("\0")
+        return Self.documentsDirectory.appendingPathComponent(safe ? fileName : "invalid-\(id.uuidString)")
     }
     
     var fileExists: Bool {
