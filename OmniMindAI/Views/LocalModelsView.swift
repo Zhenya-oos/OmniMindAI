@@ -462,7 +462,7 @@ struct LocalModelsView: View {
     }
     
     private func requestDownload(fileName: String, url: String, sizeBytes: Int64, assessment: HardwareFitAssessment) {
-        if assessment.level == .impossibleDisk {
+        if assessment.level == .impossibleDisk || assessment.level == .component {
             statusAlertMessage = assessment.warningMessage
             return
         }
@@ -759,7 +759,7 @@ struct HardwareFitBadge: View {
         HStack(spacing: 4) {
             Image(systemName: level.iconName)
                 .font(.system(size: 9, weight: .bold))
-            Text(level.badgeTitle)
+            Text(LocalizedStringKey(level.badgeTitle))
                 .font(.caption2.weight(.semibold))
         }
         .padding(.horizontal, 7)
@@ -1084,7 +1084,7 @@ struct HuggingFaceCatalogSheet: View {
     
     private func handleDownloadTap(_ file: HFGGUFFile) {
         let assessment = hardware.assess(modelSizeBytes: file.sizeBytes, fileName: file.fileName, checkDisk: true)
-        if assessment.level == .impossibleDisk {
+        if assessment.level == .impossibleDisk || assessment.level == .component {
             alertMessage = assessment.warningMessage
             return
         }
@@ -1137,10 +1137,10 @@ private struct HFFileRow: View {
                     } label: {
                         Image(systemName: "arrow.down.circle.fill")
                             .font(.title3)
-                            .foregroundColor(assessment.level == .impossibleDisk || isAnyDownloading ? .gray : OmniTheme.neonCyan)
+                            .foregroundColor(assessment.level == .impossibleDisk || assessment.level == .component || isAnyDownloading ? .gray : OmniTheme.neonCyan)
                     }
                     .buttonStyle(.plain)
-                    .disabled(isAnyDownloading)
+                    .disabled(isAnyDownloading || assessment.level == .component)
                 }
             }
             

@@ -80,7 +80,7 @@ struct SettingsView: View {
         }
     }
     
-    private func settingsLink<Content: View>(_ title: String, subtitle: String, icon: String, color: Color, @ViewBuilder content: @escaping () -> Content) -> some View {
+    private func settingsLink<Content: View>(_ title: LocalizedStringKey, subtitle: LocalizedStringKey, icon: String, color: Color, @ViewBuilder content: @escaping () -> Content) -> some View {
         NavigationLink {
             Form { content() }
                 .scrollContentBackground(.hidden)
@@ -503,8 +503,8 @@ struct SettingsView: View {
     
     @ViewBuilder
     private func councilRolePickerRow(
-        title: String,
-        placeholder: String,
+        title: LocalizedStringKey,
+        placeholder: LocalizedStringKey,
         selection: Binding<String>,
         field: Field
     ) -> some View {
@@ -545,8 +545,8 @@ struct SettingsView: View {
     
     @ViewBuilder
     private func googleModelPickerRow(
-        title: String,
-        placeholder: String,
+        title: LocalizedStringKey,
+        placeholder: LocalizedStringKey,
         selection: Binding<String>,
         options: [String],
         useBrandFormatter: Bool,

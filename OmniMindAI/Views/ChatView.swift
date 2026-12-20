@@ -93,7 +93,16 @@ struct ChatView: View {
                                             .id(message.id)
                                     }
                                     
-                                    if appState.isSending {
+                                    if appState.isSending && appState.streamingSessionID == appState.currentSessionID && !appState.streamingDraft.isEmpty {
+                                        Text(appState.streamingDraft)
+                                            .font(.body)
+                                            .foregroundStyle(.white)
+                                            .textSelection(.enabled)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .padding(12)
+                                            .id("streaming_draft")
+                                    }
+                                    if appState.isSending && appState.streamingSessionID == appState.currentSessionID {
                                         loadingIndicatorRow
                                             .id("loading_indicator")
                                     }
@@ -106,6 +115,11 @@ struct ChatView: View {
                         .scrollDismissesKeyboard(.interactively)
                         .onTapGesture {
                             isInputFocused = false
+                        }
+                        .onChange(of: appState.streamingDraft.isEmpty) { _, empty in
+                            if !empty && appState.streamingSessionID == appState.currentSessionID {
+                                proxy.scrollTo("streaming_draft", anchor: .top)
+                            }
                         }
                         .onChange(of: appState.currentMessages.count) { _, _ in
                             guard let lastMsg = appState.currentMessages.last else { return }
@@ -172,6 +186,7 @@ struct ChatView: View {
                         isShowingLiveVoice = true
                     },
                     onSendTap: {
+                        if appState.isSending { appState.cancelGeneration(); return }
                         isInputFocused = false
                         Task {
                             await appState.sendMessage()
@@ -711,9 +726,7 @@ private struct ChatFloatingInputCapsule: View {
                 Button(action: onSendTap) {
                     Group {
                         if isSending {
-                            ProgressView()
-                                .tint(.white)
-                                .scaleEffect(0.75)
+                            Image(systemName: "stop.fill").font(.system(size: 14, weight: .bold)).foregroundStyle(.white)
                         } else {
                             Image(systemName: "arrow.up")
                                 .font(.system(size: 15, weight: .bold))
@@ -729,8 +742,8 @@ private struct ChatFloatingInputCapsule: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .disabled(!canSend || isSending)
-                .accessibilityLabel("Отправить сообщение")
+                .disabled(!canSend && !isSending)
+                .accessibilityLabel(isSending ? Text("Остановить генерацию") : Text("Отправить сообщение"))
             }
         }
         .padding(.horizontal, 14)

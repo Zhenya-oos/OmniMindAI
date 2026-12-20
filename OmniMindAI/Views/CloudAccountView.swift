@@ -18,14 +18,21 @@ struct CloudAccountView: View {
                     Button("Сохранить пароль") { run { try await account.changePassword(password); password = ""; message = "Пароль изменён" } }
                         .disabled(password.count < 8)
                 } else if let user = account.session?.user {
-                    Label(user.email ?? "Аккаунт подключён", systemImage: "person.crop.circle.badge.checkmark")
+                    Label(LocalizedStringKey(user.email ?? "Аккаунт подключён"), systemImage: "person.crop.circle.badge.checkmark")
                     Text(appState.cloudStatus).font(.caption).foregroundStyle(.secondary)
                     Button("Синхронизировать сейчас") { Task { await appState.syncCloudNow() } }
                 } else {
                     Text("Гостевой режим — локальные чаты и модели доступны без аккаунта.").font(.caption).foregroundStyle(.secondary)
                     Toggle("Перенести гостевые чаты при первом входе", isOn: $importGuest)
                     Text("Гостевые данные остаются на устройстве. При включённом переносе их копия отправляется в ваш аккаунт.").font(.caption2).foregroundStyle(.secondary)
-                    Button { run { try await account.google() } } label: { Label("Войти через Google", systemImage: "globe") }
+                    Button { run { try await account.google() } } label: {
+                        Text("Войти через Google")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 16).padding(.vertical, 9)
+                            .background(.white, in: RoundedRectangle(cornerRadius: 8))
+                            .frame(maxWidth: .infinity)
+                    }.buttonStyle(.plain)
                     TextField("Email", text: $email).textContentType(.emailAddress).keyboardType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
                     SecureField("Пароль", text: $password).textContentType(.password)
                     Button("Войти") { run { try await account.signIn(email: trimmedEmail, password: password); password = "" } }.disabled(trimmedEmail.isEmpty || password.isEmpty)
@@ -42,7 +49,7 @@ struct CloudAccountView: View {
                     Button("Выйти из аккаунта", role: .destructive) { confirmSignOut = true }
                 }
                 if appState.cloudBusy { ProgressView() }
-                if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
+                if !message.isEmpty { Text(LocalizedStringKey(message)).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
             }
             .listRowBackground(OmniTheme.graphiteCard)
         }
