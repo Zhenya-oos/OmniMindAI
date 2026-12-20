@@ -9,6 +9,7 @@ struct OmniMindAIApp: App {
             ContentView()
                 .environmentObject(appState)
                 .preferredColorScheme(.dark)
+                .onOpenURL { url in Task { await appState.handleCloudCallback(url) } }
         }
     }
 }
