@@ -39,6 +39,7 @@ struct LiveVoiceOverlayView: View {
     @State private var isVoiceOutputEnabled: Bool = true
     @State private var lastAssistantReply: String = ""
     @State private var isProcessingTurn: Bool = false
+    @State private var isVisible = false
     
     var body: some View {
         ZStack {
@@ -202,9 +203,11 @@ struct LiveVoiceOverlayView: View {
         }
         .preferredColorScheme(.dark)
         .task {
+            isVisible = true
             await restartListening()
         }
         .onDisappear {
+            isVisible = false
             voice.cancelAll()
         }
     }
@@ -266,7 +269,7 @@ struct LiveVoiceOverlayView: View {
     }
     
     private func restartListening() async {
-        guard !isProcessingTurn else { return }
+        guard isVisible, !isProcessingTurn else { return }
         await voice.startListening(
             localeIdentifier: localeIdentifier,
             autoSubmitOnSilence: true
@@ -285,6 +288,7 @@ struct LiveVoiceOverlayView: View {
         Task {
             let reply = await onSendTranscript(trimmed)
             isProcessingTurn = false
+            guard isVisible else { return }
             
             guard let reply, !reply.isEmpty else {
                 voice.phase = .idle

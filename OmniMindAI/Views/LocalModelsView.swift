@@ -7,6 +7,7 @@ struct LocalModelsView: View {
     
     @State private var hardware = DeviceHardwareInfo.current()
     @State private var downloadedFiles: [String] = []
+    @State private var visionProjectors: [String] = []
     @State private var isImportingFile = false
     @State private var importProgressText: String = "Копирование..."
     @State private var isLoadingModel = false
@@ -68,6 +69,35 @@ struct LocalModelsView: View {
                 }
                 .listRowBackground(OmniTheme.graphiteCard)
                 
+                Section {
+                    Text(llmService.visionRuntimeAvailable ? "Встроенный libmtmd: пробная поддержка Gemma 3 4B IT." : "В этой сборке libmtmd недоступен. Локальное зрение требует совместимой llama.xcframework.")
+                        .font(.caption).foregroundColor(.secondary)
+                    if let model = llmService.loadedModelName, GGUFFilePolicy.isGemma3Vision(model, architecture: llmService.loadedModelArchitecture) {
+                        Picker("Визуальный проектор", selection: Binding<String>(get: { llmService.assignedProjector(for: model) ?? "" }, set: { llmService.assignProjector($0.isEmpty ? nil : $0, to: model) })) {
+                            Text("Не выбран").tag("")
+                            ForEach(visionProjectors, id: \.self) { Text($0).tag($0) }
+                        }.disabled(llmService.isGenerating)
+                        if let projector = llmService.assignedProjector(for: model) {
+                            let estimate = llmService.visionMemoryEstimate(model: model, projector: projector)
+                            Text(String(format: "Оценка ОЗУ: %.2f / %.2f ГБ (безопасный бюджет)", estimate.required / 1e9, estimate.budget / 1e9)).font(.caption).foregroundStyle(estimate.required < estimate.budget ? Color.secondary : Color.orange)
+                        } else {
+                            Button("Найти mmproj автоматически") { Task { await llmService.autoProjector(for: model) } }.disabled(llmService.isDownloading || llmService.isGenerating)
+                        }
+                        if let status = llmService.projectorStatus { Text(status).font(.caption2).foregroundStyle(.secondary) }
+                        Text("Выбирайте только mmproj для этой же модели из того же репозитория. Совместимость проверяется при запуске. Импорт из Файлов также поддерживается.")
+                            .font(.caption2).foregroundColor(.secondary)
+                    }
+                    ForEach(visionProjectors, id: \.self) { file in
+                        HStack {
+                            Text(file).font(.caption).lineLimit(2)
+                            Spacer()
+                            Text(llmService.fileSizeLabel(for: file)).font(.caption2).foregroundColor(.secondary)
+                            Button(role: .destructive) { modelToDelete = file } label: { Image(systemName: "trash") }.buttonStyle(.borderless)
+                        }
+                    }
+                } header: { Text("Локальное зрение / mmproj") }
+                .listRowBackground(OmniTheme.graphiteCard)
+
                 // MARK: - 2. Прогресс текущей загрузки
                 if llmService.downloadPhase != .idle || llmService.downloadError != nil {
                     Section {
@@ -462,7 +492,7 @@ struct LocalModelsView: View {
     }
     
     private func requestDownload(fileName: String, url: String, sizeBytes: Int64, assessment: HardwareFitAssessment) {
-        if assessment.level == .impossibleDisk {
+        if assessment.level == .impossibleDisk || assessment.level == .component {
             statusAlertMessage = assessment.warningMessage
             return
         }
@@ -693,19 +723,12 @@ struct LocalModelsView: View {
     }
     
     private func humanReadableGGUFName(_ fileName: String) -> String {
-        var name = fileName
-        if let range = name.range(of: ".gguf", options: .caseInsensitive) {
-            name = String(name[..<range.lowerBound])
-        }
-        let suffixes = ["-Q4_K_M", "-Q4_K_S", "-Q5_K_M", "-Q8_0", "-Q4_0", "-Q3_K_M", "-IQ4_XS", "-Instruct", "-instruct", "-it"]
-        for suffix in suffixes {
-            name = name.replacingOccurrences(of: suffix, with: "")
-        }
-        return name.replacingOccurrences(of: "-", with: " ")
+        ModelBrandFormatter.format(fileName).shortModelName
     }
     
     private func refreshFilesList() {
-        downloadedFiles = llmService.listDownloadedModels()
+        downloadedFiles = llmService.listDownloadedModels().filter { !GGUFFilePolicy.isProjector($0) }
+        visionProjectors = llmService.projectorFiles()
     }
     
     private func activateModel(fileName: String) {
@@ -767,7 +790,7 @@ struct HardwareFitBadge: View {
         HStack(spacing: 4) {
             Image(systemName: level.iconName)
                 .font(.system(size: 9, weight: .bold))
-            Text(level.badgeTitle)
+            Text(LocalizedStringKey(level.badgeTitle))
                 .font(.caption2.weight(.semibold))
         }
         .padding(.horizontal, 7)
@@ -986,7 +1009,7 @@ struct HuggingFaceCatalogSheet: View {
                                                             fileName: file.fileName,
                                                             checkDisk: true
                                                         ),
-                                                        isDownloaded: llmService.isModelDownloaded(file.fileName),
+                                                        isDownloaded: llmService.isModelDownloaded(GGUFFilePolicy.isProjector(file.fileName) ? llmService.projectorFilename(for: file) : file.fileName),
                                                         isAnyDownloading: llmService.downloadPhase != .idle
                                                     ) {
                                                         handleDownloadTap(file)
@@ -1030,6 +1053,7 @@ struct HuggingFaceCatalogSheet: View {
             ) {
                 Button("Всё равно скачать", role: .destructive) {
                     if let target = pendingRiskyFile?.file {
+                        llmService.rememberRepo(target.repoId, for: target.fileName)
                         llmService.downloadModel(
                             fileName: target.fileName,
                             downloadURL: target.downloadURL,
@@ -1091,8 +1115,11 @@ struct HuggingFaceCatalogSheet: View {
     }
     
     private func handleDownloadTap(_ file: HFGGUFFile) {
+        if GGUFFilePolicy.isProjector(file.fileName) {
+            llmService.downloadProjector(file); dismiss(); return
+        }
         let assessment = hardware.assess(modelSizeBytes: file.sizeBytes, fileName: file.fileName, checkDisk: true)
-        if assessment.level == .impossibleDisk {
+        if assessment.level == .impossibleDisk || assessment.level == .component {
             alertMessage = assessment.warningMessage
             return
         }
@@ -1100,6 +1127,7 @@ struct HuggingFaceCatalogSheet: View {
             pendingRiskyFile = (file, assessment)
             return
         }
+        llmService.rememberRepo(file.repoId, for: file.fileName)
         llmService.downloadModel(
             fileName: file.fileName,
             downloadURL: file.downloadURL,
@@ -1145,10 +1173,10 @@ private struct HFFileRow: View {
                     } label: {
                         Image(systemName: "arrow.down.circle.fill")
                             .font(.title3)
-                            .foregroundColor(assessment.level == .impossibleDisk || isAnyDownloading ? .gray : OmniTheme.neonCyan)
+                            .foregroundColor(assessment.level == .impossibleDisk || (assessment.level == .component && !GGUFFilePolicy.isProjector(file.fileName)) || isAnyDownloading ? .gray : OmniTheme.neonCyan)
                     }
                     .buttonStyle(.plain)
-                    .disabled(isAnyDownloading)
+                    .disabled(isAnyDownloading || assessment.level == .impossibleDisk || (assessment.level == .component && !GGUFFilePolicy.isProjector(file.fileName)))
                 }
             }
             

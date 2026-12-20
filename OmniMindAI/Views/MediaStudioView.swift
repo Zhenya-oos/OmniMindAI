@@ -28,7 +28,7 @@ struct MediaStudioView: View {
                     HStack(spacing: 10) {
                         Image(systemName: "cpu")
                             .foregroundStyle(OmniTheme.neonHorizontalGradient)
-                        Text(selectedTab == 0 ? "Модель: \(appState.selectedImageModel)" : "Модель: \(appState.selectedVideoModel)")
+                        Text(selectedTab == 0 ? "Модель: \(AnyModelCatalog.title(appState.selectedImageModel) ?? appState.selectedImageModel)" : "Модель: \(appState.selectedVideoModel)")
                             .font(.caption)
                             .foregroundColor(.white.opacity(0.75))
                             .lineLimit(1)
@@ -38,12 +38,20 @@ struct MediaStudioView: View {
                     .padding(.vertical, 10)
                     .oledCard(cornerRadius: 14)
                     
+                    if selectedTab == 0 {
+                        Picker("Модель изображения", selection: $appState.selectedImageModel) {
+                            ForEach(appState.availableImageModels, id: \.self) { Text(AnyModelCatalog.title($0) ?? ModelBrandFormatter.format($0).shortModelName).tag($0) }
+                        }.tint(OmniTheme.neonCyan).onChange(of: appState.selectedImageModel) { _, _ in appState.saveSettings() }.disabled(appState.isGeneratingMedia)
+                    }
                     // Выбор соотношения сторон
                     HStack {
                         Text("Формат кадра:")
                             .font(.subheadline)
                             .foregroundColor(.white.opacity(0.9))
                         Spacer()
+                        if selectedTab == 0 && appState.selectedImageModel == AnyModelCatalog.flux {
+                            Text("1:1 • 1024 × 1024").font(.caption).foregroundStyle(.secondary)
+                        } else {
                         Picker("Формат", selection: $appState.studioAspectRatio) {
                             ForEach(aspectRatios, id: \.self) { ratio in
                                 Text(ratio).tag(ratio)
@@ -51,6 +59,7 @@ struct MediaStudioView: View {
                         }
                         .pickerStyle(.menu)
                         .tint(OmniTheme.neonCyan)
+                        }
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
