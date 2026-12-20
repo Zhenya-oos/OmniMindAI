@@ -1,0 +1,27 @@
+# OmniMind AI 3.2.0 — build 9 (test candidate)
+
+Base: user-supplied Update 3.1 archive. Source changes only; no IPA compiled here. No new dependencies, SQL migrations, credentials, or account schema changes. The existing Live audio implementation, cloud sync, export pipeline, and date instructions remain in place.
+
+## Changes
+- Streaming: Gemini text uses `streamGenerateContent?alt=sse`; OpenRouter uses streamed chat completions; local chat observes the actual `LLM.output` publisher. Council streams its final synthesizer result in the chat; intermediate agent output remains internal until the completed response. Draft UI is ephemeral and does not write to storage per token. Stop button cancels chat requests and calls the local engine's stop method. Ordinary Gemini document generation retains the original non-streaming function-call path to avoid breaking structured file generation.
+- Identity: shared Omni identity with app/developer, chosen model, mode, language and factual accuracy instructions. The actual provider routing can differ for auto-router model IDs.
+- Web search: respects selected depth, preserves prior subject on explicit format-only follow-ups, ranks by lexical relevance, deduplicates URLs, caps displayed sources at five and omits the unfiltered Tavily generated summary. This is heuristic retrieval, not proof of citation usage or verification of publication dates. The source list is a list of retrieved candidates, not a claim that the model used every one.
+- Catalog: LoRA, projectors, recognizable encoders and suspiciously small large-model weights are marked non-standalone or potentially separate components and blocked from standalone loading; known split files remain hidden. Extended quantization recognition and query ranking. Heuristics cannot identify every possible misnamed GGUF. The model loader rejects known components and reads header integers with unaligned-safe access.
+- Local photos: prior code never passed image pixels to the inference engine. The app now refuses direct image analysis in local text-only mode instead of pretending it saw an image, and marks previous photo turns as unavailable to local inference. Actual local vision/projector integration remains pending. Existing cloud image analysis remains available for capable models. Council OpenRouter passes image and text attachment parts to models; a text-only provider may reject image requests.
+- Tables: Gemini document tools only enabled when a file format is explicitly requested; common requests to avoid separate files override the detector. Added full table and completeness instructions. Local EOS/context limits can still truncate output; the current local model engine configuration is unchanged.
+- Localization: fixed dynamic SwiftUI settings labels to use `LocalizedStringKey`, added Russian-to-English entries for settings, account, and hardware badges. The Google sign-in button is compact and text-only; official branded artwork is not included. Other dynamic status strings and entire-app localization still require device review.
+
+## Not completed / important limitations
+- Genuine MFA is **not** implemented. It must be enforced by Supabase, including appropriate AAL policies and login/recovery flows. Existing sign-in and sync behavior are preserved. Do not treat email confirmation as a second factor. Do not run any new SQL for this release.
+- Real local vision, complete localization of every screen and service error, official Google artwork, source-level citation attribution, and guaranteed completion of long tables are not complete. No new adaptive memory, subscriptions, hosted Omni or Spark integration.
+- Linux Swift parser checked all app Swift files; pure Swift logic tests and existing cloud sync tests passed. No Xcode/iOS SDK here: full compile, dependency resolution, actual SSE endpoint behavior, local GPU performance, UI and cancellation must be verified by building on Codemagic or a Mac and running on device. Dependency remains on the existing `LLM.swift` main branch; upstream changes can affect builds.
+
+## Build and regression checklist
+1. Upload all changed/new source files and build configuration (or replace the repo with the whole archive, retaining Git history). Build on a new branch `update-3.2`. Do not overwrite the working `update-3.1` branch.
+2. Test Gemini/local/council with a 500-word answer; check first visible text before completion, no duplicates, saved text, switching chat during streaming, stop and send again. For Council expect status during architect/critic, streaming during synthesis.
+3. Search iPhone 16 Pro Max vs 17 Pro Max; then say "Давай прямо здесь, в чате, без файлов". Verify context and links, no unwanted XLSX, and all requested rows. Explicitly request Excel and verify file download. Test both 1x and 2x.
+4. Test Gemma photo offline: explicit unsupported message, no cloud fallback. Test Gemini photo and document. Check local text generation after attaching a photo. Test Live speech input and reading the answer.
+5. Search Phi-4 and inspect LoRA, mmproj, UD-Q3_K_XL. Verify known components cannot be loaded separately; load a valid Gemma model.
+6. Force English; open settings and each subsection, switch back to Russian. Test Google/email login, sign out, existing chat sync and guest migration. No database changes required.
+
+Portable checks: `bash Tests/Update32/run.sh` and `bash Tests/CloudSync/run.sh`.

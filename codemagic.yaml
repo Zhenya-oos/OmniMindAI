@@ -16,146 +16,16 @@ workflows:
             brew install xcodegen
           fi
 
-      - name: Prepare App Icon & In-App Logo Assets
+      - name: Verify checked-in app assets
         script: |
-          mkdir -p OmniMindAI/Assets.xcassets/AppIcon.appiconset
-          mkdir -p OmniMindAI/Assets.xcassets/OmniLogo.imageset
-          cat << 'EOF' > prepare_icon.swift
-          import Cocoa
-          import CoreGraphics
+          test -f OmniMindAI/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+          test -f OmniMindAI/Assets.xcassets/OmniLogo.imageset/OmniLogo.png
 
-          func saveOpaquePNG(from cgImage: CGImage, size: Int, cropRatio: CGFloat, to path: String) {
-              let minSide = CGFloat(min(cgImage.width, cgImage.height))
-              let cropSide = floor(minSide * cropRatio)
-              let originX = floor((CGFloat(cgImage.width) - cropSide) / 2.0)
-              let originY = floor((CGFloat(cgImage.height) - cropSide) / 2.0)
-              let cropRect = CGRect(x: originX, y: originY, width: cropSide, height: cropSide)
-              let source = cgImage.cropping(to: cropRect) ?? cgImage
-
-              let colorSpace = CGColorSpaceCreateDeviceRGB()
-              let bitmapInfo = CGImageAlphaInfo.noneSkipLast.rawValue
-              guard let ctx = CGContext(
-                  data: nil,
-                  width: size,
-                  height: size,
-                  bitsPerComponent: 8,
-                  bytesPerRow: 0,
-                  space: colorSpace,
-                  bitmapInfo: bitmapInfo
-              ) else {
-                  fatalError("Failed to create CGContext")
-              }
-
-              // Глубокий графитовый фон без альфа-канала (требование iOS AppIcon)
-              ctx.setFillColor(red: 0.055, green: 0.063, blue: 0.082, alpha: 1.0)
-              ctx.fill(CGRect(x: 0, y: 0, width: size, height: size))
-              ctx.interpolationQuality = .high
-              ctx.draw(source, in: CGRect(x: 0, y: 0, width: size, height: size))
-
-              guard let outCG = ctx.makeImage() else {
-                  fatalError("Failed to create output CGImage")
-              }
-              let rep = NSBitmapImageRep(cgImage: outCG)
-              guard let pngData = rep.representation(using: .png, properties: [:]) else {
-                  fatalError("Failed to encode PNG")
-              }
-              try! pngData.write(to: URL(fileURLWithPath: path))
-          }
-
-          let sourcePath = "OmniMindAI/Resources/AppIcon.png"
-          if let nsImage = NSImage(contentsOfFile: sourcePath),
-             let cgImage = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-              // Вырезаем центральные 65%, чтобы убрать внешние чёрные поля и рамку с исходника
-              saveOpaquePNG(
-                  from: cgImage,
-                  size: 1024,
-                  cropRatio: 0.65,
-                  to: "OmniMindAI/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
-              )
-              saveOpaquePNG(
-                  from: cgImage,
-                  size: 512,
-                  cropRatio: 0.65,
-                  to: "OmniMindAI/Assets.xcassets/OmniLogo.imageset/OmniLogo.png"
-              )
-              print("Prepared custom AppIcon and OmniLogo from \(sourcePath)")
-          } else {
-              // Резервный генератор на случай отсутствия AppIcon.png
-              let size = CGSize(width: 1024, height: 1024)
-              let image = NSImage(size: size)
-              image.lockFocus()
-              let ctx = NSGraphicsContext.current!.cgContext
-              let colors = [
-                  NSColor(red: 0.04, green: 0.05, blue: 0.11, alpha: 1.0).cgColor,
-                  NSColor(red: 0.09, green: 0.13, blue: 0.28, alpha: 1.0).cgColor
-              ] as CFArray
-              let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0.0, 1.0])!
-              ctx.drawLinearGradient(gradient, start: CGPoint(x: 0, y: 1024), end: CGPoint(x: 1024, y: 0), options: [])
-              ctx.setStrokeColor(NSColor(red: 0.24, green: 0.72, blue: 1.0, alpha: 0.90).cgColor)
-              ctx.setLineWidth(26)
-              ctx.strokeEllipse(in: CGRect(x: 172, y: 172, width: 680, height: 680))
-              image.unlockFocus()
-              if let tiff = image.tiffRepresentation,
-                 let bitmap = NSBitmapImageRep(data: tiff),
-                 let pngData = bitmap.representation(using: .png, properties: [:]) {
-                  try! pngData.write(to: URL(fileURLWithPath: "OmniMindAI/Assets.xcassets/AppIcon.appiconset/AppIcon.png"))
-                  try! pngData.write(to: URL(fileURLWithPath: "OmniMindAI/Assets.xcassets/OmniLogo.imageset/OmniLogo.png"))
-              }
-              print("Fallback procedural icon generated")
-          }
-          EOF
-          swift prepare_icon.swift
-          rm -f prepare_icon.swift
-
-          cat << 'EOF' > OmniMindAI/Assets.xcassets/Contents.json
-          {
-            "info" : {
-              "author" : "xcode",
-              "version" : 1
-            }
-          }
-          EOF
-
-          cat << 'EOF' > OmniMindAI/Assets.xcassets/AppIcon.appiconset/Contents.json
-          {
-            "images" : [
-              {
-                "filename" : "AppIcon.png",
-                "idiom" : "universal",
-                "platform" : "ios",
-                "size" : "1024x1024"
-              }
-            ],
-            "info" : {
-              "author" : "xcode",
-              "version" : 1
-            }
-          }
-          EOF
-
-          cat << 'EOF' > OmniMindAI/Assets.xcassets/OmniLogo.imageset/Contents.json
-          {
-            "images" : [
-              {
-                "filename" : "OmniLogo.png",
-                "idiom" : "universal",
-                "scale" : "1x"
-              },
-              {
-                "idiom" : "universal",
-                "scale" : "2x"
-              },
-              {
-                "idiom" : "universal",
-                "scale" : "3x"
-              }
-            ],
-            "info" : {
-              "author" : "xcode",
-              "version" : 1
-            }
-          }
-          EOF
+      - name: Run portable regression tests
+        script: |
+          bash Tests/Update32/run.sh
+          bash Tests/Update33/run.sh
+          bash Tests/Update34/run.sh
 
       - name: Generate project.yml & Xcode Project
         script: |
@@ -173,6 +43,9 @@ workflows:
             LLM:
               url: https://github.com/eastriverlee/LLM.swift.git
               branch: main
+            SwiftMath:
+              url: https://github.com/mgriebling/SwiftMath.git
+              exactVersion: 1.8.1
           targets:
             OmniMindAI:
               type: application
@@ -186,8 +59,11 @@ workflows:
               settings:
                 base:
                   PRODUCT_BUNDLE_IDENTIFIER: com.omnimind.ai
-                  MARKETING_VERSION: "2.0.0"
-                  CURRENT_PROJECT_VERSION: "6"
+                  SWIFT_OBJC_BRIDGING_HEADER: OmniMindAI/Native/OmniMindAI-Bridging-Header.h
+                  CLANG_CXX_LANGUAGE_STANDARD: "c++17"
+                  CLANG_ENABLE_OBJC_ARC: YES
+                  MARKETING_VERSION: "3.4.0"
+                  CURRENT_PROJECT_VERSION: "11"
                   INFOPLIST_FILE: OmniMindAI/Resources/Info.plist
                   GENERATE_INFOPLIST_FILE: NO
                   ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -196,6 +72,7 @@ workflows:
                   CODE_SIGN_IDENTITY: ""
               dependencies:
                 - package: LLM
+                - package: SwiftMath
           EOF
           xcodegen generate
 
