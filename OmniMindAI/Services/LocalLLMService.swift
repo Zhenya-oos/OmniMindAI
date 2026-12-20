@@ -103,13 +103,13 @@ private enum GGUFHeaderInspector {
         var offset = 0
         func readU32() -> UInt32? {
             guard offset + 4 <= data.count else { return nil }
-            let val = data.subdata(in: offset..<(offset + 4)).withUnsafeBytes { $0.load(as: UInt32.self) }
+            let val = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self) }
             offset += 4
             return UInt32(littleEndian: val)
         }
         func readU64() -> UInt64? {
             guard offset + 8 <= data.count else { return nil }
-            let val = data.subdata(in: offset..<(offset + 8)).withUnsafeBytes { $0.load(as: UInt64.self) }
+            let val = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: UInt64.self) }
             offset += 8
             return UInt64(littleEndian: val)
         }
@@ -552,6 +552,9 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
             throw NSError(domain: "LocalLLM", code: 404, userInfo: [NSLocalizedDescriptionKey: "Файл модели не найден на диске."])
         }
         
+        if let kind = GGUFFilePolicy.component(fileName, size: fileSizeBytes(for: fileName) ?? 0) {
+            throw NSError(domain: "LocalLLM", code: 400, userInfo: [NSLocalizedDescriptionKey: kind + ". Требуется самостоятельная текстовая модель."])
+        }
         // Reject weights larger than physical RAM before attempting allocation.
         if let size = fileSizeBytes(for: fileName), size > Int64(ProcessInfo.processInfo.physicalMemory) {
             throw NSError(domain: "LocalLLM", code: 413, userInfo: [NSLocalizedDescriptionKey: "Размер весов превышает физическую ОЗУ устройства. Выберите более компактную модель или облачный режим."])
@@ -623,7 +626,8 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
     func generateResponse(
         messages: [ChatMessage],
         userProfile: String,
-        webContext: String? = nil
+        webContext: String? = nil,
+        onUpdate: (@MainActor (String) -> Void)? = nil
     ) async throws -> String {
         guard !isGenerating else {
             throw NSError(domain: "LocalLLM", code: 429, userInfo: [NSLocalizedDescriptionKey: "Локальная модель ещё формирует предыдущий ответ. Подождите пару секунд."])
@@ -645,6 +649,12 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
             return "Пустой запрос."
         }
         let lastUserMessage = Self.sanitizeForLocalPrompt(messages[lastUserIndex].content)
+        let recentImage = messages[..<lastUserIndex].suffix(6).contains { ($0.attachments ?? []).contains(where: { $0.isImage }) }
+        let imageInCurrentTurn = (messages[lastUserIndex].attachments ?? []).contains { $0.isImage }
+        let imageReference = ["фото", "изображен", "картинк", "на снимке", "на нём", "на нем", "на ней", "photo", "image", "picture"].contains { lastUserMessage.lowercased().contains($0) }
+        if imageInCurrentTurn || (recentImage && imageReference) {
+            return "Этот локальный движок пока не получает пиксели изображения. Я не могу достоверно описать его. Для анализа фото выберите облачную модель с поддержкой изображений или используйте OCR для текста."
+        }
         
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "ru_RU")
@@ -652,7 +662,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         let currentDateString = formatter.string(from: Date())
         
         var systemText = """
-        Ты — OmniMind AI. Отвечай кратко, ясно и на языке пользователя. Не выдумывай факты.
+        \(AssistantContext.instruction(model: activeFileName, mode: "Локальный / текстовый GGUF"))
         Справочно: сегодня \(currentDateString) (упоминай дату только если пользователь сам о ней спрашивает).
         """
         
@@ -674,7 +684,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         
         let priorMessages = messages[..<lastUserIndex]
         let cleanHistory: [Chat] = priorMessages.suffix(6).compactMap { msg in
-            let sanitized = Self.sanitizeForLocalPrompt(msg.content)
+            let sanitized = Self.sanitizeForLocalPrompt(msg.content) + ((msg.attachments ?? []).contains(where: { $0.isImage }) ? " [Изображение не передано локальной модели.]" : "")
             guard !sanitized.isEmpty, sanitized != "...", !sanitized.hasPrefix("⚠️") else { return nil }
             let trimmed = String(sanitized.prefix(webContext == nil ? 900 : 450))
             return Chat(role: msg.role == .user ? .user : .bot, content: trimmed)
@@ -692,21 +702,25 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
             throw NSError(domain: "LocalLLM", code: 500, userInfo: [NSLocalizedDescriptionKey: "Не удалось подготовить контекст локальной модели."])
         }
         
+        try Task.checkCancellation()
         activeLLM.history = cleanHistory
         hasRunInferenceInCurrentContext = true
-        let firstAttempt = await runRespond(llm: activeLLM, prompt: lastUserMessage)
+        let firstAttempt = await runRespond(llm: activeLLM, prompt: lastUserMessage, onUpdate: onUpdate)
         let cleanedFirst = Self.cleanOutput(firstAttempt)
         
+        try Task.checkCancellation()
         if !Self.isEmptyOrPlaceholder(cleanedFirst) {
             return cleanedFirst
         }
         
         try await rebuildInstanceForCleanKVCache(fileName: activeFileName, systemPrompt: systemText)
+        try Task.checkCancellation()
         if let retryLLM = self.llm {
             retryLLM.history = Array(cleanHistory.suffix(2))
             hasRunInferenceInCurrentContext = true
-            let secondAttempt = await runRespond(llm: retryLLM, prompt: lastUserMessage)
+            let secondAttempt = await runRespond(llm: retryLLM, prompt: lastUserMessage, onUpdate: onUpdate)
             let cleanedSecond = Self.cleanOutput(secondAttempt)
+            try Task.checkCancellation()
             if !Self.isEmptyOrPlaceholder(cleanedSecond) {
                 return cleanedSecond
             }
@@ -746,8 +760,19 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         self.hasRunInferenceInCurrentContext = false
     }
     
-    private func runRespond(llm: LLM, prompt: String) async -> String {
+    func stopGeneration() {
+        if isGenerating { llm?.stop() }
+    }
+
+    private func runRespond(llm: LLM, prompt: String, onUpdate: (@MainActor (String) -> Void)?) async -> String {
+        let subscription = llm.$output.dropFirst()
+            .throttle(for: .milliseconds(90), scheduler: DispatchQueue.main, latest: true)
+            .sink { value in
+                Task { @MainActor in onUpdate?(Self.cleanOutput(value)) }
+            }
+        defer { subscription.cancel() }
         await llm.respond(to: prompt)
+        onUpdate?(Self.cleanOutput(llm.output))
         return llm.output
     }
     

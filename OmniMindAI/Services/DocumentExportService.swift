@@ -54,6 +54,7 @@ final class DocumentExportService {
     
     static func detectRequestedFormat(in prompt: String) -> ExportFileFormat? {
         let lower = prompt.lowercased()
+        if ["в чате", "прямо здесь", "без файла", "без файлов", "не нужно делать", "не создавай", "no file", "in chat", "do not create", "don't create"].contains(where: { lower.contains($0) }) { return nil }
         let actionTriggers = [
             "создай", "сделай", "сгенерируй", "подготовь", "собери", "оформи",
             "экспорт", "выгрузи", "сохрани", "запиши", "сформируй", "в виде файла",
