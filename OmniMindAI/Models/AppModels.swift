@@ -50,19 +50,24 @@ struct SearchSource: Identifiable, Codable, Hashable {
     let title: String
     let url: String
     let snippet: String
+    let citationIndex: Int?
+    let cited: Bool?
     
     enum CodingKeys: String, CodingKey {
         case id
         case title
         case url
         case snippet = "content"
+        case citationIndex, cited
     }
     
-    init(id: UUID = UUID(), title: String, url: String, snippet: String) {
+    init(id: UUID = UUID(), title: String, url: String, snippet: String, citationIndex: Int? = nil, cited: Bool? = nil) {
         self.id = id
         self.title = title
         self.url = url
         self.snippet = snippet
+        self.citationIndex = citationIndex
+        self.cited = cited
     }
     
     init(from decoder: Decoder) throws {
@@ -71,6 +76,8 @@ struct SearchSource: Identifiable, Codable, Hashable {
         self.title = try container.decode(String.self, forKey: .title)
         self.url = try container.decode(String.self, forKey: .url)
         self.snippet = try container.decode(String.self, forKey: .snippet)
+        self.citationIndex = try container.decodeIfPresent(Int.self, forKey: .citationIndex)
+        self.cited = try container.decodeIfPresent(Bool.self, forKey: .cited)
     }
 }
 
@@ -132,6 +139,7 @@ enum ExportFileFormat: String, Codable, CaseIterable, Identifiable, Hashable {
     case pdf
     case docx
     case xlsx
+    case pptx
     
     var id: String { rawValue }
     
@@ -142,6 +150,7 @@ enum ExportFileFormat: String, Codable, CaseIterable, Identifiable, Hashable {
         case .pdf: return "PDF документ"
         case .docx: return "Word (.docx)"
         case .xlsx: return "Excel (.xlsx)"
+        case .pptx: return "PowerPoint (.pptx)"
         }
     }
     
@@ -154,6 +163,7 @@ enum ExportFileFormat: String, Codable, CaseIterable, Identifiable, Hashable {
         case .pdf: return "doc.richtext.fill"
         case .docx: return "doc.text.fill"
         case .xlsx: return "tablecells.fill"
+        case .pptx: return "rectangle.on.rectangle"
         }
     }
     
@@ -162,6 +172,7 @@ enum ExportFileFormat: String, Codable, CaseIterable, Identifiable, Hashable {
         case .pdf: return .red
         case .docx: return .blue
         case .xlsx: return .green
+        case .pptx: return .orange
         }
     }
 }
@@ -185,7 +196,8 @@ struct GeneratedDocument: Identifiable, Codable, Hashable {
     }
     
     var fileURL: URL {
-        Self.documentsDirectory.appendingPathComponent(fileName)
+        let safe = !fileName.isEmpty && fileName != "." && fileName != ".." && !fileName.contains("/") && !fileName.contains("\\") && !fileName.contains("\0")
+        return Self.documentsDirectory.appendingPathComponent(safe ? fileName : "invalid-\(id.uuidString)")
     }
     
     var fileExists: Bool {
@@ -411,7 +423,7 @@ struct ModelBrandInfo: Hashable {
         if vendorName.isEmpty || shortModelName.lowercased().hasPrefix(vendorName.lowercased()) {
             return shortModelName
         }
-        return "\(vendorName) \(shortModelName)"
+        return shortModelName
     }
 }
 
@@ -428,6 +440,9 @@ enum ModelBrandFormatter {
             )
         }
         
+        if let title = AnyModelCatalog.title(trimmed) {
+            return ModelBrandInfo(vendorName: trimmed == AnyModelCatalog.sol ? "OpenAI" : trimmed == AnyModelCatalog.flux ? "Black Forest Labs" : "", shortModelName: title, iconSystemName: trimmed == AnyModelCatalog.sol ? "sun.max.fill" : "sparkles", brandColor: trimmed == AnyModelCatalog.sol ? .orange : .mint, isFreeTier: AnyModelCatalog.text.contains(trimmed) && trimmed != AnyModelCatalog.sol)
+        }
         let lowerTrimmed = trimmed.lowercased()
         let isFree = lowerTrimmed.hasSuffix(":free") || lowerTrimmed == "openrouter/free"
         
@@ -462,6 +477,7 @@ enum ModelBrandFormatter {
             "a3b", "a22b"
         ]
         
+        modelSlug = modelSlug.replacingOccurrences(of: #"(?i)[-_ ](?:i?q[0-9]+(?:[-_][a-z0-9]+)*|bf16|fp16|fp8)$"#, with: "", options: .regularExpression)
         let rawTokens = modelSlug
             .replacingOccurrences(of: "_", with: "-")
             .split(separator: "-")
@@ -498,7 +514,11 @@ enum ModelBrandFormatter {
             }
         }
         
-        let cleanModelName = formattedWords.isEmpty ? modelSlug : formattedWords.joined(separator: " ")
+        var cleanModelName = formattedWords.isEmpty ? modelSlug : formattedWords.joined(separator: " ")
+        cleanModelName = cleanModelName.replacingOccurrences(of: #"(?i)\s+generate\s+\d{3}$"#, with: "", options: .regularExpression)
+        if cleanModelName.lowercased().contains("ministral") {
+            cleanModelName = cleanModelName.replacingOccurrences(of: #"(?i)^(?:mistral )?ministral 3 (\d+B)(?:.*)$"#, with: "Ministral $1", options: .regularExpression)
+        }
         let brand = vendorStyle(for: providerRaw, isCloudFallback: hasCloudPrefix)
         
         return ModelBrandInfo(
@@ -511,7 +531,7 @@ enum ModelBrandFormatter {
     }
     
     private static func detectVendorFromSlug(_ lower: String, isLocal: Bool) -> String {
-        if lower.contains("gemini") || lower.contains("gemma") { return "google" }
+        if lower.contains("gemini") || lower.contains("gemma") || lower.contains("imagen") || lower.contains("veo") { return "google" }
         if lower.contains("llama") { return "meta-llama" }
         if lower.contains("qwen") { return "qwen" }
         if lower.contains("nemotron") { return "nvidia" }
@@ -581,6 +601,7 @@ enum APIErrorMapper {
             }
         }
         
+        if nsError.domain == "AnyModel" { return nsError.localizedDescription }
         let rawText = error.localizedDescription
         let httpCode = (nsError.domain == "HTTP" || (400...599).contains(nsError.code)) ? nsError.code : nil
         return humanReadable(rawMessage: rawText, statusCode: httpCode)
@@ -593,7 +614,7 @@ enum APIErrorMapper {
         let waitHint = retrySeconds.map { " Подождите \($0) сек. и попробуйте снова." } ?? " Подождите пару секунд и повторите запрос."
         
         if statusCode == 429 || lower.contains("\"code\":429") || lower.contains("rate-limited") || lower.contains("rate limit") || lower.contains("overloaded") || lower.contains("quota exceeded") || lower.contains("resource_exhausted") {
-            return "Модель временно перегружена запросами.\(waitHint)"
+            return "Достигнут лимит запросов или токенов API. Если исчерпана дневная квота, потребуется её обновление или другая модель.\(waitHint)"
         }
         
         if statusCode == 402 || lower.contains("\"code\":402") || lower.contains("insufficient credits") || lower.contains("payment required") || lower.contains("more credits") {
@@ -605,7 +626,7 @@ enum APIErrorMapper {
         }
         
         if statusCode == 404 || lower.contains("\"code\":404") || lower.contains("no endpoints found") || lower.contains("model not found") || lower.contains("is not found") {
-            return "Выбранная модель сейчас недоступна у провайдера. Выберите другую модель или «Авто-выбор (Бесплатно)» в Настройках."
+            return "Выбранная модель сейчас недоступна у провайдера. Обновите список доступных моделей или выберите другую в настройках."
         }
         
         if statusCode == 413 || lower.contains("context length") || lower.contains("maximum context") || lower.contains("too many tokens") {
