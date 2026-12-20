@@ -1,0 +1,121 @@
+#import "LocalVisionBridge.h"
+#import <ImageIO/ImageIO.h>
+#import <CoreGraphics/CoreGraphics.h>
+#include <vector>
+#include <memory>
+#include <string>
+#include <cstring>
+#include <algorithm>
+
+// Build against the SAME binary target shipped by LLM.swift. Some revisions
+// omit mtmd from the Apple framework. In those builds the UI fails closed.
+#if __has_include(<llama/llama.h>) && __has_include(<llama/mtmd.h>) && __has_include(<llama/mtmd-helper.h>)
+#include <llama/llama.h>
+#include <llama/mtmd.h>
+#include <llama/mtmd-helper.h>
+#define OMNI_HAS_MTMD 1
+#elif __has_include("llama.h") && __has_include("mtmd.h") && __has_include("mtmd-helper.h")
+#include "llama.h"
+#include "mtmd.h"
+#include "mtmd-helper.h"
+#define OMNI_HAS_MTMD 1
+#else
+#define OMNI_HAS_MTMD 0
+#endif
+
+#if OMNI_HAS_MTMD
+// mtmd_input_text gained text_len in newer llama.cpp versions.
+template<typename T> static auto setTextLength(T &v, size_t n, int) -> decltype(v.text_len = n, void()) { v.text_len = n; }
+template<typename T> static void setTextLength(T &, size_t, long) {}
+
+static mtmd_bitmap *bitmapFromData(NSData *data) {
+    CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)data, nullptr);
+    if (!src) return nullptr;
+    NSDictionary *options = @{(__bridge id)kCGImageSourceCreateThumbnailFromImageAlways:@YES,
+                              (__bridge id)kCGImageSourceCreateThumbnailWithTransform:@YES,
+                              (__bridge id)kCGImageSourceThumbnailMaxPixelSize:@768};
+    CGImageRef image = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)options);
+    CFRelease(src);
+    if (!image) return nullptr;
+    size_t w = CGImageGetWidth(image), h = CGImageGetHeight(image);
+    if (!w || !h || w > 768 || h > 768) { CGImageRelease(image); return nullptr; }
+    std::vector<uint8_t> rgba(w*h*4), rgb(w*h*3);
+    CGColorSpaceRef color = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(rgba.data(), w, h, 8, w*4, color, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(color);
+    if (!ctx) { CGImageRelease(image); return nullptr; }
+    CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);
+    CGContextFillRect(ctx, CGRectMake(0,0,w,h));
+    CGContextDrawImage(ctx, CGRectMake(0,0,w,h), image);
+    CGContextRelease(ctx); CGImageRelease(image);
+    for (size_t i=0;i<w*h;i++) { rgb[3*i]=rgba[4*i]; rgb[3*i+1]=rgba[4*i+1]; rgb[3*i+2]=rgba[4*i+2]; }
+    return mtmd_bitmap_init((uint32_t)w, (uint32_t)h, rgb.data());
+}
+#endif
+
+@implementation OmniLocalVisionBridge
++ (BOOL)isAvailable { return OMNI_HAS_MTMD != 0; }
++ (NSString *)runWithModel:(NSString *)modelPath projector:(NSString *)projector image:(NSData *)image prompt:(NSString *)prompt update:(BOOL (^)(NSString *))update cancelled:(BOOL (^)(void))cancelled {
+#if OMNI_HAS_MTMD
+    @autoreleasepool {
+        try {
+            // LLM.swift has already initialized the shared llama backend when
+            // the text model was activated. Do not free its global backend here.
+            if (cancelled()) return @"ERROR: Остановлено";
+            auto mp = llama_model_default_params(); mp.n_gpu_layers = 99;
+            std::unique_ptr<llama_model, decltype(&llama_model_free)> model(llama_model_load_from_file(modelPath.fileSystemRepresentation, mp), llama_model_free);
+            if (!model) return @"ERROR: Не удалось открыть GGUF";
+            if (cancelled()) return @"ERROR: Остановлено";
+            auto cp = llama_context_default_params(); cp.n_ctx = 4096; cp.n_batch = 256; cp.n_ubatch = 256; cp.n_threads = 4; cp.n_threads_batch = 4;
+            std::unique_ptr<llama_context, decltype(&llama_free)> context(llama_init_from_model(model.get(), cp), llama_free);
+            if (!context) return @"ERROR: Не удалось выделить контекст";
+            auto vp = mtmd_context_params_default(); vp.use_gpu = true; vp.n_threads = 4; vp.print_timings = false;
+            std::unique_ptr<mtmd_context, decltype(&mtmd_free)> vision(mtmd_init_from_file(projector.fileSystemRepresentation, model.get(), vp), mtmd_free);
+            if (!vision || !mtmd_support_vision(vision.get())) return @"ERROR: Проектор несовместим с моделью или не поддерживает зрение";
+            if (cancelled()) return @"ERROR: Остановлено";
+            std::unique_ptr<mtmd_bitmap, decltype(&mtmd_bitmap_free)> bitmap(bitmapFromData(image), mtmd_bitmap_free);
+            if (!bitmap) return @"ERROR: Не удалось декодировать пиксели";
+            // Gemma 3 IT uses its user/model turn markers. Media marker is
+            // expanded to the model's actual visual embeddings by libmtmd.
+            std::string text = "<start_of_turn>user\n";
+            text += mtmd_default_marker(); text += "\n"; text += prompt.UTF8String; text += "<end_of_turn>\n<start_of_turn>model\n";
+            mtmd_input_text input{}; input.text = text.c_str(); setTextLength(input, text.size(), 0); input.add_special = true; input.parse_special = true;
+            const mtmd_bitmap *bitmaps[] = {bitmap.get()};
+            std::unique_ptr<mtmd_input_chunks, decltype(&mtmd_input_chunks_free)> chunks(mtmd_input_chunks_init(), mtmd_input_chunks_free);
+            if (!chunks || mtmd_tokenize(vision.get(), chunks.get(), &input, bitmaps, 1) != 0) return @"ERROR: Не удалось подготовить мультимодальный запрос";
+            if (mtmd_helper_get_n_tokens(chunks.get()) > 3000) return @"ERROR: Запрос слишком велик для локального визуального контекста";
+            llama_pos past = 0;
+            if (mtmd_helper_eval_chunks(vision.get(), context.get(), chunks.get(), 0, 0, 256, true, &past) != 0) return @"ERROR: Не удалось вычислить визуальные эмбеддинги";
+            if (cancelled()) return @"ERROR: Остановлено";
+            const llama_vocab *vocab = llama_model_get_vocab(model.get());
+            std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)> sampler(llama_sampler_chain_init(llama_sampler_chain_default_params()), llama_sampler_free);
+            if (!sampler) return @"ERROR: Не удалось подготовить генерацию";
+            llama_sampler_chain_add(sampler.get(), llama_sampler_init_top_k(40));
+            llama_sampler_chain_add(sampler.get(), llama_sampler_init_top_p(0.9f,1));
+            llama_sampler_chain_add(sampler.get(), llama_sampler_init_temp(0.4f));
+            llama_sampler_chain_add(sampler.get(), llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
+            std::string result;
+            NSString *last = @"";
+            for (int i=0; i<768 && past+i<4095 && !cancelled(); i++) {
+                llama_token token = llama_sampler_sample(sampler.get(), context.get(), -1);
+                if (llama_vocab_is_eog(vocab, token)) break;
+                char piece[256]; int n = llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, false);
+                if (n < 0) {
+                    std::vector<char> big(-n);
+                    n = llama_token_to_piece(vocab, token, big.data(), (int)big.size(), 0, false);
+                    if (n > 0) result.append(big.data(), n);
+                } else if (n > 0) result.append(piece,n);
+                // UTF-8 token pieces can split a character; only publish a
+                // complete valid snapshot. No replacement characters per token.
+                NSString *valid = [[NSString alloc] initWithBytes:result.data() length:result.size() encoding:NSUTF8StringEncoding];
+                if (valid) { last = valid; if (!update(valid)) break; }
+                if (llama_decode(context.get(), llama_batch_get_one(&token, 1)) != 0) return @"ERROR: Сбой локальной генерации";
+            }
+            return last.length ? last : @"ERROR: Модель не вернула текст";
+        } catch (...) { return @"ERROR: Ошибка локального мультимодального движка"; }
+    }
+#else
+    return @"ERROR: В этой сборке LLM.swift не экспортирует mtmd. Требуется совместимая llama.xcframework.";
+#endif
+}
+@end
