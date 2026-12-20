@@ -2,7 +2,7 @@ name: Build Unsigned IPA for iOS
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, update-3.4 ]
   workflow_dispatch:
 
 jobs:
@@ -34,82 +34,16 @@ jobs:
             brew install xcodegen
           fi
 
-      - name: Generate App Icon (1024x1024)
+      - name: Verify checked-in app assets
         run: |
-          mkdir -p OmniMindAI/Assets.xcassets/AppIcon.appiconset
-          cat << 'EOF' > make_icon.swift
-          import Cocoa
+          test -f OmniMindAI/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+          test -f OmniMindAI/Assets.xcassets/OmniLogo.imageset/OmniLogo.png
 
-          let size = CGSize(width: 1024, height: 1024)
-          let image = NSImage(size: size)
-          image.lockFocus()
-
-          let ctx = NSGraphicsContext.current!.cgContext
-
-          // Dark cosmic background gradient (edge-to-edge, no border)
-          let colors = [
-              NSColor(red: 0.04, green: 0.05, blue: 0.11, alpha: 1.0).cgColor,
-              NSColor(red: 0.09, green: 0.13, blue: 0.28, alpha: 1.0).cgColor
-          ] as CFArray
-          let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0.0, 1.0])!
-          ctx.drawLinearGradient(gradient, start: CGPoint(x: 0, y: 1024), end: CGPoint(x: 1024, y: 0), options: [])
-
-          // Outer neon ring
-          ctx.setStrokeColor(NSColor(red: 0.24, green: 0.72, blue: 1.0, alpha: 0.90).cgColor)
-          ctx.setLineWidth(26)
-          ctx.strokeEllipse(in: CGRect(x: 172, y: 172, width: 680, height: 680))
-
-          // Inner glowing ring
-          ctx.setStrokeColor(NSColor(red: 0.58, green: 0.34, blue: 1.0, alpha: 0.92).cgColor)
-          ctx.setLineWidth(14)
-          ctx.strokeEllipse(in: CGRect(x: 245, y: 245, width: 534, height: 534))
-
-          // Center neural core
-          ctx.setFillColor(NSColor(red: 0.34, green: 0.80, blue: 1.0, alpha: 1.0).cgColor)
-          ctx.fillEllipse(in: CGRect(x: 412, y: 412, width: 200, height: 200))
-
-          // Orbital nodes
-          let nodes: [(CGFloat, CGFloat)] = [(512, 852), (512, 172), (172, 512), (852, 512)]
-          ctx.setFillColor(NSColor.white.cgColor)
-          for (nx, ny) in nodes {
-              ctx.fillEllipse(in: CGRect(x: nx - 28, y: ny - 28, width: 56, height: 56))
-          }
-
-          image.unlockFocus()
-
-          if let tiff = image.tiffRepresentation,
-             let bitmap = NSBitmapImageRep(data: tiff),
-             let pngData = bitmap.representation(using: .png, properties: [:]) {
-              try! pngData.write(to: URL(fileURLWithPath: "OmniMindAI/Assets.xcassets/AppIcon.appiconset/AppIcon.png"))
-          }
-          EOF
-          swift make_icon.swift
-
-          cat << 'EOF' > OmniMindAI/Assets.xcassets/Contents.json
-          {
-            "info" : {
-              "author" : "xcode",
-              "version" : 1
-            }
-          }
-          EOF
-
-          cat << 'EOF' > OmniMindAI/Assets.xcassets/AppIcon.appiconset/Contents.json
-          {
-            "images" : [
-              {
-                "filename" : "AppIcon.png",
-                "idiom" : "universal",
-                "platform" : "ios",
-                "size" : "1024x1024"
-              }
-            ],
-            "info" : {
-              "author" : "xcode",
-              "version" : 1
-            }
-          }
-          EOF
+      - name: Run portable regression tests
+        run: |
+          bash Tests/Update32/run.sh
+          bash Tests/Update33/run.sh
+          bash Tests/Update34/run.sh
 
       - name: Generate project.yml & Xcode Project
         run: |
@@ -127,6 +61,9 @@ jobs:
             LLM:
               url: https://github.com/eastriverlee/LLM.swift.git
               branch: main
+            SwiftMath:
+              url: https://github.com/mgriebling/SwiftMath.git
+              exactVersion: 1.8.1
           targets:
             OmniMindAI:
               type: application
@@ -134,13 +71,17 @@ jobs:
               sources:
                 - path: OmniMindAI
                   excludes:
+                    - Resources/AppIcon.png
                     - Resources/Info.plist
                     - "**/Info.plist"
               settings:
                 base:
                   PRODUCT_BUNDLE_IDENTIFIER: com.omnimind.ai
-                  MARKETING_VERSION: "2.0.0"
-                  CURRENT_PROJECT_VERSION: "6"
+                  SWIFT_OBJC_BRIDGING_HEADER: OmniMindAI/Native/OmniMindAI-Bridging-Header.h
+                  CLANG_CXX_LANGUAGE_STANDARD: "c++17"
+                  CLANG_ENABLE_OBJC_ARC: YES
+                  MARKETING_VERSION: "3.4.0"
+                  CURRENT_PROJECT_VERSION: "11"
                   INFOPLIST_FILE: OmniMindAI/Resources/Info.plist
                   GENERATE_INFOPLIST_FILE: NO
                   ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -149,6 +90,7 @@ jobs:
                   CODE_SIGN_IDENTITY: ""
               dependencies:
                 - package: LLM
+                - package: SwiftMath
           EOF
           xcodegen generate
 
