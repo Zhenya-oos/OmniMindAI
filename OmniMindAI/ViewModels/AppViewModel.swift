@@ -50,6 +50,16 @@ final class AppViewModel: ObservableObject {
         }
     }
     @Published var isSending: Bool = false
+    @Published private(set) var streamingDraft = ""
+    @Published private(set) var streamingSessionID: UUID?
+    private var streamingGeneration: UUID?
+    private var sendTask: Task<String?, Never>?
+
+    func cancelGeneration() {
+        sendTask?.cancel()
+        currentSearchTask?.cancel()
+        LocalLLMService.shared.stopGeneration()
+    }
     @Published var sendingElapsedSeconds: Int = 0
     @Published var councilStatusText: String? = nil
     @Published var pendingAttachments: [ChatAttachment] = []
@@ -717,17 +727,7 @@ final class AppViewModel: ObservableObject {
     }
     
     private func buildContextualSearchQuery(currentQuery: String, history: [ChatMessage]) -> String {
-        let trimmed = currentQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        let previousUserMessages = history.filter { $0.role == .user }
-        if trimmed.count < 45, previousUserMessages.count >= 2 {
-            let previousTopic = previousUserMessages[previousUserMessages.count - 2].content
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !previousTopic.isEmpty && !TavilyService.shared.shouldSkipSearch(for: previousTopic) {
-                let shortTopic = String(previousTopic.prefix(120))
-                return "\(shortTopic) — \(trimmed)"
-            }
-        }
-        return trimmed
+        SearchQueryPolicy.contextual(currentQuery, previous: Array(history.filter { $0.role == .user }.dropLast().map(\.content)))
     }
     
     private func performOptionalWebSearch(
@@ -737,7 +737,7 @@ final class AppViewModel: ObservableObject {
     ) async -> (context: String?, sources: [SearchSource]?, failedReason: String?) {
         guard isWebSearchEnabled,
               !query.isEmpty,
-              !TavilyService.shared.shouldSkipSearch(for: query) else {
+              !TavilyService.shared.shouldSkipSearch(for: buildContextualSearchQuery(currentQuery: query, history: history)) else {
             return (nil, nil, nil)
         }
         
@@ -753,7 +753,7 @@ final class AppViewModel: ObservableObject {
             let result = try await task.value
             let ctx = result.context.isEmpty ? nil : result.context
             let srcs = result.sources.isEmpty ? nil : result.sources
-            return (ctx, srcs, nil)
+            return (ctx, srcs, srcs == nil ? "Нет достаточно релевантных результатов." : nil)
         } catch is CancellationError {
             return (nil, nil, "Поиск отменён")
         } catch {
@@ -765,7 +765,8 @@ final class AppViewModel: ObservableObject {
         roleDisplayName: String,
         messages: [ChatMessage],
         openRouterModel: String,
-        roleInstruction: String
+        roleInstruction: String,
+        onUpdate: (@MainActor (String) -> Void)? = nil
     ) async throws -> (text: String, actualModelUsed: String) {
         let trimmedORKey = openRouterApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedORKey.isEmpty else {
@@ -774,7 +775,8 @@ final class AppViewModel: ObservableObject {
                 model: selectedTextModel,
                 apiKey: geminiApiKey,
                 userProfile: userProfile,
-                extraSystemPrompt: roleInstruction
+                extraSystemPrompt: roleInstruction,
+                onUpdate: onUpdate ?? { _ in }
             )
             return (reply, selectedTextModel)
         }
@@ -785,7 +787,8 @@ final class AppViewModel: ObservableObject {
                 model: openRouterModel,
                 apiKey: trimmedORKey,
                 userProfile: userProfile,
-                extraSystemPrompt: roleInstruction
+                extraSystemPrompt: roleInstruction,
+                onUpdate: onUpdate ?? { _ in }
             )
             return (reply, openRouterModel)
         } catch {
@@ -800,7 +803,7 @@ final class AppViewModel: ObservableObject {
                 || rawError.contains("no endpoints")
                 || rawError.contains("timed out")
             
-            guard isRetryable else { throw error }
+            guard isRetryable, onUpdate == nil || streamingDraft.isEmpty else { throw error }
             
             let waitSec = min(APIErrorMapper.extractRetrySeconds(from: error.localizedDescription) ?? 2, 10)
             let fallbackModel = (openRouterModel.hasSuffix(":free") && openRouterModel != "openrouter/free")
@@ -815,7 +818,8 @@ final class AppViewModel: ObservableObject {
                 model: fallbackModel,
                 apiKey: trimmedORKey,
                 userProfile: userProfile,
-                extraSystemPrompt: roleInstruction
+                extraSystemPrompt: roleInstruction,
+                onUpdate: onUpdate ?? { _ in }
             )
             return (retryReply, fallbackModel)
         }
@@ -832,11 +836,20 @@ final class AppViewModel: ObservableObject {
     
     // MARK: - Отправка сообщения (текст + Live-голос + Function Calling)
     func sendMessage() async {
-        _ = await sendMessageReturningReply(overrideText: nil)
+        guard sendTask == nil, !isSending else { return }
+        let task = Task { await self.sendMessageReturningReply(overrideText: nil) }
+        sendTask = task
+        _ = await task.value
+        sendTask = nil
     }
     
     func sendVoiceMessage(_ transcript: String) async -> String? {
-        await sendMessageReturningReply(overrideText: transcript)
+        guard sendTask == nil, !isSending else { return nil }
+        let task = Task { await self.sendMessageReturningReply(overrideText: transcript) }
+        sendTask = task
+        let result = await withTaskCancellationHandler(operation: { await task.value }, onCancel: { task.cancel() })
+        sendTask = nil
+        return result
     }
     
     @discardableResult
@@ -855,10 +868,21 @@ final class AppViewModel: ObservableObject {
             pendingAttachments.removeAll()
         }
         isSending = true
+        streamingDraft = ""
+        streamingSessionID = targetSessionID
+        let generation = UUID()
+        streamingGeneration = generation
+        let onUpdate: @MainActor (String) -> Void = { [weak self] value in
+            guard let self, self.streamingGeneration == generation, !Task.isCancelled else { return }
+            self.streamingDraft = value
+        }
         councilStatusText = nil
         HapticSoundService.shared.sendMessage()
         startSendingTimer()
         defer {
+            streamingGeneration = nil
+            streamingDraft = ""
+            streamingSessionID = nil
             stopSendingTimer()
             isSending = false
             councilStatusText = nil
@@ -877,7 +901,7 @@ final class AppViewModel: ObservableObject {
         let combinedSystemInstruction = dateInstruction + docHint
         let shouldSearchNow = isWebSearchEnabled
             && !text.isEmpty
-            && !TavilyService.shared.shouldSkipSearch(for: text)
+            && !TavilyService.shared.shouldSkipSearch(for: buildContextualSearchQuery(currentQuery: text, history: historyForContext))
         
         switch selectedMode {
         case .local:
@@ -886,6 +910,7 @@ final class AppViewModel: ObservableObject {
                     councilStatusText = "🌐 Поиск в Tavily..."
                 }
                 let search = await performOptionalWebSearch(query: text, history: historyForContext, depth: tavilySearchDepth)
+                try Task.checkCancellation()
                 if let reason = search.failedReason {
                     chatAlertMessage = "Поиск Tavily: \(reason). Ответ будет без веб-источников."
                 }
@@ -916,8 +941,10 @@ final class AppViewModel: ObservableObject {
                 let reply = try await LocalLLMService.shared.generateResponse(
                     messages: historyForContext,
                     userProfile: userProfile,
-                    webContext: combinedWebAndFilesContext.isEmpty ? nil : combinedWebAndFilesContext
+                    webContext: combinedWebAndFilesContext.isEmpty ? nil : combinedWebAndFilesContext,
+                    onUpdate: onUpdate
                 )
+                try Task.checkCancellation()
                 let activeLocalModel = LocalLLMService.shared.loadedModelName ?? "Локальный ИИ"
                 let generatedDocs = await buildRequestedDocumentsIfNeeded(from: reply, requestedFormat: requestedDocFormat)
                 
@@ -930,7 +957,14 @@ final class AppViewModel: ObservableObject {
                 ), to: targetSessionID)
                 HapticSoundService.shared.receiveMessage()
                 return reply
+            } catch is CancellationError {
+                if !streamingDraft.isEmpty { appendMessage(ChatMessage(role: .assistant, content: streamingDraft + "\n\n⚠️ Генерация остановлена."), to: targetSessionID) }
+                return nil
             } catch {
+                if Task.isCancelled {
+                    if !streamingDraft.isEmpty { appendMessage(ChatMessage(role: .assistant, content: streamingDraft + "\n\n⚠️ Генерация остановлена."), to: targetSessionID) }
+                    return nil
+                }
                 let errText = "⚠️ \(APIErrorMapper.humanReadable(error))"
                 appendMessage(ChatMessage(role: .assistant, content: errText), to: targetSessionID)
                 HapticSoundService.shared.error()
@@ -943,6 +977,7 @@ final class AppViewModel: ObservableObject {
                     councilStatusText = "🌐 Поиск в Tavily..."
                 }
                 let search = await performOptionalWebSearch(query: text, history: historyForContext, depth: tavilySearchDepth)
+                try Task.checkCancellation()
                 if let reason = search.failedReason {
                     chatAlertMessage = "Поиск Tavily: \(reason). Ответ будет без веб-источников."
                 }
@@ -962,10 +997,12 @@ final class AppViewModel: ObservableObject {
                     userProfile: userProfile,
                     searchContext: search.context,
                     extraSystemPrompt: combinedSystemInstruction,
-                    enableFileTool: true,
-                    forceFileTool: requestedDocFormat != nil
+                    enableFileTool: requestedDocFormat != nil,
+                    forceFileTool: requestedDocFormat != nil,
+                    onUpdate: onUpdate
                 )
                 
+                try Task.checkCancellation()
                 // Собираем офисные файлы, если модель вызвала Function Calling (create_office_file)
                 var generatedDocs: [GeneratedDocument] = []
                 for req in geminiResult.fileRequests {
@@ -993,7 +1030,14 @@ final class AppViewModel: ObservableObject {
                 ), to: targetSessionID)
                 HapticSoundService.shared.receiveMessage()
                 return geminiResult.text
+            } catch is CancellationError {
+                if !streamingDraft.isEmpty { appendMessage(ChatMessage(role: .assistant, content: streamingDraft + "\n\n⚠️ Генерация остановлена."), to: targetSessionID) }
+                return nil
             } catch {
+                if Task.isCancelled {
+                    if !streamingDraft.isEmpty { appendMessage(ChatMessage(role: .assistant, content: streamingDraft + "\n\n⚠️ Генерация остановлена."), to: targetSessionID) }
+                    return nil
+                }
                 let errText = "⚠️ \(APIErrorMapper.humanReadable(error))"
                 appendMessage(ChatMessage(role: .assistant, content: errText), to: targetSessionID)
                 HapticSoundService.shared.error()
@@ -1010,6 +1054,7 @@ final class AppViewModel: ObservableObject {
                 if shouldSearchNow {
                     councilStatusText = "🌐 Поиск в Tavily..."
                     let search = await performOptionalWebSearch(query: text, history: historyForContext, depth: tavilySearchDepth)
+                try Task.checkCancellation()
                 if let reason = search.failedReason {
                     chatAlertMessage = "Поиск Tavily: \(reason). Ответ будет без веб-источников."
                 }
@@ -1059,9 +1104,11 @@ final class AppViewModel: ObservableObject {
                     roleDisplayName: "Синтезатор",
                     messages: synthHistory,
                     openRouterModel: councilSynthesizerModel,
-                    roleInstruction: "\(combinedSystemInstruction)\(searchContextBlock)\nТы — Агент 3 (Синтезатор). Сформируй окончательное, чёткое и максимально полезное решение для пользователя."
+                    roleInstruction: "\(combinedSystemInstruction)\(searchContextBlock)\nТы — Агент 3 (Синтезатор). Сформируй окончательное, чёткое и максимально полезное решение для пользователя.",
+                    onUpdate: onUpdate
                 )
                 
+                try Task.checkCancellation()
                 let thoughts = [
                     ConsiliumAgentThought(
                         roleTitle: "🏛 Архитектор",
@@ -1086,7 +1133,11 @@ final class AppViewModel: ObservableObject {
                 ), to: targetSessionID)
                 HapticSoundService.shared.receiveMessage()
                 return finalResult.text
+            } catch is CancellationError {
+                if !streamingDraft.isEmpty { appendMessage(ChatMessage(role: .assistant, content: streamingDraft + "\n\n⚠️ Генерация остановлена."), to: targetSessionID) }
+                return nil
             } catch {
+                if Task.isCancelled { return nil }
                 if let arch = savedArchitect {
                     var partialThoughts = [
                         ConsiliumAgentThought(
