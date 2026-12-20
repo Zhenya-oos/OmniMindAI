@@ -1,6 +1,6 @@
 name: OmniMindAI
 options:
-  bundleIdPrefix: com.zhenya.omnimind
+  bundleIdPrefix: com.omnimind
   deploymentTarget:
     iOS: "17.0"
   xcodeVersion: "16.0"
@@ -8,8 +8,10 @@ options:
 packages:
   LLM:
     url: https://github.com/eastriverlee/LLM.swift.git
-    from: 1.7.0
-
+    branch: main
+  SwiftMath:
+    url: https://github.com/mgriebling/SwiftMath.git
+    exactVersion: 1.8.1
 targets:
   OmniMindAI:
     type: application
@@ -17,11 +19,22 @@ targets:
     deploymentTarget: "17.0"
     sources:
       - path: OmniMindAI
+        excludes:
+          - Resources/Info.plist
+          - Resources/AppIcon.png
+          - "**/Info.plist"
     dependencies:
       - package: LLM
+      - package: SwiftMath
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.zhenya.omnimind.app
+        PRODUCT_BUNDLE_IDENTIFIER: com.omnimind.ai
+        SWIFT_OBJC_BRIDGING_HEADER: OmniMindAI/Native/OmniMindAI-Bridging-Header.h
+        CLANG_CXX_LANGUAGE_STANDARD: "c++17"
+        CLANG_ENABLE_OBJC_ARC: YES
+        MARKETING_VERSION: "3.3.0"
+        CURRENT_PROJECT_VERSION: "10"
+        GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: OmniMindAI/Resources/Info.plist
         CODE_SIGN_IDENTITY: ""
         CODE_SIGNING_REQUIRED: "NO"
