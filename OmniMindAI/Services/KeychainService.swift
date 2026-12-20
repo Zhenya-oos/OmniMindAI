@@ -9,6 +9,11 @@ final class KeychainService {
     private init() {}
     
     enum KeyName: String {
+        case cloudSession = "com.omnimind.cloudSession"
+        case cloudVerifier = "com.omnimind.cloudVerifier"
+        case cloudPendingRecovery = "com.omnimind.cloudPendingRecovery"
+        case cloudRecovery = "com.omnimind.cloudRecovery"
+        case anyModelAPIKey = "com.omnimind.anyModelApiKey"
         case geminiAPIKey = "com.omnimind.geminiApiKey"
         case tavilyAPIKey = "com.omnimind.tavilyApiKey"
         case openRouterAPIKey = "com.omnimind.openRouterApiKey"
@@ -20,12 +25,17 @@ final class KeychainService {
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrAccount as String: key.rawValue
         ]
-        SecItemDelete(query as CFDictionary)
-        
-        guard !value.isEmpty else { return }
+        guard !value.isEmpty else {
+            SecItemDelete(query as CFDictionary)
+            return
+        }
+        if read(for: key) == value { return }
+        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        guard status == errSecItemNotFound else { return }
         
         var addQuery = query
         addQuery[kSecValueData as String] = data
+        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         SecItemAdd(addQuery as CFDictionary, nil)
     }
     
@@ -261,7 +271,8 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
         model: String,
         apiKey: String,
         userProfile: String,
-        extraSystemPrompt: String? = nil
+        extraSystemPrompt: String? = nil,
+        onUpdate: (@MainActor (String) -> Void)? = nil
     ) async throws -> String {
         guard !apiKey.isEmpty else {
             throw NSError(domain: "OpenRouter", code: 401, userInfo: [NSLocalizedDescriptionKey: "Не задан OpenRouter API Key."])
@@ -275,7 +286,7 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
         request.setValue("OmniMind AI iOS", forHTTPHeaderField: "X-Title")
         request.timeoutInterval = 45
         
-        var systemPrompt = "Ты — полезный ИИ-ассистент OmniMind AI. Отвечай чётко, структурированно и на языке пользователя."
+        var systemPrompt = AssistantContext.instruction(model: model, mode: "Консилиум / OpenRouter")
         let trimmedProfile = userProfile.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedProfile.isEmpty {
             systemPrompt += "\nИнформация о пользователе: \(trimmedProfile)"
@@ -284,21 +295,71 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
             systemPrompt += "\n\(extra)"
         }
         
-        var apiMessages: [[String: String]] = [
+        var apiMessages: [[String: Any]] = [
             ["role": "system", "content": systemPrompt]
         ]
         
         for msg in messages.suffix(10) {
             let role = msg.role == .user ? "user" : "assistant"
-            apiMessages.append(["role": role, "content": msg.content])
+            var parts: [[String: Any]] = [["type": "text", "text": msg.content]]
+            for attachment in msg.attachments ?? [] {
+                if attachment.isImage, let data = attachment.base64Data {
+                    parts.append(["type": "image_url", "image_url": ["url": "data:\(attachment.mimeType);base64,\(data)"]])
+                } else if let text = attachment.textContent {
+                    parts.append(["type": "text", "text": "\(attachment.fileName):\n\(text)"])
+                }
+            }
+            apiMessages.append(["role": role, "content": parts.count == 1 ? msg.content as Any : parts as Any])
         }
         
         let body: [String: Any] = [
             "model": model,
-            "messages": apiMessages
+            "messages": apiMessages,
+            "stream": onUpdate != nil
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        
+        if let onUpdate {
+            request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+            var (bytes, response) = try await URLSession.shared.bytes(for: request)
+        if let http = response as? HTTPURLResponse, let delay = HTTPRetryPolicy.delay(status: http.statusCode, retryAfter: http.value(forHTTPHeaderField: "Retry-After")) {
+            try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            (bytes, response) = try await URLSession.shared.bytes(for: request)
+        }
+            guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+            guard (200...299).contains(http.statusCode) else {
+                throw NSError(domain: "HTTP", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "OpenRouter HTTP \(http.statusCode)"])
+            }
+            var text = ""
+            var finished = false
+            var lastUpdate = Date.distantPast
+            do {
+                for try await line in bytes.lines {
+                try Task.checkCancellation()
+                guard let payload = StreamPayload.data(from: line), !payload.isEmpty else { continue }
+                if payload == "[DONE]" { finished = true; break }
+                guard let obj = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any] else { continue }
+                if let error = obj["error"] as? [String: Any] {
+                    throw NSError(domain: "OpenRouter", code: 502, userInfo: [NSLocalizedDescriptionKey: error["message"] as? String ?? "Streaming error"])
+                }
+                if let choice = (obj["choices"] as? [[String: Any]])?.first, let reason = choice["finish_reason"] as? String {
+                    finished = true
+                    if reason == "length" { text += "\n\n⚠️ Ответ достиг лимита генерации." }
+                    if reason == "error" { throw URLError(.cannotParseResponse) }
+                }
+                let delta = StreamPayload.routerText(obj)
+                if !delta.isEmpty { text += delta }
+                if Date().timeIntervalSince(lastUpdate) >= 0.08, !text.isEmpty { await onUpdate(text); lastUpdate = Date() }
+            }
+            } catch {
+                if !text.isEmpty { await onUpdate(text) }
+                throw error
+            }
+            try Task.checkCancellation()
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw URLError(.zeroByteResource) }
+            if !finished { text += "\n\n⚠️ Поток завершился без подтверждения окончания ответа." }
+            await onUpdate(text)
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw NSError(domain: "OpenRouter", code: 500, userInfo: [NSLocalizedDescriptionKey: "Нет ответа от OpenRouter."])

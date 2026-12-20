@@ -6,6 +6,7 @@ enum HardwareFitLevel: Hashable {
     case tight
     case impossibleDisk
     case impossibleRAM
+    case component
     
     var badgeTitle: String {
         switch self {
@@ -13,6 +14,7 @@ enum HardwareFitLevel: Hashable {
         case .tight: return "Впритык"
         case .impossibleDisk: return "Нет места"
         case .impossibleRAM: return "Не влезет в ОЗУ"
+        case .component: return "Не самостоятельная модель"
         }
     }
     
@@ -22,6 +24,7 @@ enum HardwareFitLevel: Hashable {
         case .tight: return "exclamationmark.triangle.fill"
         case .impossibleDisk: return "externaldrive.badge.xmark"
         case .impossibleRAM: return "flame.fill"
+        case .component: return "puzzlepiece.extension"
         }
     }
     
@@ -29,7 +32,7 @@ enum HardwareFitLevel: Hashable {
         switch self {
         case .comfortable: return .green
         case .tight: return .orange
-        case .impossibleDisk, .impossibleRAM: return .red
+        case .impossibleDisk, .impossibleRAM, .component: return .red
         }
     }
     
@@ -105,7 +108,10 @@ struct DeviceHardwareInfo {
     func assess(modelSizeBytes: Int64, fileName: String? = nil, checkDisk: Bool = true) -> HardwareFitAssessment {
         let sizeGB = Double(max(modelSizeBytes, 0)) / 1_073_741_824.0
         let requiredRAM = sizeGB * 1.25 + 0.35
-        let requiredDisk = Int64(Double(modelSizeBytes) * 1.15) + 300_000_000
+        let requiredDisk = Int64(Double(max(0, modelSizeBytes)) * 1.15) + 300_000_000
+        if let fileName, let kind = GGUFFilePolicy.component(fileName, size: modelSizeBytes) {
+            return HardwareFitAssessment(level: .component, requiredRAMGB: requiredRAM, modelSizeGB: sizeGB, warningMessage: kind + ". Этот файл нельзя запустить отдельно.")
+        }
         
         if checkDisk && modelSizeBytes > 0 && freeDiskBytes < requiredDisk {
             let needStr = String(format: "%.1f ГБ", Double(requiredDisk) / 1_073_741_824.0)
@@ -203,18 +209,7 @@ struct HFGGUFFile: Identifiable, Hashable {
     let downloadURL: String
     
     var quantizationBadge: String {
-        let upper = fileName.uppercased()
-        let knownQuants = [
-            "Q2_K", "Q3_K_S", "Q3_K_M", "Q3_K_L",
-            "IQ2_XS", "IQ2_XXS", "IQ3_XS", "IQ3_XXS", "IQ4_XS", "IQ4_NL",
-            "Q4_0", "Q4_K_S", "Q4_K_M",
-            "Q5_0", "Q5_K_S", "Q5_K_M",
-            "Q6_K", "Q8_0", "F16", "BF16"
-        ]
-        for q in knownQuants where upper.contains(q) {
-            return q
-        }
-        return "GGUF"
+        GGUFFilePolicy.quant(fileName) ?? "GGUF"
     }
     
     var formattedSize: String {
@@ -248,7 +243,7 @@ final class HuggingFaceCatalogService {
     }
     
     func searchGGUFRepos(query: String, limit: Int = 25) async throws -> [HFModelRepo] {
-        var components = URLComponents(string: "[https://huggingface.co/api/models](https://huggingface.co/api/models)")!
+        var components = URLComponents(string: "https://huggingface.co/api/models")!
         var items: [URLQueryItem] = [
             URLQueryItem(name: "filter", value: "gguf"),
             URLQueryItem(name: "sort", value: "downloads"),
@@ -275,7 +270,8 @@ final class HuggingFaceCatalogService {
         }
         
         let decoded = try JSONDecoder().decode([RawHFModel].self, from: data)
-        return decoded.map { raw in
+        var seen = Set<String>()
+        let repos = decoded.filter { seen.insert($0.id).inserted }.map { raw in
             HFModelRepo(
                 id: raw.id,
                 downloads: raw.downloads ?? 0,
@@ -283,10 +279,17 @@ final class HuggingFaceCatalogService {
                 tags: raw.tags ?? []
             )
         }
+        guard !trimmed.isEmpty else { return repos }
+        let normalized = trimmed.lowercased().filter { $0.isLetter || $0.isNumber }
+        return repos.enumerated().sorted { a, b in
+            let aMatch = a.element.id.lowercased().filter { $0.isLetter || $0.isNumber }.contains(normalized)
+            let bMatch = b.element.id.lowercased().filter { $0.isLetter || $0.isNumber }.contains(normalized)
+            return aMatch == bMatch ? a.offset < b.offset : aMatch
+        }.map(\.element)
     }
     
     func fetchGGUFFiles(repoId: String) async throws -> [HFGGUFFile] {
-        guard let url = URL(string: "[https://huggingface.co/api/models/](https://huggingface.co/api/models/)\(repoId)/tree/main?recursive=true") else {
+        guard let url = URL(string: "https://huggingface.co/api/models/\(repoId)/tree/main?recursive=true") else {
             throw URLError(.badURL)
         }
         
@@ -308,7 +311,7 @@ final class HuggingFaceCatalogService {
             guard entry.type == "file" else { return nil }
             let lowerPath = entry.path.lowercased()
             guard lowerPath.hasSuffix(".gguf") else { return nil }
-            if lowerPath.contains("mmproj") { return nil }
+            // Show projectors explicitly as non-runnable components.
             if let shardRegex,
                shardRegex.firstMatch(in: lowerPath, range: NSRange(lowerPath.startIndex..., in: lowerPath)) != nil {
                 return nil
@@ -323,7 +326,7 @@ final class HuggingFaceCatalogService {
                 }
                 .joined(separator: "/")
             
-            let downloadURL = "[https://huggingface.co/](https://huggingface.co/)\(repoId)/resolve/main/\(encodedPath)?download=true"
+            let downloadURL = "https://huggingface.co/\(repoId)/resolve/main/\(encodedPath)?download=true"
             return HFGGUFFile(
                 repoId: repoId,
                 path: entry.path,

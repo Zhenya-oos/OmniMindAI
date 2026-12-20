@@ -33,6 +33,10 @@ final class VoiceLiveService: NSObject, ObservableObject, AVSpeechSynthesizerDel
     private var autoSubmitHandler: ((String) -> Void)?
     private var speechFinishedHandler: (() -> Void)?
     private var autoSubmitEnabled: Bool = false
+    private var recognitionGeneration = UUID()
+    private var hasInputTap = false
+    private var lastLevelUpdate = Date.distantPast
+    private var activeUtterance: AVSpeechUtterance?
     
     private override init() {
         super.init()
@@ -70,7 +74,9 @@ final class VoiceLiveService: NSObject, ObservableObject, AVSpeechSynthesizerDel
         stopSpeaking()
         stopAudioEngineOnly()
         
+        let generation = recognitionGeneration
         let granted = await requestPermissions()
+        guard generation == recognitionGeneration, !Task.isCancelled else { return }
         guard granted else {
             HapticSoundService.shared.error()
             return
@@ -93,10 +99,10 @@ final class VoiceLiveService: NSObject, ObservableObject, AVSpeechSynthesizerDel
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(
                 .playAndRecord,
-                mode: .measurement,
+                mode: .default,
                 options: [.defaultToSpeaker, .allowBluetooth, .duckOthers]
             )
-            try session.setActive(true, options: .notifyOthersOnDeactivation)
+            try session.setActive(true)
         } catch {
             errorMessage = "Не удалось активировать аудиосессию: \(error.localizedDescription)"
             HapticSoundService.shared.error()
@@ -106,13 +112,18 @@ final class VoiceLiveService: NSObject, ObservableObject, AVSpeechSynthesizerDel
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         if recognizer.supportsOnDeviceRecognition {
-            request.requiresOnDeviceRecognition = false
+            request.requiresOnDeviceRecognition = true
         }
         recognitionRequest = request
         
         let inputNode = audioEngine.inputNode
         let recordingFormat = inputNode.outputFormat(forBus: 0)
-        inputNode.removeTap(onBus: 0)
+        guard recordingFormat.sampleRate > 0, recordingFormat.channelCount > 0 else {
+            errorMessage = "Микрофон недоступен: проверьте аудиоустройство."
+            stopAudioEngineOnly()
+            deactivateAudioSessionIfIdle()
+            return
+        }
         
         inputNode.installTap(onBus: 0, bufferSize: 2048, format: recordingFormat) { [weak self] buffer, _ in
             request.append(buffer)
@@ -122,6 +133,7 @@ final class VoiceLiveService: NSObject, ObservableObject, AVSpeechSynthesizerDel
             }
         }
         
+        hasInputTap = true
         audioEngine.prepare()
         do {
             try audioEngine.start()
@@ -142,7 +154,7 @@ final class VoiceLiveService: NSObject, ObservableObject, AVSpeechSynthesizerDel
             let nsErr = error as NSError?
             
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.recognitionGeneration == generation, self.isRecording else { return }
                 
                 if let transcript, !transcript.isEmpty {
                     self.recognizedText = transcript
@@ -155,14 +167,13 @@ final class VoiceLiveService: NSObject, ObservableObject, AVSpeechSynthesizerDel
                     let finalText = self.recognizedText.trimmingCharacters(in: .whitespacesAndNewlines)
                     if self.autoSubmitEnabled && !finalText.isEmpty && self.isRecording {
                         self.commitRecognizedSpeech()
-                    }
-                } else if let nsErr, self.isRecording {
-                    // Коды отмены (216 / 203 / 1110) считаем штатным завершением, а не ошибкой
-                    let benignCodes: Set<Int> = [203, 216, 1110]
-                    if !benignCodes.contains(nsErr.code) {
-                        self.errorMessage = nsErr.localizedDescription
+                    } else if self.autoSubmitEnabled {
+                        self.errorMessage = "Речь не распознана. Нажмите микрофон для повтора."
                         _ = self.stopListening()
                     }
+                } else if let nsErr, self.isRecording {
+                    self.errorMessage = nsErr.localizedDescription
+                    _ = self.stopListening()
                 }
             }
         }
@@ -232,10 +243,12 @@ final class VoiceLiveService: NSObject, ObservableObject, AVSpeechSynthesizerDel
         isSpeaking = true
         phase = .speaking
         startSpeakingPulse()
+        activeUtterance = utterance
         synthesizer.speak(utterance)
     }
     
     func stopSpeaking() {
+        activeUtterance = nil
         speechFinishedHandler = nil
         speakingPulseTask?.cancel()
         speakingPulseTask = nil
@@ -256,6 +269,7 @@ final class VoiceLiveService: NSObject, ObservableObject, AVSpeechSynthesizerDel
         speakingPulseTask?.cancel()
         speakingPulseTask = nil
         autoSubmitHandler = nil
+        activeUtterance = nil
         speechFinishedHandler = nil
         autoSubmitEnabled = false
         
@@ -274,7 +288,8 @@ final class VoiceLiveService: NSObject, ObservableObject, AVSpeechSynthesizerDel
     // MARK: - AVSpeechSynthesizerDelegate
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.activeUtterance === utterance else { return }
+            self.activeUtterance = nil
             self.speakingPulseTask?.cancel()
             self.speakingPulseTask = nil
             self.isSpeaking = false
@@ -290,7 +305,8 @@ final class VoiceLiveService: NSObject, ObservableObject, AVSpeechSynthesizerDel
     
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.activeUtterance === utterance else { return }
+            self.activeUtterance = nil
             self.speakingPulseTask?.cancel()
             self.speakingPulseTask = nil
             self.isSpeaking = false
@@ -326,7 +342,11 @@ final class VoiceLiveService: NSObject, ObservableObject, AVSpeechSynthesizerDel
         if audioEngine.isRunning {
             audioEngine.stop()
         }
-        audioEngine.inputNode.removeTap(onBus: 0)
+        recognitionGeneration = UUID()
+        if hasInputTap {
+            audioEngine.inputNode.removeTap(onBus: 0)
+            hasInputTap = false
+        }
         recognitionRequest?.endAudio()
         recognitionRequest = nil
         recognitionTask?.cancel()
@@ -339,7 +359,8 @@ final class VoiceLiveService: NSObject, ObservableObject, AVSpeechSynthesizerDel
     }
     
     private func updateLiveLevels(with level: CGFloat) {
-        guard isRecording else { return }
+        guard isRecording, Date().timeIntervalSince(lastLevelUpdate) >= 0.08 else { return }
+        lastLevelUpdate = Date()
         // Плавное сглаживание без дёргания
         audioLevel = audioLevel * 0.45 + level * 0.55
         var shifted = barLevels

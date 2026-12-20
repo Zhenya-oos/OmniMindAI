@@ -31,21 +31,30 @@ final class GeminiService {
             throw NSError(domain: "GeminiService", code: 401, userInfo: [NSLocalizedDescriptionKey: "Не указан Gemini API Key"])
         }
         
-        guard let url = URL(string: "\(baseURL)/models?key=\(apiKey)&pageSize=100") else {
-            throw URLError(.badURL)
-        }
-        
-        let (data, response) = try await URLSession.shared.data(from: url)
-        if let httpResponse = response as? HTTPURLResponse, !(200...299).contains(httpResponse.statusCode) {
-            let errorText = String(data: data, encoding: .utf8) ?? "HTTP \(httpResponse.statusCode)"
-            throw NSError(domain: "HTTP", code: httpResponse.statusCode, userInfo: [NSLocalizedDescriptionKey: errorText])
-        }
-        
-        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let modelsArray = json["models"] as? [[String: Any]] else {
-            throw NSError(domain: "GeminiService", code: 500, userInfo: [NSLocalizedDescriptionKey: "Не удалось разобрать список моделей"])
-        }
-        
+        var modelsArray: [[String: Any]] = []
+        var pageToken: String? = nil
+        var seenTokens = Set<String>()
+        repeat {
+            guard var components = URLComponents(string: "\(baseURL)/models") else { throw URLError(.badURL) }
+            var items = [URLQueryItem(name: "pageSize", value: "100")]
+            if let pageToken { items.append(URLQueryItem(name: "pageToken", value: pageToken)) }
+            components.queryItems = items
+            guard let url = components.url else { throw URLError(.badURL) }
+            var request = URLRequest(url: url)
+            request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
+            request.timeoutInterval = 30
+            let (data, response) = try await URLSession.shared.data(for: request)
+            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                throw NSError(domain: "HTTP", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Google API: HTTP \(http.statusCode)"])
+            }
+            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw URLError(.cannotParseResponse)
+            }
+            modelsArray.append(contentsOf: json["models"] as? [[String: Any]] ?? [])
+            pageToken = json["nextPageToken"] as? String
+            if let token = pageToken, !seenTokens.insert(token).inserted { throw URLError(.cannotParseResponse) }
+        } while pageToken?.isEmpty == false
+
         var textModels: [String] = []
         var imageModels: [String] = []
         var videoModels: [String] = []
@@ -65,20 +74,10 @@ final class GeminiService {
             }
         }
         
-        if textModels.isEmpty {
-            textModels = ["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-pro"]
-        }
-        if imageModels.isEmpty {
-            imageModels = ["imagen-3.0-generate-002", "gemini-2.5-flash-image"]
-        }
-        if videoModels.isEmpty {
-            videoModels = ["veo-2.0-generate-001"]
-        }
-        
         return GeminiAvailableModels(
-            textModels: textModels.sorted(by: >),
-            imageModels: imageModels.sorted(by: >),
-            videoModels: videoModels.sorted(by: >)
+            textModels: Set(textModels).sorted(by: >),
+            imageModels: Set(imageModels).sorted(by: >),
+            videoModels: Set(videoModels).sorted(by: >)
         )
     }
     
@@ -91,7 +90,8 @@ final class GeminiService {
         searchContext: String? = nil,
         extraSystemPrompt: String? = nil,
         enableFileTool: Bool = true,
-        forceFileTool: Bool = false
+        forceFileTool: Bool = false,
+        onUpdate: (@MainActor (String) -> Void)? = nil
     ) async throws -> GeminiChatResponse {
         guard !apiKey.isEmpty else {
             throw NSError(domain: "GeminiService", code: 401, userInfo: [NSLocalizedDescriptionKey: "Добавьте Gemini API Key во вкладке Настройки."])
@@ -102,16 +102,16 @@ final class GeminiService {
             throw URLError(.badURL)
         }
         
-        var systemParts: [String] = []
+        var systemParts: [String] = [AssistantContext.instruction(model: cleanModel, mode: "Облачный / Gemini")]
         let trimmedProfile = userProfile.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedProfile.isEmpty {
             systemParts.append("Постоянная информация о пользователе (учитывай это в ответах):\n\(trimmedProfile)")
         }
         if enableFileTool {
             systemParts.append("""
-            У тебя есть встроенный инструмент create_office_file для создания настоящих файлов Word (.docx), Excel (.xlsx) и PDF (.pdf) прямо на iPhone пользователя.
+            У тебя есть встроенный инструмент create_office_file для создания настоящих файлов Word (.docx), Excel (.xlsx), PowerPoint (.pptx) и PDF (.pdf) прямо на iPhone пользователя.
             НИКОГДА не говори пользователю, что ты не умеешь создавать файлы, .docx, .xlsx, .pdf или кнопки скачивания.
-            Когда пользователь просит создать, оформить, выгрузить или сохранить документ/таблицу/отчёт в формате Word, Excel или PDF — обязательно вызови инструмент create_office_file и передай туда полное структурированное содержимое в Markdown.
+            Когда пользователь просит создать, оформить, выгрузить или сохранить документ/таблицу/отчёт в формате Word, Excel, PowerPoint или PDF — обязательно вызови инструмент create_office_file и передай туда полное структурированное содержимое в Markdown.
             """)
         }
         if let extra = extraSystemPrompt, !extra.isEmpty {
@@ -127,6 +127,10 @@ final class GeminiService {
             forceFileTool: forceFileTool
         )
         
+        if !enableFileTool, let onUpdate {
+            let streamURL = URL(string: url.absoluteString.replacingOccurrences(of: ":generateContent?", with: ":streamGenerateContent?alt=sse&"))!
+            return try await streamText(url: streamURL, body: payloadWithTools, onUpdate: onUpdate)
+        }
         do {
             let data = try await sendGenerateRequest(url: url, body: payloadWithTools)
             return try parseGenerateResponse(data: data)
@@ -154,7 +158,8 @@ final class GeminiService {
         apiKey: String,
         userProfile: String,
         searchContext: String? = nil,
-        extraSystemPrompt: String? = nil
+        extraSystemPrompt: String? = nil,
+        onUpdate: (@MainActor (String) -> Void)? = nil
     ) async throws -> String {
         let result = try await generateChatResponseWithTools(
             messages: messages,
@@ -164,11 +169,60 @@ final class GeminiService {
             searchContext: searchContext,
             extraSystemPrompt: extraSystemPrompt,
             enableFileTool: false,
-            forceFileTool: false
+            forceFileTool: false,
+            onUpdate: onUpdate
         )
         return result.text
     }
     
+    private func streamText(url: URL, body: [String: Any], onUpdate: @MainActor (String) -> Void) async throws -> GeminiChatResponse {
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        request.timeoutInterval = 90
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        var (bytes, response) = try await URLSession.shared.bytes(for: request)
+        if let http = response as? HTTPURLResponse, let delay = HTTPRetryPolicy.delay(status: http.statusCode, retryAfter: http.value(forHTTPHeaderField: "Retry-After")) {
+            try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            (bytes, response) = try await URLSession.shared.bytes(for: request)
+        }
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard (200...299).contains(http.statusCode) else {
+            throw NSError(domain: "HTTP", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Gemini HTTP \(http.statusCode)"])
+        }
+        var text = ""
+        var finish: String?
+        var lastUpdate = Date.distantPast
+        do {
+            for try await line in bytes.lines {
+            try Task.checkCancellation()
+            guard let payload = StreamPayload.data(from: line), !payload.isEmpty else { continue }
+            guard let object = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any] else { continue }
+            if let error = object["error"] as? [String: Any] {
+                throw NSError(domain: "Gemini", code: 502, userInfo: [NSLocalizedDescriptionKey: error["message"] as? String ?? "Streaming error"])
+            }
+            if let candidate = (object["candidates"] as? [[String: Any]])?.first, let reason = candidate["finishReason"] as? String { finish = reason }
+            let delta = StreamPayload.geminiText(object)
+            if !delta.isEmpty {
+                text += delta
+                if Date().timeIntervalSince(lastUpdate) >= 0.08 { await onUpdate(text); lastUpdate = Date() }
+            }
+        }
+        } catch {
+            if !text.isEmpty { await onUpdate(text) }
+            throw error
+        }
+        try Task.checkCancellation()
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw NSError(domain: "Gemini", code: 502, userInfo: [NSLocalizedDescriptionKey: "Модель не вернула текст (\(finish ?? "empty stream"))"])
+        }
+        if finish == "MAX_TOKENS" { text += "\n\n⚠️ Ответ достиг лимита генерации." }
+        if finish == nil { text += "\n\n⚠️ Поток завершился без подтверждения окончания ответа." }
+        await onUpdate(text)
+        return GeminiChatResponse(text: text, fileRequests: [])
+    }
+
     private func buildContents(from messages: [ChatMessage], searchContext: String?) -> [[String: Any]] {
         var contents: [[String: Any]] = []
         let validMessages = messages.filter { $0.role != .system }
@@ -244,14 +298,14 @@ final class GeminiService {
         if includeFileTool {
             let createOfficeFileDecl: [String: Any] = [
                 "name": "create_office_file",
-                "description": "Создаёт реальный офисный файл (.docx, .xlsx или .pdf) на iPhone пользователя и прикрепляет карточку скачивания прямо в чат.",
+                "description": "Создаёт реальный офисный файл (.docx, .xlsx, .pptx или .pdf) на iPhone пользователя и прикрепляет карточку скачивания прямо в чат.",
                 "parameters": [
                     "type": "OBJECT",
                     "properties": [
                         "format": [
                             "type": "STRING",
-                            "enum": ["docx", "xlsx", "pdf"],
-                            "description": "Формат файла: docx (Word), xlsx (Excel) или pdf (PDF)."
+                            "enum": ["docx", "xlsx", "pdf", "pptx"],
+                            "description": "Формат файла: docx (Word), xlsx (Excel), pptx (PowerPoint) или pdf (PDF)."
                         ],
                         "title": [
                             "type": "STRING",
@@ -322,7 +376,7 @@ final class GeminiService {
         var fileRequests: [GeminiToolFileRequest] = []
         
         for part in parts {
-            if let t = part["text"] as? String, !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if (part["thought"] as? Bool) != true, let t = part["text"] as? String, !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 textChunks.append(t)
             }
             if let fnCall = part["functionCall"] as? [String: Any],
