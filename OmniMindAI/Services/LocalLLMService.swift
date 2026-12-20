@@ -103,13 +103,13 @@ private enum GGUFHeaderInspector {
         var offset = 0
         func readU32() -> UInt32? {
             guard offset + 4 <= data.count else { return nil }
-            let val = data.subdata(in: offset..<(offset + 4)).withUnsafeBytes { $0.load(as: UInt32.self) }
+            let val = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self) }
             offset += 4
             return UInt32(littleEndian: val)
         }
         func readU64() -> UInt64? {
             guard offset + 8 <= data.count else { return nil }
-            let val = data.subdata(in: offset..<(offset + 8)).withUnsafeBytes { $0.load(as: UInt64.self) }
+            let val = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: UInt64.self) }
             offset += 8
             return UInt64(littleEndian: val)
         }
@@ -177,8 +177,50 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
     @Published var loadedModelName: String?
     @Published var loadedModelArchitecture: String?
     @Published var isGenerating: Bool = false
+    private var isLoadingModel = false
     
     private var llm: LLM?
+    private var visionCancellation: LocalVisionCancellation?
+    private let projectorDefaultsKey = "omni_model_projectors_33"
+    private let repoDefaultsKey = "omni_model_repositories_33"
+    var visionRuntimeAvailable: Bool { OmniLocalVisionBridge.available() }
+    @Published private(set) var projectorRevision = 0
+
+    func projectorFiles() -> [String] { listDownloadedModels().filter { GGUFFilePolicy.isProjector($0) } }
+    func assignedProjector(for model: String) -> String? {
+        let mapping = UserDefaults.standard.dictionary(forKey: projectorDefaultsKey) as? [String: String] ?? [:]
+        guard let file = mapping[model], isModelDownloaded(file), GGUFFilePolicy.isProjector(file) else { return nil }
+        return file
+    }
+    func assignProjector(_ file: String?, to model: String) {
+        guard !isGenerating, file == nil || (file.map { GGUFFilePolicy.isProjector($0) && isModelDownloaded($0) } == true) else { return }
+        var mapping = UserDefaults.standard.dictionary(forKey: projectorDefaultsKey) as? [String: String] ?? [:]
+        mapping[model] = file
+        UserDefaults.standard.set(mapping, forKey: projectorDefaultsKey)
+        projectorRevision += 1
+    }
+    func rememberRepo(_ repo: String, for model: String) {
+        var repos = UserDefaults.standard.dictionary(forKey: repoDefaultsKey) as? [String: String] ?? [:]
+        repos[model] = repo; UserDefaults.standard.set(repos, forKey: repoDefaultsKey)
+    }
+    func repo(for model: String) -> String? { (UserDefaults.standard.dictionary(forKey: repoDefaultsKey) as? [String: String])?[model] }
+    func projectorFilename(for file: HFGGUFFile) -> String {
+        // Include repo identity to avoid collisions between unrelated mmproj-F16.gguf files.
+        let prefix = file.repoId.replacingOccurrences(of: "/", with: "--")
+        return String(prefix.prefix(100)) + "--" + file.fileName
+    }
+    private var pendingProjector: (file: String, models: [String])?
+    func downloadProjector(_ file: HFGGUFFile) {
+        guard GGUFFilePolicy.isProjector(file.fileName), downloadPhase == .idle else { return }
+        let name = projectorFilename(for: file)
+        let matches = listDownloadedModels().filter { repo(for: $0) == file.repoId && GGUFFilePolicy.isGemma3Vision($0) }
+        if isModelDownloaded(name) {
+            for model in matches { assignProjector(name, to: model) }; return
+        }
+        pendingProjector = (name, matches)
+        downloadModel(fileName: name, downloadURL: file.downloadURL, expectedSizeBytes: file.sizeBytes)
+        if downloadPhase == .idle { pendingProjector = nil }
+    }
     private var activeSystemSignature: String?
     private var hasRunInferenceInCurrentContext: Bool = false
     private var downloadTask: URLSessionDownloadTask?
@@ -216,6 +258,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         connectionWatchdogTask?.cancel()
         connectionWatchdogTask = nil
         downloadTask = nil
+        pendingProjector = nil
         activeTaskIdentifier = nil
         activeDestinationURL = nil
         downloadingFileName = nil
@@ -415,6 +458,10 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
                 } else {
                     try FileManager.default.moveItem(at: tempCopy, to: destination)
                 }
+                if let pending = self.pendingProjector, pending.file == destination.lastPathComponent {
+                    for model in pending.models { self.assignProjector(pending.file, to: model) }
+                    self.projectorRevision += 1
+                }
             } catch {
                 try? FileManager.default.removeItem(at: tempCopy)
                 self.downloadError = "Ошибка сохранения файла: \(error.localizedDescription)"
@@ -462,6 +509,10 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         }
         let url = modelsDirectory.appendingPathComponent(fileName)
         try? FileManager.default.removeItem(at: url)
+        var mapping = UserDefaults.standard.dictionary(forKey: projectorDefaultsKey) as? [String: String] ?? [:]
+        mapping = mapping.filter { $0.key != fileName && $0.value != fileName }
+        UserDefaults.standard.set(mapping, forKey: projectorDefaultsKey)
+        projectorRevision += 1
     }
     
     // MARK: - Шаблоны чата и сэмплинг под архитектуры GGUF
@@ -536,14 +587,14 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         let lowerName = fileName.lowercased()
         let lowerArch = (architecture ?? "").lowercased()
         if lowerArch.contains("mistral3") || lowerName.contains("ministral") || lowerName.contains("mistral-3") {
-            return (40, 0.90, 0.25)
+            return (30, 0.85, 0.20)
         }
         return (40, 0.92, 0.45)
     }
     
     // MARK: - Загрузка в ОЗУ с диагностикой llama.cpp и заголовка GGUF
     func loadModel(fileName: String) async throws {
-        guard !isGenerating else {
+        guard !isGenerating, !isLoadingModel else {
             throw NSError(domain: "LocalLLM", code: 409, userInfo: [NSLocalizedDescriptionKey: "Дождитесь завершения текущего ответа модели."])
         }
         let url = modelsDirectory.appendingPathComponent(fileName)
@@ -551,6 +602,15 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
             throw NSError(domain: "LocalLLM", code: 404, userInfo: [NSLocalizedDescriptionKey: "Файл модели не найден на диске."])
         }
         
+        if let kind = GGUFFilePolicy.component(fileName, size: fileSizeBytes(for: fileName) ?? 0) {
+            throw NSError(domain: "LocalLLM", code: 400, userInfo: [NSLocalizedDescriptionKey: kind + ". Требуется самостоятельная текстовая модель."])
+        }
+        // Reject weights larger than physical RAM before attempting allocation.
+        if let size = fileSizeBytes(for: fileName), size > Int64(ProcessInfo.processInfo.physicalMemory) {
+            throw NSError(domain: "LocalLLM", code: 413, userInfo: [NSLocalizedDescriptionKey: "Размер весов превышает физическую ОЗУ устройства. Выберите более компактную модель или облачный режим."])
+        }
+        isLoadingModel = true
+        defer { isLoadingModel = false }
         unloadModel()
         
         let headerInfo = await Task.detached(priority: .userInitiated) {
@@ -593,11 +653,11 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
     }
     
     func autoLoadLastModelIfNeeded() async {
-        guard !isModelLoaded, llm == nil else { return }
+        guard !isModelLoaded, llm == nil, !isLoadingModel, !isGenerating else { return }
         if let saved = UserDefaults.standard.string(forKey: lastModelDefaultsKey),
            isModelDownloaded(saved) {
             try? await loadModel(fileName: saved)
-        } else if let firstAvailable = listDownloadedModels().first {
+        } else if let firstAvailable = listDownloadedModels().first(where: { GGUFFilePolicy.component($0, size: fileSizeBytes(for: $0) ?? 0) == nil }) {
             try? await loadModel(fileName: firstAvailable)
         }
     }
@@ -616,18 +676,21 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
     func generateResponse(
         messages: [ChatMessage],
         userProfile: String,
-        webContext: String? = nil
+        webContext: String? = nil,
+        onUpdate: (@MainActor (String) -> Void)? = nil
     ) async throws -> String {
         guard !isGenerating else {
             throw NSError(domain: "LocalLLM", code: 429, userInfo: [NSLocalizedDescriptionKey: "Локальная модель ещё формирует предыдущий ответ. Подождите пару секунд."])
         }
         
-        isGenerating = true
-        defer { isGenerating = false }
-        
-        if llm == nil {
+        if loadedModelName == nil {
             await autoLoadLastModelIfNeeded()
         }
+        guard !isGenerating else {
+            throw NSError(domain: "LocalLLM", code: 429, userInfo: [NSLocalizedDescriptionKey: "Модель занята."])
+        }
+        isGenerating = true
+        defer { isGenerating = false }
         guard let activeFileName = loadedModelName else {
             throw NSError(domain: "LocalLLM", code: 400, userInfo: [NSLocalizedDescriptionKey: "Локальная модель не загружена. Откройте раздел «Локальные модели» и нажмите «Загрузить»."])
         }
@@ -636,14 +699,48 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
             return "Пустой запрос."
         }
         let lastUserMessage = Self.sanitizeForLocalPrompt(messages[lastUserIndex].content)
-        
+        let currentPhotos = (messages[lastUserIndex].attachments ?? []).filter(\.isImage)
+        let recent = messages[..<lastUserIndex].suffix(6)
+        let recentPhotos = recent.reversed().compactMap { message in
+            (message.attachments ?? []).last(where: { $0.isImage })
+        }
+        // Keep the most recent image available for short follow-ups such as
+        // "А какого он цвета?". If another image is supplied it takes priority.
+        let lowerQuestion = lastUserMessage.lowercased()
+        let imageFollowUp = lowerQuestion.range(of: #"\b(фото|фотограф\w*|изображен\w*|картин\w*|цвет\w*|выглядит|photo|image|picture|colou?r)\b"#, options: .regularExpression) != nil
+            || (lowerQuestion.count < 90 && ["а он", "а она", "а какого", "а какая", "а что", "а это", "а сколько", "а где", "what about", "what is its", "and its"].contains(where: { lowerQuestion.hasPrefix($0) }))
+        let reference = currentPhotos.last ?? (imageFollowUp ? recentPhotos.first : nil)
+        if let reference {
+            guard currentPhotos.count <= 1 else { return "Локальный визуальный режим пока принимает одну фотографию за запрос. Отправьте их по очереди." }
+            guard GGUFFilePolicy.isGemma3Vision(activeFileName, architecture: loadedModelArchitecture) else {
+                return "Выбранная модель не поддерживается локальным визуальным движком этой версии. Для фото выберите Gemma 3 4B IT с её mmproj или облачную модель."
+            }
+            guard visionRuntimeAvailable else {
+                return "В этой сборке llama.xcframework не содержит libmtmd. Локальный анализ фото недоступен. Изображение не отправлено в облако."
+            }
+            guard let projector = assignedProjector(for: activeFileName) else {
+                return "Для локального зрения скачайте совместимый mmproj из того же репозитория и привяжите его к Gemma 3 4B в разделе локальных моделей. Изображение не отправлено в облако."
+            }
+            guard let encoded = reference.base64Data, let pixels = Data(base64Encoded: encoded), !pixels.isEmpty else {
+                return "Не удалось прочитать данные изображения. Прикрепите его заново."
+            }
+            let weights = (fileSizeBytes(for: activeFileName) ?? 0) + (fileSizeBytes(for: projector) ?? 0)
+            let ram = Int64(ProcessInfo.processInfo.physicalMemory)
+            guard weights > 0, Double(weights) * 1.15 + 850_000_000 < Double(ram) * 0.75 else {
+                return "Недостаточно безопасного запаса ОЗУ для модели и визуального проектора. Выберите более компактную квантизацию."
+            }
+            let history = recent.map { "\($0.role == .user ? "Пользователь" : "Омни"): \(String($0.content.prefix(500)))" }.joined(separator: "\n")
+            let prompt = "Ты — Омни в OmniMind AI. Отвечай на языке пользователя. Анализируй переданное изображение, не выдумывай детали.\nКонтекст диалога:\n\(history)\nВопрос: \(lastUserMessage)"
+            return try await generateVision(model: activeFileName, projector: projector, pixels: pixels, prompt: String(prompt.prefix(5000)), onUpdate: onUpdate)
+        }
+
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "ru_RU")
         formatter.dateFormat = "d MMMM yyyy 'г.'"
         let currentDateString = formatter.string(from: Date())
         
         var systemText = """
-        Ты — полезный ИИ-ассистент OmniMind AI на iPhone. Отвечай естественно, грамотно и по делу на языке пользователя.
+        \(AssistantContext.instruction(model: activeFileName, mode: "Локальный / текстовый GGUF"))
         Справочно: сегодня \(currentDateString) (упоминай дату только если пользователь сам о ней спрашивает).
         """
         
@@ -654,7 +751,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         
         if let webContext = webContext?.trimmingCharacters(in: .whitespacesAndNewlines),
            !webContext.isEmpty {
-            let safeSnippet = String(webContext.prefix(1500))
+            let safeSnippet = String(webContext.prefix(4000))
             systemText += """
             \n\nСправочные выдержки из поиска (используй только если они напрямую относятся к вопросу пользователя; если нерелевантны — игнорируй):
             <web_search_results>
@@ -665,9 +762,9 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         
         let priorMessages = messages[..<lastUserIndex]
         let cleanHistory: [Chat] = priorMessages.suffix(6).compactMap { msg in
-            let sanitized = Self.sanitizeForLocalPrompt(msg.content)
+            let sanitized = Self.sanitizeForLocalPrompt(msg.content) + ((msg.attachments ?? []).contains(where: { $0.isImage }) ? " [Изображение не передано локальной модели.]" : "")
             guard !sanitized.isEmpty, sanitized != "...", !sanitized.hasPrefix("⚠️") else { return nil }
-            let trimmed = String(sanitized.prefix(900))
+            let trimmed = String(sanitized.prefix(webContext == nil ? 900 : 450))
             return Chat(role: msg.role == .user ? .user : .bot, content: trimmed)
         }
         
@@ -683,21 +780,25 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
             throw NSError(domain: "LocalLLM", code: 500, userInfo: [NSLocalizedDescriptionKey: "Не удалось подготовить контекст локальной модели."])
         }
         
+        try Task.checkCancellation()
         activeLLM.history = cleanHistory
         hasRunInferenceInCurrentContext = true
-        let firstAttempt = await runRespond(llm: activeLLM, prompt: lastUserMessage)
+        let firstAttempt = await runRespond(llm: activeLLM, prompt: lastUserMessage, onUpdate: onUpdate)
         let cleanedFirst = Self.cleanOutput(firstAttempt)
         
+        try Task.checkCancellation()
         if !Self.isEmptyOrPlaceholder(cleanedFirst) {
             return cleanedFirst
         }
         
         try await rebuildInstanceForCleanKVCache(fileName: activeFileName, systemPrompt: systemText)
+        try Task.checkCancellation()
         if let retryLLM = self.llm {
             retryLLM.history = Array(cleanHistory.suffix(2))
             hasRunInferenceInCurrentContext = true
-            let secondAttempt = await runRespond(llm: retryLLM, prompt: lastUserMessage)
+            let secondAttempt = await runRespond(llm: retryLLM, prompt: lastUserMessage, onUpdate: onUpdate)
             let cleanedSecond = Self.cleanOutput(secondAttempt)
+            try Task.checkCancellation()
             if !Self.isEmptyOrPlaceholder(cleanedSecond) {
                 return cleanedSecond
             }
@@ -733,12 +834,50 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
             ])
         }
         self.llm = fresh
+        self.isModelLoaded = true
         self.activeSystemSignature = systemPrompt
         self.hasRunInferenceInCurrentContext = false
     }
     
-    private func runRespond(llm: LLM, prompt: String) async -> String {
+    private func generateVision(model: String, projector: String, pixels: Data, prompt: String, onUpdate: (@MainActor (String) -> Void)?) async throws -> String {
+        // Release the text model before the native bridge opens its context.
+        llm = nil; isModelLoaded = false; activeSystemSignature = nil; hasRunInferenceInCurrentContext = false
+        let modelPath = modelsDirectory.appendingPathComponent(model).path
+        let projectorPath = modelsDirectory.appendingPathComponent(projector).path
+        let cancel = LocalVisionCancellation(); visionCancellation = cancel
+        defer { visionCancellation = nil }
+        let task = Task.detached(priority: .userInitiated) {
+            var last = Date.distantPast
+            return OmniLocalVisionBridge.run(model: modelPath, projector: projectorPath, image: pixels, prompt: prompt, update: { text in
+                guard !cancel.isCancelled else { return false }
+                if Date().timeIntervalSince(last) >= 0.12 {
+                    last = Date(); Task { @MainActor in onUpdate?(text) }
+                }
+                return true
+            }, cancelled: { cancel.isCancelled })
+        }
+        let result = await withTaskCancellationHandler(operation: { await task.value }, onCancel: { cancel.cancel() })
+        try Task.checkCancellation()
+        if result.hasPrefix("ERROR:") {
+            throw NSError(domain: "LocalVision", code: 400, userInfo: [NSLocalizedDescriptionKey: String(result.dropFirst(6)).trimmingCharacters(in: .whitespaces)])
+        }
+        onUpdate?(result)
+        return result
+    }
+
+    func stopGeneration() {
+        if isGenerating { visionCancellation?.cancel(); llm?.stop() }
+    }
+
+    private func runRespond(llm: LLM, prompt: String, onUpdate: (@MainActor (String) -> Void)?) async -> String {
+        let subscription = llm.$output.dropFirst()
+            .throttle(for: .milliseconds(90), scheduler: DispatchQueue.main, latest: true)
+            .sink { value in
+                Task { @MainActor in onUpdate?(Self.cleanOutput(value)) }
+            }
+        defer { subscription.cancel() }
         await llm.respond(to: prompt)
+        onUpdate?(Self.cleanOutput(llm.output))
         return llm.output
     }
     
