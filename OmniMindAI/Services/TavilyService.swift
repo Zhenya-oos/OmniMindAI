@@ -136,11 +136,21 @@ final class TavilyService {
             components?.fragment = nil
             return seen.insert(components?.string ?? source.url).inserted
         }
-        let ranked = candidates.enumerated().map { index, source in
-            (source: source, score: SearchQueryPolicy.relevance(query: query, title: source.title, url: source.url, snippet: source.snippet), index: index)
-        }.filter { $0.score > 0 }.sorted { a, b in a.score == b.score ? a.index < b.index : a.score > b.score }
-        let sources = Array(ranked.prefix(5).map(\.source)).enumerated().map { index, source in
-            SearchSource(id: source.id, title: source.title, url: source.url, snippet: source.snippet, citationIndex: index + 1)
+        var ranked: [(source: SearchSource, score: Int, index: Int)] = []
+        for (index, source) in candidates.enumerated() {
+            let score = SearchQueryPolicy.relevance(query: query, title: source.title, url: source.url, snippet: source.snippet)
+            if score > 0 {
+                ranked.append((source: source, score: score, index: index))
+            }
+        }
+        ranked.sort { a, b in
+            if a.score == b.score { return a.index < b.index }
+            return a.score > b.score
+        }
+        var sources: [SearchSource] = []
+        for (index, item) in ranked.prefix(5).enumerated() {
+            let source = item.source
+            sources.append(SearchSource(id: source.id, title: source.title, url: source.url, snippet: source.snippet, citationIndex: index + 1))
         }
         guard !sources.isEmpty else { return ("", []) }
         let decoded = TavilyResponse(answer: nil, results: sources)
