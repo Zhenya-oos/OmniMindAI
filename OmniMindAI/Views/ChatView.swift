@@ -6,7 +6,6 @@ import UniformTypeIdentifiers
 struct ChatView: View {
     @EnvironmentObject var appState: AppViewModel
     @ObservedObject private var llmService = LocalLLMService.shared
-    @ObservedObject private var voiceService = VoiceLiveService.shared
     
     @State private var isShowingQuickMenu = false
     @State private var isShowingModelPicker = false
@@ -19,6 +18,9 @@ struct ChatView: View {
     @State private var isShowingCamera = false
     @State private var isShowingTextScanner = false
     @State private var isShowingLiveVoice = false
+    @State private var liveSessionID: UUID?
+    @State private var followStream = true
+    @State private var lastStreamScroll = Date.distantPast
     
     @FocusState private var isInputFocused: Bool
     
@@ -94,10 +96,20 @@ struct ChatView: View {
                                             .id(message.id)
                                     }
                                     
-                                    if appState.isSending {
+                                    if appState.isSending && appState.streamingSessionID == appState.currentSessionID && !appState.streamingDraft.isEmpty {
+                                        MarkdownMessageBodyView(rawText: appState.streamingDraft, isUser: false)
+                                            .font(.body)
+                                            .foregroundStyle(.white)
+                                            .textSelection(.enabled)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .padding(12)
+                                            .id("streaming_draft")
+                                    }
+                                    if appState.isSending && appState.streamingSessionID == appState.currentSessionID {
                                         loadingIndicatorRow
                                             .id("loading_indicator")
                                     }
+                                    Color.clear.frame(height: 1).id("chat_bottom")
                                 }
                                 .padding(.horizontal, 16)
                                 .padding(.top, 12)
@@ -108,13 +120,22 @@ struct ChatView: View {
                         .onTapGesture {
                             isInputFocused = false
                         }
+                        .simultaneousGesture(DragGesture(minimumDistance: 15).onChanged { value in
+                            if abs(value.translation.height) > abs(value.translation.width), value.translation.height > 15 { followStream = false }
+                        })
+                        .onChange(of: appState.streamingDraft) { _, draft in
+                            guard !draft.isEmpty, followStream, appState.streamingSessionID == appState.currentSessionID,
+                                  Date().timeIntervalSince(lastStreamScroll) >= 0.14 else { return }
+                            lastStreamScroll = Date()
+                            proxy.scrollTo("chat_bottom", anchor: .bottom)
+                        }
                         .onChange(of: appState.currentMessages.count) { _, _ in
                             guard let lastMsg = appState.currentMessages.last else { return }
-                            withAnimation(.easeOut(duration: 0.25)) {
-                                proxy.scrollTo(lastMsg.id, anchor: lastMsg.role == .user ? .bottom : .top)
-                            }
+                            if lastMsg.role == .user { followStream = true }
+                            if followStream { withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo("chat_bottom", anchor: .bottom) } }
                         }
                         .onChange(of: appState.currentSessionID) { _, _ in
+                            followStream = true
                             if let lastID = appState.currentMessages.last?.id {
                                 proxy.scrollTo(lastID, anchor: .bottom)
                             }
@@ -123,11 +144,8 @@ struct ChatView: View {
                         if !appState.currentMessages.isEmpty {
                             Button {
                                 HapticSoundService.shared.tap()
-                                if let lastID = appState.currentMessages.last?.id {
-                                    withAnimation {
-                                        proxy.scrollTo(lastID, anchor: .bottom)
-                                    }
-                                }
+                                followStream = true
+                                withAnimation { proxy.scrollTo("chat_bottom", anchor: .bottom) }
                             } label: {
                                 Image(systemName: "arrow.down")
                                     .font(.system(size: 13, weight: .bold))
@@ -155,8 +173,8 @@ struct ChatView: View {
                     isWebSearchEnabled: appState.isWebSearchEnabled,
                     isSending: appState.isSending,
                     canSend: canSend,
-                    voiceLevels: voiceService.barLevels,
-                    isVoiceActive: voiceService.isRecording || voiceService.isSpeaking,
+                    voiceLevels: Array(repeating: 0.14, count: 5),
+                    isVoiceActive: false,
                     onPlusTap: {
                         isInputFocused = false
                         isShowingAttachmentSheet = true
@@ -170,9 +188,11 @@ struct ChatView: View {
                     onLiveVoiceTap: {
                         isInputFocused = false
                         HapticSoundService.shared.tap()
+                        liveSessionID = appState.currentSessionID
                         isShowingLiveVoice = true
                     },
                     onSendTap: {
+                        if appState.isSending { appState.cancelGeneration(); return }
                         isInputFocused = false
                         Task {
                             await appState.sendMessage()
@@ -314,11 +334,15 @@ struct ChatView: View {
         }
         // Полноэкранный голосовой Live-режим
         .fullScreenCover(isPresented: $isShowingLiveVoice) {
-            LiveVoiceOverlayView(
+            LiveEngineSelectorView(
                 activeModelTitle: activeModelPillTitle,
                 localeIdentifier: appState.appLanguage.speechLocaleIdentifier,
+                apiKey: appState.geminiApiKey,
                 onSendTranscript: { transcript in
                     await appState.sendVoiceMessage(transcript)
+                },
+                onSaveGoogleTurn: { input, output, model in
+                    if let id = liveSessionID, id == appState.currentSessionID { appState.saveGoogleLiveTurn(input: input, output: output, model: model) }
                 },
                 onClose: {
                     isShowingLiveVoice = false
@@ -601,9 +625,8 @@ private struct ChatEmptyStateView: View {
     private var modeSubtitle: String {
         switch selectedMode {
         case .local:
-            if let loaded = loadedLocalModelName {
-                let shortName = ModelBrandFormatter.format(loaded).shortModelName
-                return "Работает полностью локально на iPhone • \(shortName)"
+            if loadedLocalModelName != nil {
+                return isWebSearchEnabled ? "Локальная модель • Веб-поиск включён" : "Работает локально на iPhone"
             }
             return "Локальный режим • Загрузите модель в меню"
         case .cloud:
@@ -713,9 +736,7 @@ private struct ChatFloatingInputCapsule: View {
                 Button(action: onSendTap) {
                     Group {
                         if isSending {
-                            ProgressView()
-                                .tint(.white)
-                                .scaleEffect(0.75)
+                            Image(systemName: "stop.fill").font(.system(size: 14, weight: .bold)).foregroundStyle(.white)
                         } else {
                             Image(systemName: "arrow.up")
                                 .font(.system(size: 15, weight: .bold))
@@ -731,8 +752,8 @@ private struct ChatFloatingInputCapsule: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .disabled(!canSend || isSending)
-                .accessibilityLabel("Отправить сообщение")
+                .disabled(!canSend && !isSending)
+                .accessibilityLabel(isSending ? Text("Остановить генерацию") : Text("Отправить сообщение"))
             }
         }
         .padding(.horizontal, 14)
@@ -1039,8 +1060,8 @@ private struct ModelSelectorOverlay: View {
     private var cloudModelsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             ScrollView {
-                VStack(spacing: 6) {
-                    ForEach(appState.availableTextModels.prefix(8), id: \.self) { model in
+                LazyVStack(spacing: 6) {
+                    ForEach(appState.availableTextModels.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }, id: \.self) { model in
                         let isSelected = appState.selectedTextModel == model
                         Button {
                             HapticSoundService.shared.select()
@@ -1048,8 +1069,13 @@ private struct ModelSelectorOverlay: View {
                             appState.saveSettings()
                             onDismiss()
                         } label: {
-                            HStack {
-                                Text(ModelBrandFormatter.format(model).fullDisplayName)
+                            HStack(spacing: 10) {
+                                let brand = ModelBrandFormatter.format(model)
+                                Image(systemName: brand.iconSystemName)
+                                    .foregroundStyle(brand.brandColor)
+                                    .frame(width: 28, height: 28)
+                                    .background(brand.brandColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                                Text(brand.fullDisplayName)
                                     .font(.caption.weight(.semibold))
                                     .foregroundColor(.white)
                                     .lineLimit(1)
@@ -1067,7 +1093,7 @@ private struct ModelSelectorOverlay: View {
                     }
                 }
             }
-            .frame(maxHeight: 185)
+            .frame(maxHeight: 240)
             
             Button(action: onOpenSettings) {
                 HStack {
@@ -1222,7 +1248,7 @@ private struct AttachmentToolsSheet: View {
                             Text("Живой поиск (Tavily)")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundColor(.white)
-                            Text(isLocalMode ? "1x кредит • для локальной модели" : "Актуальные данные из сети")
+                            Text("Автоматическая глубина поиска")
                                 .font(.caption2)
                                 .foregroundColor(.white.opacity(0.52))
                         }
@@ -1230,14 +1256,7 @@ private struct AttachmentToolsSheet: View {
                 }
                 .tint(OmniTheme.neonCyan)
                 
-                if isWebSearchEnabled && !isLocalMode {
-                    Picker("Глубина поиска", selection: $tavilySearchDepth) {
-                        ForEach(TavilySearchDepth.allCases) { depth in
-                            Text(depth.title).tag(depth)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                }
+
             }
             .padding(12)
             .oledCard(cornerRadius: 16, elevated: true)
@@ -1657,12 +1676,12 @@ struct MessageBubbleView: View {
     
     private func sourcesSection(_ sources: [SearchSource]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Источники")
+            Text(sources.contains { $0.cited == true } ? "Источники, указанные моделью" : "Найденные источники · использование не подтверждено")
                 .font(.caption2.weight(.semibold))
                 .foregroundColor(.white.opacity(0.5))
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    ForEach(sources.prefix(5)) { src in
+                    ForEach(sources) { src in
                         if let url = URL(string: src.url),
                            let scheme = url.scheme?.lowercased(),
                            scheme == "http" || scheme == "https" {
@@ -1671,7 +1690,7 @@ struct MessageBubbleView: View {
                                     Image(systemName: "link")
                                         .font(.caption2)
                                         .foregroundColor(OmniTheme.neonCyan)
-                                    Text(src.title)
+                                    Text((src.citationIndex.map { "[\($0)] " } ?? "") + src.title)
                                         .font(.caption2)
                                         .foregroundColor(.white.opacity(0.85))
                                         .lineLimit(1)
@@ -1690,8 +1709,10 @@ struct MessageBubbleView: View {
     }
     
     private func exportAndShare(format: ExportFileFormat) {
-        guard let doc = appState.exportMessage(message, format: format) else { return }
-        NativeShareSheet.present(url: doc.fileURL, delaySeconds: 0.25)
+        Task {
+            guard let doc = await appState.exportMessage(message, format: format) else { return }
+            NativeShareSheet.present(url: doc.fileURL, delaySeconds: 0.25)
+        }
     }
 }
 
@@ -1737,7 +1758,7 @@ private struct MarkdownTableView: View {
     private func headerRow(widths: [CGFloat]) -> some View {
         HStack(alignment: .top, spacing: 0) {
             ForEach(Array(headers.enumerated()), id: \.offset) { idx, header in
-                Text(renderCell(header))
+                MathTextView(source: header, fontSize: 13, markdown: renderCell)
                     .font(.caption.bold())
                     .foregroundColor(.white)
                     .lineLimit(nil)
@@ -1764,7 +1785,7 @@ private struct MarkdownTableView: View {
         HStack(alignment: .top, spacing: 0) {
             ForEach(0..<headers.count, id: \.self) { colIdx in
                 let cellValue = colIdx < row.count ? row[colIdx] : ""
-                Text(renderCell(cellValue))
+                MathTextView(source: cellValue, fontSize: 13, markdown: renderCell)
                     .font(.caption)
                     .foregroundColor(.white.opacity(0.88))
                     .lineLimit(nil)
@@ -1910,7 +1931,7 @@ struct MarkdownMessageBodyView: View {
             ForEach(blocks) { block in
                 switch block {
                 case .text(_, let content):
-                    Text(attributedMarkdown(for: content))
+                    MathTextView(source: content, fontSize: compactFont ? 15 : 17, markdown: attributedMarkdown)
                         .font(compactFont ? .subheadline : .body)
                         .lineSpacing(3)
                         .textSelection(.enabled)
@@ -1947,10 +1968,7 @@ struct MarkdownMessageBodyView: View {
     }
     
     private func attributedMarkdown(for source: String) -> AttributedString {
-        var text = source
-        if !isUser {
-            text = stripCitationsOutsideInlineCode(text)
-        }
+        let text = source
         
         let processedLines = text.components(separatedBy: .newlines).map { line -> String in
             let trimmed = line.trimmingCharacters(in: .whitespaces)
