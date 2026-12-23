@@ -9,7 +9,7 @@ struct LiveEngineSelectorView: View {
     let chatContext: String
     @AppStorage("omni_live_voice_34") private var voice = "Default"
     @AppStorage("omni_live_context_34") private var shareContext = false
-    @AppStorage("omni_live_interrupt_34") private var allowInterruption = false
+    @AppStorage("omni_live_interrupt_35") private var allowInterruption = true
     let onSendTranscript: (String) async -> String?
     let onSaveGoogleTurn: (String, String, String) -> Void
     let onClose: () -> Void
@@ -40,6 +40,7 @@ struct LiveEngineSelectorView: View {
                     }.disabled(live.isConnected || live.isConnecting)
                     Toggle("Контекст чата и память", isOn: $shareContext).disabled(live.isConnected || live.isConnecting)
                     Toggle("Разрешить перебивать голос", isOn: $allowInterruption).disabled(live.isConnected || live.isConnecting)
+                    Text("Микрофон остаётся активным во время ответа. Эхо подавляет голосовой аудиотракт iOS.").font(.caption2).foregroundStyle(.secondary)
                 }
                 if selection.isTranslation {
                     Picker("Язык перевода", selection: $target) {

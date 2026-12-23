@@ -288,7 +288,7 @@ struct ChatView: View {
                     isShowingAttachmentSheet = false
                 }
             )
-            .presentationDetents([.height(345)])
+            .presentationDetents([.height(440), .large])
             .presentationDragIndicator(.visible)
             .presentationBackground(OmniTheme.graphiteCard)
             .preferredColorScheme(.dark)
@@ -1240,6 +1240,10 @@ private struct AttachmentToolsSheet: View {
             }
             .buttonStyle(.plain)
             
+            if !isLocalMode {
+                Text("Для генерации изображения прямо в облачном чате: /image описание. Используется выбранная модель медиастудии и её тариф.")
+                    .font(.caption2).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+            }
             // Блок живого поиска Tavily
             VStack(spacing: 10) {
                 Toggle(isOn: $isWebSearchEnabled) {
@@ -1250,15 +1254,22 @@ private struct AttachmentToolsSheet: View {
                             Text("Живой поиск (Tavily)")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundColor(.white)
-                            Text("Автоматическая глубина поиска")
+                            Text("До \(tavilySearchDepth.sourceLimit) источников · \(tavilySearchDepth.maxCredits) кредитов")
                                 .font(.caption2)
                                 .foregroundColor(.white.opacity(0.52))
                         }
                     }
                 }
                 .tint(OmniTheme.neonCyan)
-                
-
+                if isWebSearchEnabled {
+                    Picker("Глубина", selection: $tavilySearchDepth) {
+                        ForEach(TavilySearchDepth.allCases) { depth in Text(depth.shortLabel).tag(depth) }
+                    }.pickerStyle(.segmented)
+                    Text(tavilySearchDepth.title + " · до \(tavilySearchDepth.queryLimit) запросов").font(.caption2).foregroundStyle(.secondary)
+                    if tavilySearchDepth == .deep || tavilySearchDepth == .research {
+                        Text("В облачном режиме — один дополнительный запрос к выбранной модели для уточнения поиска (по её тарифу).").font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
             }
             .padding(12)
             .oledCard(cornerRadius: 16, elevated: true)
@@ -1517,7 +1528,7 @@ struct MessageBubbleView: View {
                 attachmentsStack(attachments)
             }
             
-            MarkdownMessageBodyView(rawText: message.content, isUser: false)
+            MarkdownMessageBodyView(rawText: message.content, isUser: false, sources: message.sources ?? [])
             
             if let docs = message.generatedDocuments, !docs.isEmpty {
                 VStack(spacing: 6) {
@@ -1681,32 +1692,24 @@ struct MessageBubbleView: View {
             Text(sources.contains { $0.cited == true } ? "Источники, указанные моделью" : "Найденные источники · использование не подтверждено")
                 .font(.caption2.weight(.semibold))
                 .foregroundColor(.white.opacity(0.5))
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
+            DisclosureGroup("Все источники (\(sources.count))") {
+                VStack(alignment: .leading, spacing: 8) {
                     ForEach(sources) { src in
-                        if let url = URL(string: src.url),
-                           let scheme = url.scheme?.lowercased(),
-                           scheme == "http" || scheme == "https" {
+                        if let url = URL(string: src.url), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
                             Link(destination: url) {
-                                HStack(spacing: 5) {
-                                    Image(systemName: "link")
-                                        .font(.caption2)
-                                        .foregroundColor(OmniTheme.neonCyan)
-                                    Text((src.citationIndex.map { "[\($0)] " } ?? "") + src.title)
-                                        .font(.caption2)
-                                        .foregroundColor(.white.opacity(0.85))
-                                        .lineLimit(1)
-                                }
-                                .frame(maxWidth: 200)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(OmniTheme.graphiteCard, in: Capsule())
-                                .overlay(Capsule().stroke(OmniTheme.subtleBorder, lineWidth: 1))
+                                HStack(alignment: .top, spacing: 6) {
+                                    Image(systemName: "link").foregroundColor(OmniTheme.neonCyan)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text((src.citationIndex.map { "[\($0)] " } ?? "") + src.title).fixedSize(horizontal: false, vertical: true)
+                                        Text(url.host ?? src.url).foregroundStyle(.secondary)
+                                    }
+                                    Spacer(minLength: 0)
+                                }.font(.caption).frame(maxWidth: .infinity, alignment: .leading)
                             }
                         }
                     }
-                }
-            }
+                }.padding(.top, 6)
+            }.font(.caption).tint(OmniTheme.neonCyan)
         }
     }
     
@@ -1821,6 +1824,7 @@ struct MarkdownMessageBodyView: View {
     let rawText: String
     let isUser: Bool
     var compactFont: Bool = false
+    var sources: [SearchSource] = []
     
     private enum ContentBlock: Identifiable {
         case text(id: Int, content: String)
@@ -1971,8 +1975,8 @@ struct MarkdownMessageBodyView: View {
     
     private func attributedMarkdown(for source: String) -> AttributedString {
         let text = source
-        
-        let processedLines = text.components(separatedBy: .newlines).map { line -> String in
+        let linked = CitationMarkup.link(text, sources: sources.map { ($0.citationIndex ?? -1, $0.url) })
+        let processedLines = linked.components(separatedBy: .newlines).map { line -> String in
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("### ") {
                 return "**\(trimmed.dropFirst(4))**"

@@ -28,7 +28,16 @@ private enum FormulaImageCache {
         label.frame = CGRect(origin: .zero, size: dimensions)
         label.layoutIfNeeded()
         let format = UIGraphicsImageRendererFormat(); format.scale = 2; format.opaque = false
-        let image = UIGraphicsImageRenderer(size: dimensions, format: format).image { _ in label.draw(CGRect(origin: .zero, size: dimensions)) }
+        // SwiftMath lays out glyphs in a bottom-left coordinate system. Calling
+        // draw directly skips the flipped view-layer transform. Apply it once.
+        let image = UIGraphicsImageRenderer(size: dimensions, format: format).image { renderer in
+            let context = renderer.cgContext
+            context.saveGState()
+            context.translateBy(x: 0, y: dimensions.height)
+            context.scaleBy(x: 1, y: -1)
+            label.draw(label.bounds)
+            context.restoreGState()
+        }
         cache.setObject(image, forKey: key, cost: Int(dimensions.width * dimensions.height * 16))
         return image
     }
@@ -42,13 +51,13 @@ struct MathTextView: View {
     var body: some View {
         let parts = MathMarkup.split(source)
         // Accumulate inline formulas as Text attachments to keep normal line wrapping.
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 3) {
             ForEach(Array(groups(parts).enumerated()), id: \.offset) { _, group in
                 if group.count == 1, case .formula(let value, display: true) = group[0] {
                     if let image = FormulaImageCache.image(value, size: fontSize + 2, display: true) {
                         ScrollView(.horizontal, showsIndicators: true) {
-                            Image(uiImage: image).accessibilityLabel(Text(value)).padding(.vertical, 3)
-                        }
+                            Image(uiImage: image).accessibilityLabel(Text(value))
+                        }.frame(height: image.size.height)
                     } else { Text(verbatim: "$$" + value + "$$").textSelection(.enabled) }
                 } else {
                     inline(group).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
@@ -60,10 +69,16 @@ struct MathTextView: View {
         var result: [[MathMarkup.Part]] = [], inline: [MathMarkup.Part] = []
         for p in parts {
             if case .formula(_, display: true) = p {
-                if !inline.isEmpty { result.append(inline); inline = [] }; result.append([p])
+                if !inline.isEmpty { appendInline(inline, to: &result); inline = [] }; result.append([p])
             } else { inline.append(p) }
         }
-        if !inline.isEmpty { result.append(inline) }; return result
+        if !inline.isEmpty { appendInline(inline, to: &result) }; return result
+    }
+    private func appendInline(_ parts: [MathMarkup.Part], to result: inout [[MathMarkup.Part]]) {
+        var cleaned = parts
+        if case .text(let s) = cleaned.first { cleaned[0] = .text(s.replacingOccurrences(of: #"^\s*\n"#, with: "", options: .regularExpression)) }
+        if case .text(let s) = cleaned.last { cleaned[cleaned.count - 1] = .text(s.replacingOccurrences(of: #"\n\s*$"#, with: "", options: .regularExpression)) }
+        if cleaned.contains(where: { if case .text(let s) = $0 { return !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }; return true }) { result.append(cleaned) }
     }
     private func inline(_ parts: [MathMarkup.Part]) -> Text {
         parts.reduce(Text("")) { acc, part in
