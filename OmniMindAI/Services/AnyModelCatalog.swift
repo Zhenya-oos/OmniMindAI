@@ -5,7 +5,10 @@ enum AnyModelCatalog {
     static let sol = "cx/gpt-6.2-sol"
     static let flux = "am/flux.2-klein-4b"
     static let nano = "am/nemotron-3-nano-omni-30b-a3b-reasoning"
-    static let text = ["am/nemotron-3-ultra-550b-a55b", "am/free", "am/laguna-xs-2.1", nano, "am/nemotron-3.5-lightning-30b-a3b", "am/riva-translate-4b-instruct-v2", sol]
+    static let ultra = "am/nemotron-3-ultra-550b-a55b"
+    // Candidate routes for vision; actual upstream support is checked by the API response.
+    static let visionCandidates: Set<String> = [sol, nano, "am/free"]
+    static let text = [ultra, "am/free", "am/laguna-xs-2.1", nano, "am/nemotron-3.5-lightning-30b-a3b", "am/riva-translate-4b-instruct-v2", sol]
     static func title(_ id: String) -> String? {
         switch id {
         case text[0]: return "Nemotron 3 Ultra"

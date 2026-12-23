@@ -29,12 +29,11 @@ final class GoogleLiveService: ObservableObject {
     private var resetOnNextInput = false
     private var previewOnly = false
     private var previewCompleted = false
-    private var protectPlayback = true
     private let outputFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24000, channels: 1, interleaved: false)!
 
-    func start(engine: LiveEngineChoice, key: String, targetLanguage: String, voice: String = "Default", context: String = "", allowInterruption: Bool = false, preview: Bool = false) async {
+    func start(engine: LiveEngineChoice, key: String, targetLanguage: String, voice: String = "Default", context: String = "", allowInterruption: Bool = true, preview: Bool = false) async {
         stop(); error = nil; inputText = ""; outputText = ""; resetOnNextInput = false
-        previewOnly = preview; previewCompleted = false; if preview { muted = false }; protectPlayback = !allowInterruption && !engine.isTranslation
+        previewOnly = preview; previewCompleted = false; if preview { muted = false }
         guard engine != .classic else { return }
         let apiKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !apiKey.isEmpty else { error = "Добавьте собственный ключ Google API в настройках или выберите классический движок."; return }
@@ -120,7 +119,12 @@ final class GoogleLiveService: ObservableObject {
         let engine = AVAudioEngine(), node = AVAudioPlayerNode()
         audioEngine = engine; player = node
         // Voice processing helps prevent the model hearing its own output.
-        if !previewOnly { try engine.inputNode.setVoiceProcessingEnabled(true) }
+        if !previewOnly {
+            try engine.inputNode.setVoiceProcessingEnabled(true)
+            guard engine.inputNode.isVoiceProcessingEnabled, engine.outputNode.isVoiceProcessingEnabled else {
+                throw NSError(domain: "GoogleLive", code: 1, userInfo: [NSLocalizedDescriptionKey: "Не удалось включить двустороннюю голосовую обработку iOS."])
+            }
+        }
         engine.attach(node); engine.connect(node, to: engine.mainMixerNode, format: outputFormat)
         engine.prepare(); try engine.start(); node.play()
     }
@@ -148,7 +152,6 @@ final class GoogleLiveService: ObservableObject {
             do {
                 for await data in stream {
                     guard let self, !Task.isCancelled, self.sessionID == id else { return }
-                    if self.protectPlayback && self.isPlaying { continue }
                     try await self.send(GoogleLiveProtocol.audio(data), via: ws)
                 }
                 if let self, !Task.isCancelled, self.sessionID == id { try await self.send(GoogleLiveProtocol.audioEnd, via: ws) }
