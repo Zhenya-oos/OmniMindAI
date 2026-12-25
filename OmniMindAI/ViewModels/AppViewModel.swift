@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
+import AVFoundation
 
 @MainActor
 final class AppViewModel: ObservableObject {
@@ -41,9 +42,10 @@ final class AppViewModel: ObservableObject {
     }
     @Published var inputText: String = ""
     @Published var isWebSearchEnabled: Bool = true {
-        didSet { if !isWebSearchEnabled { currentSearchTask?.cancel() } }
+        didSet { if !isWebSearchEnabled { currentSearchTask?.cancel(); recentSearch = nil } }
     }
     private var currentSearchTask: Task<(context: String, sources: [SearchSource]), Error>?
+    private var recentSearch: (session: UUID?, query: String, depth: TavilySearchDepth, time: Date, context: String, sources: [SearchSource])?
     @Published var tavilySearchDepth: TavilySearchDepth = .basic {
         didSet {
             UserDefaults.standard.set(tavilySearchDepth.rawValue, forKey: "omnimind_tavily_depth")
@@ -129,6 +131,37 @@ final class AppViewModel: ObservableObject {
     // MARK: - Медиа-студия
     @Published var studioPrompt: String = ""
     @Published var studioAspectRatio: String = "1:1"
+    @Published var studioVideoRatio: String = "16:9"
+    @Published var studioDuration: Int = 5
+    @Published var studioResolution: String = "720p"
+    @Published var studioAudio: Bool = false
+    @Published var studioQuality: String = "auto"
+    @Published var studioStatus: String = ""
+    @Published private(set) var studioResultInfo: String?
+    @Published private(set) var studioHistory: [StudioHistoryItem] = []
+    @Published private(set) var studioHistorySelection: UUID?
+    private var studioStore: MediaHistoryStore {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("OmniMindMedia", isDirectory: true)
+        return MediaHistoryStore(root: base, owner: activeAccountID)
+    }
+    func openStudioHistory(_ item: StudioHistoryItem) {
+        guard !isGeneratingMedia else { return }
+        let url = studioStore.url(for: item)
+        if item.isVideo, FileManager.default.fileExists(atPath: url.path) { generatedVideoURL = url; generatedImage = nil }
+        else if !item.isVideo, let img = UIImage(contentsOfFile: url.path) { generatedImage = img; generatedVideoURL = nil }
+        else { studioError = "Файл больше недоступен."; return }
+        studioHistorySelection = item.id
+        studioResultInfo = generatedImage.map { "\(Int($0.size.width * $0.scale)) × \(Int($0.size.height * $0.scale)) px" }
+        studioError = nil
+    }
+    func deleteStudioHistory(_ item: StudioHistoryItem) {
+        guard !isGeneratingMedia else { return }
+        do {
+            try studioStore.remove(item)
+            if studioHistorySelection == item.id { generatedVideoURL = nil; generatedImage = nil; studioHistorySelection = nil; studioResultInfo = nil }
+            studioHistory = studioStore.load()
+        } catch { studioError = error.localizedDescription }
+    }
     @Published var generatedImage: UIImage?
     @Published var generatedVideoURL: URL?
     @Published var isGeneratingMedia: Bool = false
@@ -155,6 +188,7 @@ final class AppViewModel: ObservableObject {
     
     init() {
         activeAccountID = cloudAccount.session?.user.id
+        studioHistory = studioStore.load()
         loadSettings()
         loadCloudMetadata()
         loadSessions()
@@ -231,7 +265,8 @@ final class AppViewModel: ObservableObject {
         
         let additions = AnyModelCatalog.text.filter { !availableTextModels.contains($0) }
         availableTextModels.append(contentsOf: additions)
-        if !availableImageModels.contains(AnyModelCatalog.flux) { availableImageModels.append(AnyModelCatalog.flux) }
+        availableImageModels = MediaGenerationPolicy.merged(availableImageModels, with: MediaGenerationPolicy.images)
+        availableVideoModels = MediaGenerationPolicy.merged(availableVideoModels, with: MediaGenerationPolicy.videos)
         if let arch = UserDefaults.standard.string(forKey: "omnimind_council_architect"), !arch.isEmpty {
             councilArchitectModel = arch
         }
@@ -390,8 +425,8 @@ final class AppViewModel: ObservableObject {
         do {
             let result = try await GeminiService.shared.fetchAvailableModels(apiKey: geminiApiKey)
             availableTextModels = result.textModels.filter { !AnyModelCatalog.text.contains($0) } + AnyModelCatalog.text
-            availableImageModels = result.imageModels.filter { $0 != AnyModelCatalog.flux } + [AnyModelCatalog.flux]
-            availableVideoModels = result.videoModels
+            availableImageModels = MediaGenerationPolicy.merged(result.imageModels, with: MediaGenerationPolicy.images)
+            availableVideoModels = MediaGenerationPolicy.merged(result.videoModels, with: MediaGenerationPolicy.videos)
             
             if !availableTextModels.contains(selectedTextModel), let first = availableTextModels.first {
                 selectedTextModel = first
@@ -528,6 +563,8 @@ final class AppViewModel: ObservableObject {
         saveCloudMetadata()
         sessionWriteQueue.sync {} // finish writing previous account before changing its path
         activeAccountID = next
+        generatedImage = nil; generatedVideoURL = nil; studioHistorySelection = nil; studioPrompt = ""; studioError = nil; studioResultInfo = nil
+        studioHistory = studioStore.load(); recentSearch = nil
         cloudSync.invalidate()
         let accountFileExists = FileManager.default.fileExists(atPath: sessionsFileURL.path)
         // Clear account-specific context before loading another account.
@@ -548,7 +585,7 @@ final class AppViewModel: ObservableObject {
         startCloudLoop()
     }
     func cloudAuthAction(importGuest: Bool = false, action: () async throws -> Void) async throws {
-        guard !isSending, !cloudBusy else { throw CloudFailure(message: "Дождитесь окончания текущей операции") }
+        guard !isSending, !isGeneratingMedia, !cloudBusy else { throw CloudFailure(message: "Дождитесь окончания текущей операции") }
         cloudBusy = true
         defer { cloudBusy = false }
         try await action()
@@ -750,7 +787,10 @@ final class AppViewModel: ObservableObject {
     }
     
     private func buildContextualSearchQuery(currentQuery: String, history: [ChatMessage]) -> String {
-        SearchQueryPolicy.contextual(currentQuery, previous: Array(history.filter { $0.role == .user }.dropLast().map(\.content)))
+        // Explicit local-only requests and transformations must not inherit stale search intent.
+        let lower = currentQuery.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        if ["без ", "не ищи", "переведи", "перепиши", "напиши", "реши", "посчитай", "translate", "rewrite", "don't search"].contains(where: { lower.hasPrefix($0) }) { return currentQuery }
+        return SearchQueryPolicy.contextual(currentQuery, previous: Array(history.filter { $0.role == .user }.dropLast().map(\.content)))
     }
     
     private func performOptionalWebSearch(
@@ -768,6 +808,10 @@ final class AppViewModel: ObservableObject {
             return (nil, nil, "Не задан ключ Tavily в настройках.")
         }
         let contextualQuery = buildContextualSearchQuery(currentQuery: query, history: history)
+        let session = currentSessionID
+        if let cached = recentSearch, cached.session == session, cached.query == contextualQuery, cached.depth == depth, Date().timeIntervalSince(cached.time) < 60, !query.lowercased().contains("заново"), !query.lowercased().contains("again") {
+            return (cached.context, cached.sources, nil)
+        }
         do {
             let key = tavilyApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
             var planner: (@MainActor (String, Int) async throws -> String)? = nil
@@ -791,6 +835,7 @@ final class AppViewModel: ObservableObject {
             let result = try await task.value
             let ctx = result.context.isEmpty ? nil : result.context
             let srcs = result.sources.isEmpty ? nil : result.sources
+            if let ctx, let srcs { recentSearch = (session, contextualQuery, depth, Date(), ctx, srcs) }
             return (ctx, srcs, srcs == nil ? "Нет достаточно релевантных результатов." : nil)
         } catch is CancellationError {
             return (nil, nil, "Поиск отменён")
@@ -931,8 +976,10 @@ final class AppViewModel: ObservableObject {
             guard self.presentationTask == nil else { return }
             self.presentationTask = Task { @MainActor [weak self] in
                 while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 55_000_000)
-                    guard let self, !Task.isCancelled, self.streamingGeneration == generation else { return }
+                    guard let self, self.streamingGeneration == generation else { return }
+                    let interval = StreamPresentationPolicy.interval(shownBytes: self.streamingDraft.utf8.count, receivedBytes: self.latestStreamingSnapshot.utf8.count)
+                    try? await Task.sleep(nanoseconds: interval)
+                    guard !Task.isCancelled, self.streamingGeneration == generation else { return }
                     let next = StreamPresentationPolicy.next(shown: self.streamingDraft, received: self.latestStreamingSnapshot)
                     if next != self.streamingDraft { self.streamingDraft = next }
                     if next == self.latestStreamingSnapshot { self.presentationTask = nil; return }
@@ -966,7 +1013,7 @@ final class AppViewModel: ObservableObject {
                 guard selectedMode == .cloud else { throw NSError(domain: "Media", code: 1, userInfo: [NSLocalizedDescriptionKey: "Для облачной генерации изображений переключитесь в облачный режим."]) }
                 guard !isGeneratingMedia else { throw NSError(domain: "Media", code: 2, userInfo: [NSLocalizedDescriptionKey: "Дождитесь завершения генерации в медиастудии."]) }
                 isGeneratingMedia = true
-                defer { isGeneratingMedia = false }
+                defer { isGeneratingMedia = false; studioStatus = "" }
                 councilStatusText = "🎨 Генерация изображения…"
                 let image = try await generateStudioImage(prompt: prompt, model: imageModel, aspectRatio: studioAspectRatio)
                 try Task.checkCancellation()
@@ -1275,49 +1322,92 @@ final class AppViewModel: ObservableObject {
     
     // MARK: - Медиа-студия
     private func generateStudioImage(prompt: String, model: String, aspectRatio: String) async throws -> UIImage {
-        if model == AnyModelCatalog.flux { return try await AnyModelService.shared.image(prompt: prompt, key: anyModelApiKey) }
+        if MediaGenerationPolicy.images.contains(model) { return try await AnyModelService.shared.image(prompt: prompt, key: anyModelApiKey, model: model, ratio: aspectRatio, quality: studioQuality) }
         return try await GeminiService.shared.generateImage(prompt: prompt, aspectRatio: aspectRatio, model: model, apiKey: geminiApiKey)
     }
     func createImageInStudio() async {
-        guard !isGeneratingMedia else { return }
+        guard !isGeneratingMedia, !cloudBusy else { return }
+        let owner = activeAccountID
         let prompt = studioPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty else { return }
         isGeneratingMedia = true
         studioError = nil
+        studioHistorySelection = nil
+        studioResultInfo = nil
         generatedVideoURL = nil
+        generatedImage = nil
+        studioStatus = "Генерация изображения…"
         HapticSoundService.shared.sendMessage()
-        defer { isGeneratingMedia = false }
+        defer { isGeneratingMedia = false; studioStatus = "" }
         
         do {
-            let img = try await generateStudioImage(prompt: prompt, model: selectedImageModel, aspectRatio: studioAspectRatio)
+            let model = selectedImageModel
+            let img = try await generateStudioImage(prompt: prompt, model: model, aspectRatio: MediaGenerationPolicy.chosen(studioAspectRatio, from: MediaGenerationPolicy.ratios(model: model, video: false)))
+            guard owner == activeAccountID else { return }
             generatedImage = img
+            studioResultInfo = "\(Int(img.size.width * img.scale)) × \(Int(img.size.height * img.scale)) px"
+            if let data = img.pngData() {
+                do {
+                    let store = studioStore
+                    let item = try await Task.detached(priority: .utility) { try store.add(model: model, image: data) }.value
+                    guard owner == activeAccountID else { return }
+                    studioHistorySelection = item.id; studioHistory = studioStore.load()
+                }
+                catch { studioError = "Изображение создано, но не сохранено в истории: " + error.localizedDescription }
+            }
             HapticSoundService.shared.success()
         } catch {
+            guard owner == activeAccountID else { return }
             studioError = APIErrorMapper.humanReadable(error)
             HapticSoundService.shared.error()
         }
     }
     
     func createVideoInStudio() async {
-        guard !isGeneratingMedia else { return }
+        guard !isGeneratingMedia, !cloudBusy else { return }
+        let owner = activeAccountID
         let prompt = studioPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty else { return }
         isGeneratingMedia = true
         studioError = nil
+        studioHistorySelection = nil
+        studioResultInfo = nil
         generatedImage = nil
+        generatedVideoURL = nil
+        studioStatus = "Отправка задачи…"
         HapticSoundService.shared.sendMessage()
-        defer { isGeneratingMedia = false }
+        defer { isGeneratingMedia = false; studioStatus = "" }
         
         do {
-            let url = try await GeminiService.shared.generateVideo(
-                prompt: prompt,
-                aspectRatio: studioAspectRatio,
-                model: selectedVideoModel,
-                apiKey: geminiApiKey
-            )
+            let model = selectedVideoModel
+            let url: URL
+            if MediaGenerationPolicy.videos.contains(model) {
+                url = try await AnyModelService.shared.video(prompt: prompt, model: model, ratio: studioVideoRatio, duration: studioDuration, resolution: studioResolution, audio: studioAudio, key: anyModelApiKey, onStatus: { [weak self] value in self?.studioStatus = value })
+            } else {
+                url = try await GeminiService.shared.generateVideo(prompt: prompt, aspectRatio: MediaGenerationPolicy.chosen(studioVideoRatio, from: MediaGenerationPolicy.ratios(model: model, video: true)), model: model, apiKey: geminiApiKey)
+            }
+            guard owner == activeAccountID else { try? FileManager.default.removeItem(at: url); return }
             generatedVideoURL = url
+            let asset = AVURLAsset(url: url)
+            if let tracks = try? await asset.loadTracks(withMediaType: .video), let track = tracks.first,
+               let size = try? await track.load(.naturalSize) {
+                let width = Int(abs(size.width)), height = Int(abs(size.height))
+                studioResultInfo = "Фактическое разрешение: \(width) × \(height) px"
+                if model == MediaGenerationPolicy.kling, studioResolution == "4K", max(width, height) < 3840 {
+                    studioResultInfo = (studioResultInfo ?? "") + " • ниже запрошенного 4K"
+                }
+            }
+            do {
+                let store = studioStore
+                let item = try await Task.detached(priority: .utility) { try store.add(model: model, video: url) }.value
+                guard owner == activeAccountID else { return }
+                generatedVideoURL = store.url(for: item)
+                studioHistorySelection = item.id; studioHistory = studioStore.load()
+                try? FileManager.default.removeItem(at: url)
+            } catch { studioError = "Видео создано, но не сохранено в истории: " + error.localizedDescription }
             HapticSoundService.shared.success()
         } catch {
+            guard owner == activeAccountID else { return }
             studioError = APIErrorMapper.humanReadable(error)
             HapticSoundService.shared.error()
         }
