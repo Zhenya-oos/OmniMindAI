@@ -19,6 +19,11 @@ enum AnyModelCatalog {
         case text[5]: return "Riva Translate v2"
         case sol: return "GPT-6.2 Sol"
         case flux: return "FLUX.2 Klein 4B"
+        case MediaGenerationPolicy.fibo: return "Fibo 2"
+        case MediaGenerationPolicy.fiboLite: return "Fibo Lite"
+        case MediaGenerationPolicy.gptImage: return "GPT Image 2.5"
+        case MediaGenerationPolicy.grok: return "Grok Imagine Video 1.5"
+        case MediaGenerationPolicy.kling: return "Kling 3.0"
         default: return nil
         }
     }

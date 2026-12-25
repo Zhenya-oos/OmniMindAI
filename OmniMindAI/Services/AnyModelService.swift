@@ -118,10 +118,11 @@ final class AnyModelService {
         await onUpdate(answer)
         return GeminiChatResponse(text: answer, fileRequests: [])
     }
-    func image(prompt: String, key: String) async throws -> UIImage {
-        let r = try request(path: "images/generations", key: key, body: ["model": AnyModelCatalog.flux, "prompt": prompt, "n": 1, "size": "1024x1024", "response_format": "b64_json"])
+    func image(prompt: String, key: String, model: String = AnyModelCatalog.flux, ratio: String = "1:1", quality: String = "auto") async throws -> UIImage {
+        guard MediaGenerationPolicy.images.contains(model) else { throw error(400, "Неизвестная модель изображения.") }
+        let r = try request(path: "images/generations", key: key, body: MediaGenerationPolicy.imageBody(model: model, prompt: prompt, ratio: ratio, quality: quality))
         let (data, response) = try await URLSession.shared.data(for: r)
-        try check(response, data: data, key: key, operation: AnyModelCatalog.flux); try Task.checkCancellation()
+        try check(response, data: data, key: key, operation: model); try Task.checkCancellation()
         guard data.count < 32 * 1024 * 1024,
               let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let item = (obj["data"] as? [[String: Any]])?.first else { throw error(502, "AnyModel не вернул данные изображения.") }
@@ -140,5 +141,52 @@ final class AnyModelService {
             if let image = UIImage(data: pixels) { return image }
         }
         throw error(502, "AnyModel не вернул корректное изображение Base64 или URL.")
+    }
+    func video(prompt: String, model: String, ratio: String, duration: Int, resolution: String, audio: Bool, key: String, onStatus: @MainActor (String) -> Void) async throws -> URL {
+        guard MediaGenerationPolicy.videos.contains(model) else { throw error(400, "Неизвестная видеомодель.") }
+        let r = try request(path: "videos/generations", key: key, body: MediaGenerationPolicy.videoBody(model: model, prompt: prompt, ratio: ratio, duration: duration, resolution: resolution, audio: audio))
+        // Submit once. Never automatically repeat a potentially billed POST.
+        let data: Data, response: URLResponse
+        do { (data, response) = try await URLSession.shared.data(for: r) }
+        catch { throw self.error(502, "Статус отправки видео неизвестен. Проверьте историю задач у провайдера перед повторной генерацией.") }
+        try check(response, data: data, key: key, operation: model)
+        guard var obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw error(502, "Некорректный ответ видеосервиса.") }
+        let id = obj["request_id"] as? String ?? obj["id"] as? String
+        let explicit = obj["status_url"] as? String ?? obj["poll_url"] as? String
+        let statusURL = explicit.flatMap(MediaGenerationPolicy.statusURL) ?? id.flatMap { value -> URL? in
+            guard value.range(of: #"^[A-Za-z0-9_-]{1,200}$"#, options: .regularExpression) != nil else { return nil }
+            return MediaGenerationPolicy.statusURL("/v1/videos/generations/" + value)
+        }
+        for step in 0...120 {
+            try Task.checkCancellation()
+            let state = (obj["status"] as? String ?? obj["state"] as? String ?? "").lowercased()
+            if ["failed", "error", "cancelled", "canceled", "rejected", "nsfw"].contains(state) || obj["error"] != nil { throw error(502, "Генерация видео не завершилась успешно. ID: \(id ?? "—")") }
+            if let url = MediaGenerationPolicy.videoURL(obj), !["queued", "pending", "processing", "running", "in_progress"].contains(state) {
+                await onStatus("Загрузка видео…")
+                // Download to disk rather than holding a 4K file in RAM. No API key on media URL.
+                let temp: URL, result: URLResponse
+                do { (temp, result) = try await URLSession.shared.download(from: url) }
+                catch { throw self.error(502, "Видео могло быть готово, но загрузка не удалась. ID: \(id ?? "—"). Проверьте задачу у провайдера, не создавая новую.") }
+                guard let h = result as? HTTPURLResponse, (200...299).contains(h.statusCode), result.url?.scheme == "https", (result.mimeType?.hasPrefix("video/") == true || result.mimeType == "application/octet-stream") else { throw error(502, "Не удалось загрузить видео.") }
+                let size = (try? temp.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                guard size > 0, size <= 512 * 1024 * 1024 else { throw error(413, "Некорректный размер видео (лимит 512 МБ). ID: \(id ?? "—")") }
+                let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("OmniMindVideo", isDirectory: true)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let target = folder.appendingPathComponent(UUID().uuidString + ".mp4")
+                try FileManager.default.moveItem(at: temp, to: target)
+                return target
+            }
+            guard step < 120, let statusURL else { break }
+            await onStatus("Генерация видео… \(step * 5) с")
+            try await Task.sleep(nanoseconds: 5_000_000_000)
+            var poll = URLRequest(url: statusURL); poll.timeoutInterval = 30
+            poll.setValue("Bearer " + key.trimmingCharacters(in: .whitespacesAndNewlines), forHTTPHeaderField: "Authorization")
+            let next: Data, res: URLResponse
+            do { (next, res) = try await URLSession.shared.data(for: poll) }
+            catch { throw self.error(502, "Связь при проверке статуса потеряна. ID: \(id ?? "—"). Проверьте задачу у провайдера перед повторной генерацией.") }
+            do { try check(res, data: next, key: key, operation: model) } catch { throw self.error((error as NSError).code, "Не удалось проверить статус видео. ID: \(id ?? "—"). Не запускайте повторно, пока не проверите задачу у провайдера.") }
+            guard let parsed = try JSONSerialization.jsonObject(with: next) as? [String: Any] else { break }; obj = parsed
+        }
+        throw error(408, "Видео не получено. ID: \(id ?? "—"). Проверьте задачу у провайдера перед повторной генерацией.")
     }
 }

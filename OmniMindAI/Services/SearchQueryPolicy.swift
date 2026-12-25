@@ -18,6 +18,16 @@ enum SearchQueryPolicy {
         }
         return result
     }
+    static func researchQuery(_ query: String) -> String {
+        let q = normalized(query)
+        let lower = q.lowercased()
+        if lower.range(of: #"\bios\b"#, options: .regularExpression) != nil,
+           ["последн", "актуальн", "сейчас", "latest", "current"].contains(where: { lower.contains($0) }),
+           !lower.contains("beta"), !lower.contains("бета") {
+            return String((q + " Apple latest stable iOS release security updates").prefix(340))
+        }
+        return q
+    }
     static func phoneModels(_ query: String) -> [String] {
         let q = normalized(query)
         let regex = try! NSRegularExpression(pattern: #"(?i)\biPhone\s+(\d{2})(?:\s+(?:Pro Max|Pro|Plus|Air))?\b"#)
@@ -29,9 +39,16 @@ enum SearchQueryPolicy {
     }
     static func officialDomain(_ query: String) -> String? {
         let q = normalized(query).lowercased()
-        if q.contains("iphone") || q.contains("apple") || q.contains("macbook") || q.contains("ipad") { return "apple.com" }
+        if q.contains("iphone") || q.contains("apple") || q.contains("macbook") || q.contains("ipad") || q.range(of: #"\b(?:ios|ipados|macos|watchos|tvos|visionos)\b"#, options: .regularExpression) != nil { return "apple.com" }
         if q.contains("gemini") { return "ai.google.dev" }
         if q.contains("supabase") { return "supabase.com" }
+        if q.contains("anymodel") { return "anymodel.org" }
+        if q.contains("tavily") { return "tavily.com" }
+        if q.contains("openai") || q.contains("chatgpt") { return "openai.com" }
+        if q.contains("anthropic") || q.contains("claude") { return "anthropic.com" }
+        if q.contains("android") { return "android.com" }
+        if q.contains("github") { return "github.com" }
+        if q.contains("microsoft") || q.contains("windows") { return "microsoft.com" }
         return nil
     }
     static func isOfficial(_ url: String, domain: String?) -> Bool {
