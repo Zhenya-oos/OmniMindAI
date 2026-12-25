@@ -21,7 +21,7 @@ import Foundation
         let trans = String(decoding: try! JSONSerialization.data(withJSONObject: c), as: UTF8.self)
         precondition(!trans.contains("TestContext") && !trans.contains("Kore"))
         let long = String(repeating: "abc👋", count: 40)
-        precondition(StreamPresentationPolicy.next(shown: "", received: long).count < long.count)
+        precondition(StreamPresentationPolicy.next(shown: "", received: long) == long)
         var shown = ""
         for _ in 0..<20 { shown = StreamPresentationPolicy.next(shown: shown, received: long) }
         precondition(shown == long)
