@@ -27,6 +27,7 @@ workflows:
           bash Tests/Update33/run.sh
           bash Tests/Update34/run.sh
           bash Tests/Update35/run.sh
+          bash Tests/Update36/run.sh
 
       - name: Generate project.yml & Xcode Project
         script: |
@@ -63,8 +64,8 @@ workflows:
                   SWIFT_OBJC_BRIDGING_HEADER: OmniMindAI/Native/OmniMindAI-Bridging-Header.h
                   CLANG_CXX_LANGUAGE_STANDARD: "c++17"
                   CLANG_ENABLE_OBJC_ARC: YES
-                  MARKETING_VERSION: "3.5.0"
-                  CURRENT_PROJECT_VERSION: "12"
+                  MARKETING_VERSION: "3.6.0"
+                  CURRENT_PROJECT_VERSION: "13"
                   INFOPLIST_FILE: OmniMindAI/Resources/Info.plist
                   GENERATE_INFOPLIST_FILE: NO
                   ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
