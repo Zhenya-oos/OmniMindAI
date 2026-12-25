@@ -20,7 +20,6 @@ struct ChatView: View {
     @State private var isShowingLiveVoice = false
     @State private var liveSessionID: UUID?
     @State private var followStream = true
-    @State private var lastStreamScroll = Date.distantPast
     
     @FocusState private var isInputFocused: Bool
     
@@ -120,19 +119,30 @@ struct ChatView: View {
                         .onTapGesture {
                             isInputFocused = false
                         }
-                        .simultaneousGesture(DragGesture(minimumDistance: 15).onChanged { value in
-                            if abs(value.translation.height) > abs(value.translation.width), value.translation.height > 15 { followStream = false }
+                        .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { value in
+                            if ChatScrollFollowPolicy.shouldPauseFollowing(
+                                verticalTranslation: Double(value.translation.height),
+                                horizontalTranslation: Double(value.translation.width)
+                            ) {
+                                followStream = false
+                            }
                         })
                         .onChange(of: appState.streamingDraft) { _, draft in
-                            guard !draft.isEmpty, followStream, appState.streamingSessionID == appState.currentSessionID,
-                                  Date().timeIntervalSince(lastStreamScroll) >= 0.14 else { return }
-                            lastStreamScroll = Date()
+                            guard !draft.isEmpty, followStream,
+                                  appState.streamingSessionID == appState.currentSessionID else { return }
+                            // The stream is already coalesced by the view model.
+                            // Follow each presented batch without a second, slower throttle.
                             proxy.scrollTo("chat_bottom", anchor: .bottom)
                         }
                         .onChange(of: appState.currentMessages.count) { _, _ in
                             guard let lastMsg = appState.currentMessages.last else { return }
-                            if lastMsg.role == .user { followStream = true }
-                            if followStream { withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo("chat_bottom", anchor: .bottom) } }
+                            if lastMsg.role == .user {
+                                // Start each answer at its beginning, not its growing tail.
+                                followStream = false
+                                withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo(lastMsg.id, anchor: .top) }
+                            } else if followStream {
+                                proxy.scrollTo("chat_bottom", anchor: .bottom)
+                            }
                         }
                         .onChange(of: appState.currentSessionID) { _, _ in
                             followStream = true
@@ -1933,13 +1943,13 @@ struct MarkdownMessageBodyView: View {
     }
     
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 4) {
             ForEach(blocks) { block in
                 switch block {
                 case .text(_, let content):
                     MathTextView(source: content, fontSize: compactFont ? 15 : 17, markdown: attributedMarkdown)
                         .font(compactFont ? .subheadline : .body)
-                        .lineSpacing(3)
+                        .lineSpacing(2)
                         .textSelection(.enabled)
                         .foregroundColor(.white.opacity(isUser ? 0.98 : 0.92))
                         .fixedSize(horizontal: false, vertical: true)
@@ -1953,6 +1963,7 @@ struct MarkdownMessageBodyView: View {
                         rows: rows,
                         renderCell: attributedMarkdown
                     )
+                    .padding(.vertical, 6)
                 }
             }
         }
@@ -1974,9 +1985,9 @@ struct MarkdownMessageBodyView: View {
     }
     
     private func attributedMarkdown(for source: String) -> AttributedString {
-        let text = source
-        let linked = CitationMarkup.link(text, sources: sources.map { ($0.citationIndex ?? -1, $0.url) })
-        let processedLines = linked.components(separatedBy: .newlines).map { line -> String in
+        let linked = CitationMarkup.link(source, sources: sources.map { ($0.citationIndex ?? -1, $0.url) })
+        let normalized = MarkdownTextPolicy.normalizeInlineMarkup(linked)
+        let processedLines = normalized.components(separatedBy: .newlines).map { line -> String in
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("### ") {
                 return "**\(trimmed.dropFirst(4))**"

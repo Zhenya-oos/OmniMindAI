@@ -51,7 +51,7 @@ struct MathTextView: View {
     var body: some View {
         let parts = MathMarkup.split(source)
         // Accumulate inline formulas as Text attachments to keep normal line wrapping.
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 2) {
             ForEach(Array(groups(parts).enumerated()), id: \.offset) { _, group in
                 if group.count == 1, case .formula(let value, display: true) = group[0] {
                     if let image = FormulaImageCache.image(value, size: fontSize + 2, display: true) {

@@ -420,7 +420,7 @@ struct SettingsView: View {
                     )
                     
                     googleModelPickerRow(
-                        title: "Модель видео (Veo)",
+                        title: "Модель видео",
                         placeholder: "Или впиши модель видео вручную",
                         selection: $appState.selectedVideoModel,
                         options: appState.availableVideoModels,
@@ -428,7 +428,7 @@ struct SettingsView: View {
                         field: .customVideoModel
                     )
                 } header: {
-                    Text("Модели Google AI")
+                    Text("Модели чата и медиа")
                 } footer: {
                     Text("Нажми «Обновить список моделей с сервера», чтобы автоматически загрузить все модели, доступные твоему API-ключу.")
                 }
