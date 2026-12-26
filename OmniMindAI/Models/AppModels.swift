@@ -507,6 +507,7 @@ enum ModelBrandFormatter {
             case "gpt": return "GPT"
             case "vl": return "VL"
             case "r1": return "R1"
+            case "intellect": return "INTELLECT"
             case "v3": return "V3"
             case "o1", "o3", "o4": return lower.uppercased()
             case "ai": return "AI"
@@ -580,13 +581,21 @@ enum ModelBrandFormatter {
             return ("Liquid AI", "drop.fill", Color.cyan)
         case "z-ai", "zhipu":
             return ("Zhipu", "atom", Color.indigo)
+        case "prime-intellect":
+            return ("Prime Intellect", "cpu", Color.teal)
+        case "particle-ai":
+            return ("Particle AI", "atom", Color.teal)
+        case "recursive":
+            return ("Recursive", "arrow.trianglehead.clockwise", Color.teal)
+        case "авто-выбор":
+            return ("Авто-выбор", "wand.and.stars", Color.mint)
         case "openrouter":
             return ("OpenRouter", "arrow.triangle.branch", Color.mint)
         case "local":
             return ("Локально", "iphone", Color.orange)
         default:
             if isCloudFallback {
-                let prettyVendor = provider.prefix(1).uppercased() + provider.dropFirst()
+                let prettyVendor = provider.split(separator: "-").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
                 return (prettyVendor, "cloud.fill", Color.teal)
             }
             return ("Облако", "cloud.fill", Color.teal)
@@ -624,12 +633,15 @@ enum APIErrorMapper {
         let retrySeconds = extractRetrySeconds(from: rawMessage)
         let waitHint = retrySeconds.map { " Подождите \($0) сек. и попробуйте снова." } ?? " Подождите пару секунд и повторите запрос."
         
+        if let statusCode, (500...599).contains(statusCode) {
+            return "Временный сбой сервиса (HTTP \(statusCode)). Попробуйте позже или выберите другую модель."
+        }
         if statusCode == 429 || lower.contains("\"code\":429") || lower.contains("rate-limited") || lower.contains("rate limit") || lower.contains("overloaded") || lower.contains("quota exceeded") || lower.contains("resource_exhausted") {
             return "Достигнут лимит запросов или токенов API. Если исчерпана дневная квота, потребуется её обновление или другая модель.\(waitHint)"
         }
         
         if statusCode == 402 || lower.contains("\"code\":402") || lower.contains("insufficient credits") || lower.contains("payment required") || lower.contains("more credits") {
-            return "На балансе API закончились средства. Пополните счёт или выберите бесплатную модель (:free) в Настройках."
+            return "API отклонил запрос по условиям оплаты (402). Проверьте баланс и тариф модели; для медиа не повторяйте запрос, пока не проверите списание."
         }
         
         if statusCode == 401 || statusCode == 403 || lower.contains("\"code\":401") || lower.contains("\"code\":403") || lower.contains("invalid api key") || lower.contains("unauthorized") || lower.contains("api_key_invalid") {
