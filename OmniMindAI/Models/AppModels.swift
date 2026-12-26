@@ -7,6 +7,7 @@ enum AIMode: String, CaseIterable, Identifiable {
     case council = "Консилиум ИИ"
     
     var id: String { rawValue }
+    var displayName: String { self == .cloud ? "Облачный ИИ" : rawValue }
     
     var icon: String {
         switch self {
@@ -52,6 +53,8 @@ struct SearchSource: Identifiable, Codable, Hashable {
     let snippet: String
     let citationIndex: Int?
     let cited: Bool?
+    let publishedDate: String?
+    let searchScore: Double?
     
     enum CodingKeys: String, CodingKey {
         case id
@@ -59,15 +62,19 @@ struct SearchSource: Identifiable, Codable, Hashable {
         case url
         case snippet = "content"
         case citationIndex, cited
+        case publishedDate = "published_date"
+        case searchScore = "score"
     }
     
-    init(id: UUID = UUID(), title: String, url: String, snippet: String, citationIndex: Int? = nil, cited: Bool? = nil) {
+    init(id: UUID = UUID(), title: String, url: String, snippet: String, citationIndex: Int? = nil, cited: Bool? = nil, publishedDate: String? = nil, searchScore: Double? = nil) {
         self.id = id
         self.title = title
         self.url = url
         self.snippet = snippet
         self.citationIndex = citationIndex
         self.cited = cited
+        self.publishedDate = publishedDate
+        self.searchScore = searchScore
     }
     
     init(from decoder: Decoder) throws {
@@ -78,6 +85,8 @@ struct SearchSource: Identifiable, Codable, Hashable {
         self.snippet = try container.decode(String.self, forKey: .snippet)
         self.citationIndex = try container.decodeIfPresent(Int.self, forKey: .citationIndex)
         self.cited = try container.decodeIfPresent(Bool.self, forKey: .cited)
+        self.publishedDate = try? container.decodeIfPresent(String.self, forKey: .publishedDate)
+        self.searchScore = try? container.decodeIfPresent(Double.self, forKey: .searchScore)
     }
 }
 
@@ -441,7 +450,9 @@ enum ModelBrandFormatter {
         }
         
         if let title = AnyModelCatalog.title(trimmed) {
-            return ModelBrandInfo(vendorName: trimmed == AnyModelCatalog.sol ? "OpenAI" : trimmed == AnyModelCatalog.flux ? "Black Forest Labs" : "", shortModelName: title, iconSystemName: trimmed == AnyModelCatalog.sol ? "sun.max.fill" : "sparkles", brandColor: trimmed == AnyModelCatalog.sol ? .orange : .mint, isFreeTier: AnyModelCatalog.text.contains(trimmed) && trimmed != AnyModelCatalog.sol)
+            let vendor = AnyModelCatalog.vendor(trimmed)
+            let style = vendorStyle(for: vendor.lowercased(), isCloudFallback: false)
+            return ModelBrandInfo(vendorName: vendor, shortModelName: title, iconSystemName: style.icon, brandColor: style.color, isFreeTier: AnyModelCatalog.text.contains(trimmed) && !AnyModelCatalog.paid.contains(trimmed))
         }
         let lowerTrimmed = trimmed.lowercased()
         let isFree = lowerTrimmed.hasSuffix(":free") || lowerTrimmed == "openrouter/free"
@@ -601,7 +612,7 @@ enum APIErrorMapper {
             }
         }
         
-        if nsError.domain == "AnyModel" { return nsError.localizedDescription }
+        if nsError.domain == "AnyModel", ![401, 402, 403, 404, 429].contains(nsError.code) { return nsError.localizedDescription }
         let rawText = error.localizedDescription
         let httpCode = (nsError.domain == "HTTP" || (400...599).contains(nsError.code)) ? nsError.code : nil
         return humanReadable(rawMessage: rawText, statusCode: httpCode)
