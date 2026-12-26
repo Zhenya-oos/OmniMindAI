@@ -179,6 +179,7 @@ struct SettingsView: View {
                 
     }
 
+    @ViewBuilder
     private var councilSection: some View {
                 Section {
                     let hasORKey = !appState.openRouterApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
