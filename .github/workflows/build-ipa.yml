@@ -46,6 +46,7 @@ jobs:
           bash Tests/Update34/run.sh
           bash Tests/Update35/run.sh
           bash Tests/Update36/run.sh
+          bash Tests/Update36RC2/run.sh
 
       - name: Generate project.yml & Xcode Project
         run: |
@@ -83,7 +84,7 @@ jobs:
                   CLANG_CXX_LANGUAGE_STANDARD: "c++17"
                   CLANG_ENABLE_OBJC_ARC: YES
                   MARKETING_VERSION: "3.6.0"
-                  CURRENT_PROJECT_VERSION: "13"
+                  CURRENT_PROJECT_VERSION: "14"
                   INFOPLIST_FILE: OmniMindAI/Resources/Info.plist
                   GENERATE_INFOPLIST_FILE: NO
                   ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
