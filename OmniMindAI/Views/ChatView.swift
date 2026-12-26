@@ -95,14 +95,14 @@ struct ChatView: View {
                                             .id(message.id)
                                     }
                                     
-                                    if appState.isSending && appState.streamingSessionID == appState.currentSessionID && !appState.streamingDraft.isEmpty {
+                                    if appState.isSending, appState.streamingSessionID == appState.currentSessionID, let draftID = appState.streamingMessageID, !appState.streamingDraft.isEmpty {
                                         MarkdownMessageBodyView(rawText: appState.streamingDraft, isUser: false)
                                             .font(.body)
                                             .foregroundStyle(.white)
                                             .textSelection(.enabled)
                                             .frame(maxWidth: .infinity, alignment: .leading)
                                             .padding(12)
-                                            .id("streaming_draft")
+                                            .id(draftID)
                                     }
                                     if appState.isSending && appState.streamingSessionID == appState.currentSessionID {
                                         loadingIndicatorRow
@@ -145,7 +145,7 @@ struct ChatView: View {
                             }
                         }
                         .onChange(of: appState.currentSessionID) { _, _ in
-                            followStream = true
+                            followStream = !(appState.isSending && appState.streamingSessionID == appState.currentSessionID)
                             if let lastID = appState.currentMessages.last?.id {
                                 proxy.scrollTo(lastID, anchor: .bottom)
                             }
@@ -1068,40 +1068,23 @@ private struct ModelSelectorOverlay: View {
         }
     }
     
+    private var cloudVendorGroups: [String: [String]] {
+        Dictionary(grouping: appState.chatTextModels) { ModelBrandFormatter.format($0).vendorName }
+    }
     private var cloudModelsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             ScrollView {
                 LazyVStack(spacing: 6) {
-                    ForEach(appState.availableTextModels.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }, id: \.self) { model in
-                        let isSelected = appState.selectedTextModel == model
-                        Button {
-                            HapticSoundService.shared.select()
-                            appState.selectedTextModel = model
-                            appState.saveSettings()
-                            onDismiss()
-                        } label: {
-                            HStack(spacing: 10) {
-                                let brand = ModelBrandFormatter.format(model)
-                                Image(systemName: brand.iconSystemName)
-                                    .foregroundStyle(brand.brandColor)
-                                    .frame(width: 28, height: 28)
-                                    .background(brand.brandColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-                                Text(AnyModelCatalog.title(model) ?? brand.fullDisplayName)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundColor(.white)
-                                    .lineLimit(1)
-                                Spacer()
-                                if AnyModelCatalog.text.contains(model) { Text(model == AnyModelCatalog.sol ? "Premium" : "Free").font(.caption2).foregroundStyle(.secondary) }
-                                if isSelected {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .foregroundColor(OmniTheme.neonCyan)
-                                }
-                            }
-                            .padding(10)
-                            .background(isSelected ? OmniTheme.neonCyan.opacity(0.14) : OmniTheme.elevatedCard)
-                            .cornerRadius(12)
+                    if !appState.chatTextModels.contains(appState.selectedTextModel) {
+                        Label("Выбранная модель недоступна — выберите другую", systemImage: "exclamationmark.triangle")
+                            .font(.caption2).foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    ForEach(cloudVendorGroups.keys.sorted(), id: \.self) { vendor in
+                        Text(vendor).font(.caption.weight(.bold)).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
+                        ForEach(cloudVendorGroups[vendor] ?? [], id: \.self) { model in
+                            cloudModelRow(model)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -1122,6 +1105,27 @@ private struct ModelSelectorOverlay: View {
         }
     }
     
+    private func cloudModelRow(_ model: String) -> some View {
+        let isSelected = appState.selectedTextModel == model
+        let brand = ModelBrandFormatter.format(model)
+        return Button {
+            HapticSoundService.shared.select()
+            appState.selectedTextModel = model
+            appState.saveSettings()
+            onDismiss()
+        } label: {
+            HStack(spacing: 10) {
+                ModelBrandIcon(model: model, size: 30)
+                Text(brand.shortModelName).font(.caption.weight(.semibold)).foregroundColor(.white)
+                    .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                Text(brand.isFreeTier ? "Free" : "Premium").font(.caption2).foregroundStyle(brand.isFreeTier ? Color.mint : Color.secondary)
+                if isSelected { Image(systemName: "checkmark.circle.fill").foregroundColor(OmniTheme.neonCyan) }
+            }
+            .padding(10)
+            .background(isSelected ? OmniTheme.neonCyan.opacity(0.14) : OmniTheme.elevatedCard, in: RoundedRectangle(cornerRadius: 12))
+        }.buttonStyle(.plain)
+    }
+
     private var councilSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             councilRow(role: "🏛 Архитектор", model: appState.councilArchitectModel)
@@ -1175,7 +1179,7 @@ private struct ModelSelectorOverlay: View {
     private func shortModeTitle(_ mode: AIMode) -> LocalizedStringKey {
         switch mode {
         case .local: return "Локально"
-        case .cloud: return "Gemini"
+        case .cloud: return "Облако"
         case .council: return "Консилиум"
         }
     }
@@ -1386,12 +1390,7 @@ struct ModelBrandBadgeView: View {
     
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: info.iconSystemName)
-                .font(.system(size: 10, weight: .bold))
-                .foregroundColor(info.brandColor == .primary ? .black : .white)
-                .frame(width: 18, height: 18)
-                .background(info.brandColor)
-                .clipShape(Circle())
+            ModelBrandIcon(model: rawModelIdentifier, size: 22)
             
             Text(info.fullDisplayName)
                 .font(.caption2.weight(.semibold))
@@ -1625,11 +1624,8 @@ struct MessageBubbleView: View {
             if att.isImage, let base64 = att.base64Data,
                let data = Data(base64Encoded: base64),
                let uiImage = UIImage(data: data) {
-                Image(uiImage: uiImage)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxHeight: 190)
-                    .cornerRadius(14)
+                ChatImagePreview(data: data, image: uiImage, fileName: att.fileName, showsActions: !isUser)
+                    .frame(maxWidth: isUser ? 230 : .infinity)
             } else {
                 HStack(spacing: 6) {
                     Image(systemName: att.isPDF ? "doc.richtext.fill" : "doc.text.fill")
@@ -1712,6 +1708,7 @@ struct MessageBubbleView: View {
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text((src.citationIndex.map { "[\($0)] " } ?? "") + src.title).fixedSize(horizontal: false, vertical: true)
                                         Text(url.host ?? src.url).foregroundStyle(.secondary)
+                                        if let date = src.publishedDate { Text(date.prefix(10)).foregroundStyle(.secondary) }
                                     }
                                     Spacer(minLength: 0)
                                 }.font(.caption).frame(maxWidth: .infinity, alignment: .leading)
@@ -1851,7 +1848,7 @@ struct MarkdownMessageBodyView: View {
     }
     
     private var blocks: [ContentBlock] {
-        let lines = rawText
+        let lines = (isUser ? rawText : MarkdownTextPolicy.prepareMessage(rawText))
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
             .components(separatedBy: "\n")
@@ -1943,7 +1940,7 @@ struct MarkdownMessageBodyView: View {
     }
     
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 7) {
             ForEach(blocks) { block in
                 switch block {
                 case .text(_, let content):
@@ -1963,7 +1960,7 @@ struct MarkdownMessageBodyView: View {
                         rows: rows,
                         renderCell: attributedMarkdown
                     )
-                    .padding(.vertical, 6)
+                    .padding(.vertical, 8)
                 }
             }
         }
@@ -2002,7 +1999,13 @@ struct MarkdownMessageBodyView: View {
         let options = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .inlineOnlyPreservingWhitespace
         )
-        if let attributed = try? AttributedString(markdown: processedLines, options: options) {
+        if var attributed = try? AttributedString(markdown: processedLines, options: options) {
+            if let first = processedLines.first, first.isWhitespace, attributed.characters.first?.isWhitespace != true {
+                attributed = AttributedString(String(processedLines.prefix(while: { $0.isWhitespace }))) + attributed
+            }
+            if let last = processedLines.last, last.isWhitespace, attributed.characters.last?.isWhitespace != true {
+                attributed += AttributedString(String(processedLines.reversed().prefix(while: { $0.isWhitespace }).reversed()))
+            }
             return attributed
         }
         return AttributedString(processedLines)

@@ -43,9 +43,9 @@ struct SettingsView: View {
                     settingsLink("Память", subtitle: "Контекст о пользователе", icon: "brain.head.profile", color: .purple) { memorySection }
                 }
                 Section("Искусственный интеллект") {
-                    settingsLink("Модели Google", subtitle: "Чат, изображения и видео", icon: "sparkles", color: .blue) { modelsSection }
+                    settingsLink("Модели ИИ", subtitle: "Чат, изображения и видео", icon: "sparkles", color: .blue) { modelsSection }
                     settingsLink("Консилиум", subtitle: "OpenRouter и роли моделей", icon: "person.3.fill", color: .purple) { councilSection }
-                    settingsLink("Подключения", subtitle: "Gemini и Tavily", icon: "key.fill", color: .mint) { connectionsSection }
+                    settingsLink("Подключения", subtitle: "API и веб-поиск", icon: "key.fill", color: .mint) { connectionsSection }
                 }
             }
 
@@ -269,6 +269,10 @@ struct SettingsView: View {
                     }
                     .disabled(appState.isConnectingOpenRouter)
                     
+                } header: {
+                    Label("Подключение", systemImage: "key.fill")
+                }.listRowBackground(OmniTheme.graphiteCard)
+                Section {
                     HStack(spacing: 10) {
                         Button {
                             HapticSoundService.shared.select()
@@ -320,7 +324,7 @@ struct SettingsView: View {
                             .foregroundColor(isPositiveStatus(orStatus) ? .green : .orange)
                     }
                 } header: {
-                    Label("Консилиум ИИ и OpenRouter", systemImage: "person.3.sequence.fill")
+                    Label("Состав консилиума", systemImage: "person.3.sequence.fill")
                 } footer: {
                     Text("Модели с пометкой «Бесплатно» (:free) и «Авто-выбор» работают через OpenRouter при балансе $0. Статус и остаток лимита проверяются через OpenRouter API (/api/v1/key).")
                 }
@@ -393,7 +397,7 @@ struct SettingsView: View {
                             }
                         }
                     }
-                    .disabled(appState.isRefreshingModels || appState.geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(appState.isRefreshingModels)
                     
                     if let status = appState.modelsStatusMessage {
                         Text(status)
@@ -405,7 +409,7 @@ struct SettingsView: View {
                         title: "Модель чата",
                         placeholder: "Или впиши имя модели чата вручную",
                         selection: $appState.selectedTextModel,
-                        options: appState.availableTextModels,
+                        options: appState.chatTextModels,
                         useBrandFormatter: true,
                         field: .customTextModel
                     )
@@ -521,31 +525,40 @@ struct SettingsView: View {
             return [current] + appState.availableOpenRouterModels
         }()
         
-        VStack(alignment: .leading, spacing: 4) {
-            Picker(title, selection: selection) {
-                ForEach(effectiveList.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }, id: \.self) { model in
-                    let info = ModelBrandFormatter.format(model)
-                    Label {
-                        Text(info.isFreeTier ? "\(info.fullDisplayName) • Бесплатно" : info.fullDisplayName)
-                    } icon: {
-                        Image(systemName: info.iconSystemName)
-                    }
-                    .tag(model)
+        let groups = Dictionary(grouping: Array(Set(effectiveList))) { ModelBrandFormatter.format($0).vendorName }
+        let info = ModelBrandFormatter.format(selection.wrappedValue)
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                ModelBrandIcon(model: selection.wrappedValue, size: 38)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(info.shortModelName).font(.subheadline.weight(.semibold)).lineLimit(2)
+                    Text(info.vendorName + (info.isFreeTier ? " • Free" : " • Premium")).font(.caption2).foregroundStyle(.secondary)
                 }
+                Spacer(minLength: 4)
+                Menu {
+                    ForEach(groups.keys.sorted(), id: \.self) { vendor in
+                        Section(vendor) {
+                            ForEach((groups[vendor] ?? []).sorted(), id: \.self) { model in
+                                Button {
+                                    selection.wrappedValue = model; appState.saveSettings()
+                                } label: {
+                                    let item = ModelBrandFormatter.format(model)
+                                    Label(item.shortModelName + (item.isFreeTier ? " • Free" : " • Premium"), systemImage: model == selection.wrappedValue ? "checkmark" : item.iconSystemName)
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "chevron.up.chevron.down").font(.caption.bold()).foregroundStyle(OmniTheme.neonCyan).padding(10)
+                }.accessibilityLabel("Выбрать модель")
             }
-            .onChange(of: selection.wrappedValue) { _, _ in
-                appState.saveSettings()
-            }
-            
-            DisclosureGroup("ID модели") {
-            TextField(placeholder, text: selection)
-                .font(.caption2)
-                .foregroundColor(.secondary)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .focused($focusedField, equals: field)
-            }
-        }
+            DisclosureGroup("Ввести ID вручную") {
+                TextField(placeholder, text: selection).font(.caption2).textInputAutocapitalization(.never)
+                    .autocorrectionDisabled().focused($focusedField, equals: field)
+            }.font(.caption2).tint(.secondary)
+        }.padding(12).background(OmniTheme.elevatedCard, in: RoundedRectangle(cornerRadius: 14))
+        .onChange(of: selection.wrappedValue) { _, _ in appState.saveSettings() }
     }
     
     @ViewBuilder
@@ -565,10 +578,16 @@ struct SettingsView: View {
             return [current] + options
         }()
         
+        let groups = Dictionary(grouping: MediaGenerationPolicy.merged(effectiveList, with: [])) { ModelBrandFormatter.format($0).vendorName }
         Picker(title, selection: selection) {
-            ForEach(effectiveList.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }, id: \.self) { model in
-                Label(AnyModelCatalog.text.contains(model) ? (ModelBrandFormatter.format(model).fullDisplayName + (model == AnyModelCatalog.sol ? " • Premium" : " • Free")) : ModelBrandFormatter.format(model).fullDisplayName, systemImage: ModelBrandFormatter.format(model).iconSystemName)
-                    .tag(model)
+            ForEach(groups.keys.sorted(), id: \.self) { vendor in
+                Section(vendor) {
+                    ForEach(groups[vendor] ?? [], id: \.self) { model in
+                        let info = ModelBrandFormatter.format(model)
+                        let tier = useBrandFormatter ? (info.isFreeTier ? " • Free" : " • Premium") : ""
+                        Label(info.fullDisplayName + tier + (options.contains(model) ? "" : " • недоступна"), systemImage: info.iconSystemName).tag(model)
+                    }
+                }
             }
         }
         .onChange(of: selection.wrappedValue) { _, _ in

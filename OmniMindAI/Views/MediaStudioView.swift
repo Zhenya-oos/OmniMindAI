@@ -10,6 +10,7 @@ struct MediaStudioView: View {
     @State private var savedAlertMessage: String?
     @State private var confirmPaidGeneration = false
     @State private var pendingDelete: StudioHistoryItem?
+    @State private var videoFullscreen = false
     
     private var model: String { selectedTab == 0 ? appState.selectedImageModel : appState.selectedVideoModel }
     private var ratios: [String] { MediaGenerationPolicy.ratios(model: model, video: selectedTab == 1) }
@@ -145,68 +146,27 @@ struct MediaStudioView: View {
                     }
                     // Результат: Сгенерированное изображение
                     if let image = appState.generatedImage {
-                        VStack(spacing: 12) {
-                            Image(uiImage: image)
-                                .resizable()
-                                .scaledToFit()
-                                .cornerRadius(18)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 18)
-                                        .stroke(OmniTheme.subtleBorder, lineWidth: 1)
-                                )
-                            
-                            HStack(spacing: 12) {
-                                Button {
-                                    Task { await saveToPhotos(image: image) }
-                                } label: {
-                                    Label("В Галерею", systemImage: "square.and.arrow.down")
-                                        .font(.subheadline.weight(.semibold))
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 11)
-                                        .background(OmniTheme.neonGradient, in: RoundedRectangle(cornerRadius: 12))
-                                        .foregroundColor(.white)
-                                }
-                                .buttonStyle(.plain)
-                                
-                                ShareLink(item: Image(uiImage: image), preview: SharePreview("OmniMind AI Art", image: Image(uiImage: image))) {
-                                    Label("Поделиться", systemImage: "square.and.arrow.up")
-                                        .font(.subheadline.weight(.semibold))
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 11)
-                                        .oledCard(cornerRadius: 12, elevated: true)
-                                        .foregroundColor(.white)
-                                }
-                                .buttonStyle(.plain)
-                            }
+                        if let data = appState.generatedImageData {
+                            ChatImagePreview(data: data, image: image, fileName: "Omni.png")
                         }
                     }
-                    
-                    // Результат: Сгенерированное видео
                     if let videoURL = appState.generatedVideoURL {
-                        VStack(spacing: 12) {
-                            StudioVideoPlayer(url: videoURL).id(videoURL)
-                                .frame(height: 260)
-                                .cornerRadius(18)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 18)
-                                        .stroke(OmniTheme.subtleBorder, lineWidth: 1)
-                                )
-                            
-                            Button { Task { await saveToPhotos(video: videoURL) } } label: {
-                                Label("В Галерею", systemImage: "square.and.arrow.down")
-                                    .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity).padding(.vertical, 11)
-                                    .oledCard(cornerRadius: 12, elevated: true).foregroundColor(.white)
-                            }.buttonStyle(.plain)
-                            ShareLink(item: videoURL) {
-                                Label("Сохранить или отправить видео", systemImage: "square.and.arrow.up")
-                                    .font(.subheadline.weight(.semibold))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 12)
-                                    .background(OmniTheme.neonGradient, in: RoundedRectangle(cornerRadius: 12))
-                                    .foregroundColor(.white)
+                        StudioVideoPlayer(url: videoURL).id(videoURL)
+                            .frame(height: 260).cornerRadius(18)
+                            .overlay(alignment: .topTrailing) {
+                                videoActions(videoURL, includeFullscreen: true).padding(8)
                             }
-                            .buttonStyle(.plain)
-                        }
+                            .fullScreenCover(isPresented: $videoFullscreen) {
+                                ZStack(alignment: .top) {
+                                    Color.black.ignoresSafeArea()
+                                    StudioVideoPlayer(url: videoURL)
+                                    HStack {
+                                        Button { videoFullscreen = false } label: { videoIcon("xmark") }
+                                        Spacer()
+                                        videoActions(videoURL, includeFullscreen: false)
+                                    }.padding(16)
+                                }.preferredColorScheme(.dark)
+                            }
                     }
                     if !appState.studioHistory.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
@@ -264,6 +224,19 @@ struct MediaStudioView: View {
         }
     }
     
+    private func videoIcon(_ name: String) -> some View {
+        Image(systemName: name).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+            .frame(width: 36, height: 36).background(Color.black.opacity(0.5), in: Circle())
+    }
+    private func videoActions(_ url: URL, includeFullscreen: Bool) -> some View {
+        HStack(spacing: 5) {
+            if includeFullscreen {
+                Button { videoFullscreen = true } label: { videoIcon("arrow.up.left.and.arrow.down.right") }.accessibilityLabel("На весь экран")
+            }
+            Button { Task { await saveToPhotos(video: url) } } label: { videoIcon("square.and.arrow.down") }.accessibilityLabel("Сохранить в Фото")
+            ShareLink(item: url) { videoIcon("square.and.arrow.up") }.accessibilityLabel("Поделиться")
+        }.padding(3).background(.ultraThinMaterial, in: Capsule())
+    }
     private func launchGeneration() {
         let video = selectedTab == 1
         Task { if video { await appState.createVideoInStudio() } else { await appState.createImageInStudio() } }
