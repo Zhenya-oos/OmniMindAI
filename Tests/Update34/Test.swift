@@ -1,8 +1,9 @@
 import Foundation
 @main struct Update34Tests {
     static func main() {
-        precondition(AnyModelCatalog.text.count == 7)
-        precondition(Set(AnyModelCatalog.text).count == 7)
+        // 3.8 deliberately removes the specialized Riva translation route from chat.
+        precondition(AnyModelCatalog.text.count == 6)
+        precondition(Set(AnyModelCatalog.text).count == 6 && !AnyModelCatalog.text.contains("am/riva-translate-4b-instruct-v2"))
         precondition(AnyModelCatalog.text.contains("cx/gpt-6.2-sol"))
         precondition(AnyModelCatalog.text.contains("am/nemotron-3-nano-omni-30b-a3b-reasoning"))
         precondition(!AnyModelCatalog.text.contains(AnyModelCatalog.flux))
