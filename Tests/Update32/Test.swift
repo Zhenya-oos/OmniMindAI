@@ -1,23 +1,40 @@
 import Foundation
 
-@main struct Update32Tests {
+@main struct Update33Tests {
     static func main() {
-        let original = "Сравни iPhone 16 Pro Max и iPhone 17 Pro Max"
-        precondition(SearchQueryPolicy.contextual("Давай прямо здесь, в чате", previous: [original]) == original)
-        precondition(SearchQueryPolicy.contextual("Что такое чёрная дыра?", previous: [original]) == "Что такое чёрная дыра?")
-        precondition(SearchQueryPolicy.relevance(query: original, title: "Apple iPhone 17 Pro Max", url: "https://apple.com/iphone", snippet: "iPhone 16 Pro Max") > SearchQueryPolicy.relevance(query: original, title: "ChatGPT chats", url: "https://example.com", snippet: "Telegram folders"))
-        precondition(GGUFFilePolicy.component("Qwen4-35B-A3B-P3-LoRA-r2-F16.gguf", size: 69_000_000) != nil)
-        precondition(GGUFFilePolicy.component("mmproj-F16.gguf") != nil)
-        precondition(GGUFFilePolicy.component("model-00001-of-00002.gguf") != nil)
-        precondition(GGUFFilePolicy.component("Gemma-3-4B-IT-Q4_K_M.gguf", size: 2_490_000_000) == nil)
-        precondition(GGUFFilePolicy.quant("model-UD-Q3_K_XL.gguf") == "UD-Q3_K_XL")
-        precondition(StreamPayload.data(from: ": keep-alive") == nil)
-        precondition(StreamPayload.data(from: "data: [DONE]") == "[DONE]")
-        let gem: [String: Any] = ["candidates": [["content": ["parts": [["text": "hidden", "thought": true], ["text": "hello"], ["text": " world"]]]]]]
-        precondition(StreamPayload.geminiText(gem) == "hello world")
-        precondition(StreamPayload.routerText(["choices": [["delta": ["content": "ok"]]]]) == "ok")
-        precondition(StreamPayload.routerText(["choices": []]) == "")
-        precondition(AssistantContext.instruction(model: "test-model", mode: "local").contains("OmniMind AI"))
-        print("Update 3.2: 13 checks passed")
+        let query = "Сравни iPhone 16 pm и 17 pm"
+        precondition(SearchQueryPolicy.phoneModels(query) == ["iPhone 16 Pro Max", "iPhone 17 Pro Max"])
+        precondition(SearchQueryPolicy.officialDomain(query) == "apple.com")
+        precondition(SearchQueryPolicy.isOfficial("https://support.apple.com/specs", domain: "apple.com"))
+        precondition(!SearchQueryPolicy.isOfficial("https://apple.com.example.org/specs", domain: "apple.com"))
+        precondition(SearchQueryPolicy.relevance(query: query, title: "ChatGPT chats", url: "https://example.com", snippet: "2026 Telegram folders") == 0)
+        precondition(SearchQueryPolicy.relevance(query: query, title: "iPhone 17 Pro Max", url: "https://apple.com/iphone", snippet: "technical specifications") > 0)
+        precondition(MathMarkup.split("Формула $E=mc^2$.") == [.text("Формула "), .formula("E=mc^2", display: false), .text(".")])
+        precondition(MathMarkup.split("\\[\\frac{1}{2}\\]") == [.formula("\\frac{1}{2}", display: true)])
+        precondition(MathMarkup.split("$$\\int_0^1 x dx$$") == [.formula("\\int_0^1 x dx", display: true)])
+        precondition(MathMarkup.split("`$x$`") == [.text("`$x$`")])
+        precondition(MathMarkup.split("$$x+") == [.text("$$x+")])
+        precondition(MathMarkup.split("$5 and $10") == [.text("$5 and $10")])
+        precondition(MathMarkup.split("\\(a+b\\)") == [.formula("a+b", display: false)])
+        let received = "Привет 👋 " + String(repeating: "строка ", count: 40)
+        var shown = "Привет 👋 "
+        for _ in 0..<20 { shown = StreamPresentationPolicy.next(shown: shown, received: received) }
+        precondition(shown == received)
+        precondition(StreamPresentationPolicy.next(shown: "old", received: "new") == "new")
+        precondition(HTTPRetryPolicy.delay(status: 404, retryAfter: nil) == nil)
+        precondition(HTTPRetryPolicy.delay(status: 429, retryAfter: "60") == nil)
+        precondition(HTTPRetryPolicy.delay(status: 429, retryAfter: "2") == 2)
+        precondition(HTTPRetryPolicy.delay(status: 503, retryAfter: nil) == 1.5)
+        precondition(GGUFFilePolicy.isProjector("mmproj-F16.gguf"))
+        precondition(GGUFFilePolicy.isGemma3Vision("Gemma-3-4B-IT-Q4_K_M.gguf"))
+        precondition(!GGUFFilePolicy.isGemma3Vision("Gemma-3-1B-IT-Q4_K_M.gguf"))
+        let setup = GoogleLiveProtocol.setup(engine: .gemini4, targetLanguage: "ru")["setup"] as! [String: Any]
+        precondition(setup["model"] as? String == "models/gemini-4-live")
+        let translate = GoogleLiveProtocol.setup(engine: .translate, targetLanguage: "ru")["setup"] as! [String: Any]
+        let gen = translate["generationConfig"] as! [String: Any]
+        precondition((gen["translationConfig"] as? [String: Any])?["targetLanguageCode"] as? String == "ru")
+        let event = GoogleLiveProtocol.parse(["setupComplete": [:], "serverContent": ["turnComplete": true, "inputTranscription": ["text": "hi"], "outputTranscription": ["text": "hello"], "modelTurn": ["parts": [["inlineData": ["mimeType": "audio/pcm;rate=24000", "data": "AAE="]]]]]])
+        precondition(event.ready && event.turnComplete && event.input == "hi" && event.output == "hello" && event.audio == [Data([0,1])])
+        print("Update 3.3: 25 checks passed")
     }
 }
