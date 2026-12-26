@@ -1,6 +1,12 @@
 import Foundation
 
 enum CitationMarkup {
+    static func historicalText(_ text: String) -> String {
+        // Citation indices are scoped to a response; they cannot be reused for a new search.
+        text.components(separatedBy: "`").enumerated().map { index, segment in
+            index.isMultiple(of: 2) ? segment.replacingOccurrences(of: #"(?<![!\\])\[\d{1,2}(?:\s*,\s*\d{1,2})*\](?!\()"#, with: "", options: .regularExpression) : segment
+        }.joined(separator: "`")
+    }
     static func link(_ text: String, sources: [(Int, String)]) -> String {
         var urls: [Int: String] = [:]
         for (index, raw) in sources where index > 0 {

@@ -696,6 +696,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         messages: [ChatMessage],
         userProfile: String,
         webContext: String? = nil,
+        searchInstruction: String = "",
         onUpdate: (@MainActor (String) -> Void)? = nil
     ) async throws -> String {
         guard !isGenerating else {
@@ -727,7 +728,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         // "А какого он цвета?". If another image is supplied it takes priority.
         let lowerQuestion = lastUserMessage.lowercased()
         let imageFollowUp = lowerQuestion.range(of: #"\b(фото|фотограф\w*|изображен\w*|картин\w*|цвет\w*|выглядит|photo|image|picture|colou?r)\b"#, options: .regularExpression) != nil
-            || (lowerQuestion.count < 90 && ["а он", "а она", "а какого", "а какая", "а что", "а это", "а сколько", "а где", "what about", "what is its", "and its"].contains(where: { lowerQuestion.hasPrefix($0) }))
+            || (lowerQuestion.count < 90 && ["а какого он цвета", "а какого она цвета", "а что на нём", "а что на ней", "что на фото", "what is its color", "what is in the image"].contains(where: { lowerQuestion.hasPrefix($0) }))
         let reference = currentPhotos.last ?? (imageFollowUp ? recentPhotos.first : nil)
         if let reference {
             guard currentPhotos.count <= 1 else { return "Локальный визуальный режим пока принимает одну фотографию за запрос. Отправьте их по очереди." }
@@ -749,7 +750,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
                 return "Недостаточно безопасного запаса ОЗУ для модели и визуального проектора. Выберите более компактную квантизацию."
             }
             let history = recent.map { "\($0.role == .user ? "Пользователь" : "Омни"): \(String($0.content.prefix(500)))" }.joined(separator: "\n")
-            let prompt = "Ты — Омни в OmniMind AI. Отвечай на языке пользователя. Анализируй переданное изображение, не выдумывай детали.\nКонтекст диалога:\n\(history)\nВопрос: \(lastUserMessage)"
+            let prompt = "Ты — Омни в OmniMind AI. Отвечай на языке пользователя. Анализируй переданное изображение, не выдумывай детали.\n\(searchInstruction)\nВопрос: \(lastUserMessage)\n\(String((webContext ?? "").prefix(1800)))\nКонтекст диалога:\n\(String(history.suffix(1600)))"
             return try await generateVision(model: activeFileName, projector: projector, pixels: pixels, prompt: String(prompt.prefix(5000)), onUpdate: onUpdate)
         }
 
@@ -761,6 +762,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         var systemText = """
         \(AssistantContext.instruction(model: activeFileName, mode: "Локальный / текстовый GGUF"))
         Справочно: сегодня \(currentDateString) (упоминай дату только если пользователь сам о ней спрашивает).
+        \(searchInstruction)
         """
         
         let trimmedProfile = userProfile.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -770,7 +772,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         
         if let webContext = webContext?.trimmingCharacters(in: .whitespacesAndNewlines),
            !webContext.isEmpty {
-            let safeSnippet = String(webContext.prefix(4000))
+            let safeSnippet = String(webContext.prefix(6500))
             systemText += """
             \n\nСправочные выдержки из поиска (используй только если они напрямую относятся к вопросу пользователя; если нерелевантны — игнорируй):
             <web_search_results>

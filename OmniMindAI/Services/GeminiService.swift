@@ -206,7 +206,7 @@ final class GeminiService {
             let delta = StreamPayload.geminiText(object)
             if !delta.isEmpty {
                 text += delta
-                if Date().timeIntervalSince(lastUpdate) >= 0.08 { await onUpdate(text); lastUpdate = Date() }
+                if Date().timeIntervalSince(lastUpdate) >= 0.04 { await onUpdate(text); lastUpdate = Date() }
             }
         }
         } catch {

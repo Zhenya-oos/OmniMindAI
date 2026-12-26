@@ -25,11 +25,22 @@ final class AnyModelService {
             case 401, 403: hint = "Проверьте ключ и доступ к модели."
             case 402: hint = "Проверьте баланс и условия бесплатного доступа."
             case 429: hint = "Достигнут лимит запросов."
+            case 404: throw error(404, "Выбранная модель недоступна. Выберите другую модель.")
             default: hint = "Проверьте доступность модели и повторите позже."
             }
-            let detail = AnyModelRequestPolicy.errorDetail(data, key: key.trimmingCharacters(in: .whitespacesAndNewlines))
-            throw error(h.statusCode, "AnyModel \(operation) HTTP \(h.statusCode). " + (detail ?? hint))
+            throw error(h.statusCode, hint)
         }
+    }
+    /// Only known approved routes are exposed. A catalog failure must not erase the last known list.
+    func fetchTextCatalog(key: String) async throws -> [String] {
+        let token = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else { throw error(401, "Добавьте API-ключ в настройках.") }
+        var request = URLRequest(url: URL(string: "https://anymodel.org/v1/models")!)
+        request.timeoutInterval = 20
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        try check(response, data: data, key: token, operation: "catalog")
+        return try AnyModelCatalog.decodeTextCatalog(data)
     }
     func chat(messages: [ChatMessage], model: String, key: String, profile: String, search: String?, system: String, streaming: Bool, onUpdate: @MainActor (String) -> Void) async throws -> GeminiChatResponse {
         guard AnyModelCatalog.text.contains(model) else { throw error(400, "Модель не входит в каталог AnyModel.") }
@@ -98,7 +109,7 @@ final class AnyModelService {
                 }
                 if payload == "[DONE]" { finished = true; break }
                 guard let obj = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any] else { continue }
-                if obj["error"] != nil { throw error(502, AnyModelRequestPolicy.errorDetail(Data(payload.utf8), key: key) ?? "AnyModel прервал генерацию.") }
+                if obj["error"] != nil { throw error(502, "Провайдер прервал генерацию. Повторите запрос позже или выберите другую модель.") }
                 answer += StreamPayload.routerText(obj)
                 if let reason = (obj["choices"] as? [[String: Any]])?.first?["finish_reason"] as? String {
                     finished = true

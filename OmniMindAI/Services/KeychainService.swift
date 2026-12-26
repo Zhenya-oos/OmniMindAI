@@ -272,7 +272,8 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
         apiKey: String,
         userProfile: String,
         extraSystemPrompt: String? = nil,
-        onUpdate: (@MainActor (String) -> Void)? = nil
+        onUpdate: (@MainActor (String) -> Void)? = nil,
+        mode: String = "Консилиум / OpenRouter"
     ) async throws -> String {
         guard !apiKey.isEmpty else {
             throw NSError(domain: "OpenRouter", code: 401, userInfo: [NSLocalizedDescriptionKey: "Не задан OpenRouter API Key."])
@@ -286,7 +287,7 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
         request.setValue("OmniMind AI iOS", forHTTPHeaderField: "X-Title")
         request.timeoutInterval = 45
         
-        var systemPrompt = AssistantContext.instruction(model: model, mode: "Консилиум / OpenRouter")
+        var systemPrompt = AssistantContext.instruction(model: model, mode: mode)
         let trimmedProfile = userProfile.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedProfile.isEmpty {
             systemPrompt += "\nИнформация о пользователе: \(trimmedProfile)"
@@ -348,7 +349,7 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
                 }
                 let delta = StreamPayload.routerText(obj)
                 if !delta.isEmpty { text += delta }
-                if Date().timeIntervalSince(lastUpdate) >= 0.08, !text.isEmpty { await onUpdate(text); lastUpdate = Date() }
+                if Date().timeIntervalSince(lastUpdate) >= 0.04, !text.isEmpty { await onUpdate(text); lastUpdate = Date() }
             }
             } catch {
                 if !text.isEmpty { await onUpdate(text) }

@@ -10,6 +10,31 @@ enum MarkdownTextPolicy {
         }.joined(separator: "`")
     }
 
+    static func prepareMessage(_ input: String) -> String {
+        // Keep code fences and their contents intact. Trim emphasis around math as a unit,
+        // because the renderer splits formulas from surrounding Markdown.
+        let blocks = input.components(separatedBy: "```")
+        return blocks.enumerated().map { index, block in
+            guard index.isMultiple(of: 2) else { return block }
+            let spans = block.components(separatedBy: "`")
+            return spans.enumerated().map { spanIndex, span in
+                guard spanIndex.isMultiple(of: 2) else { return span }
+                var value = span
+                if let regex = try? NSRegularExpression(pattern: #"(\*\*|__)([^\n]+?)\1"#) {
+                    for match in regex.matches(in: span, range: NSRange(span.startIndex..., in: span)).reversed() {
+                        guard let whole = Range(match.range, in: value), let content = Range(match.range(at: 2), in: value) else { continue }
+                        let inner = String(value[content])
+                        if inner.range(of: #"\$[^\n$]+\$|\\\([^\n]*?\\\)|\\\[[^\n]*?\\\]"#, options: .regularExpression) != nil {
+                            value.replaceSubrange(whole, with: inner)
+                        }
+                    }
+                }
+                value = replacing(#"(?m)^([ \t]*)[-*+] +"#, in: value, with: "$1• ")
+                value = replacing(#"(?m)^([ \t]*)>+[ \t]*"#, in: value, with: "$1│ ")
+                return value
+            }.joined(separator: "`")
+        }.joined(separator: "```")
+    }
     private static func normalizeProse(_ input: String) -> String {
         var value = input
 
