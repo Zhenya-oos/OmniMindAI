@@ -911,6 +911,8 @@ private struct ModelSelectorOverlay: View {
     @State private var localFiles: [String] = []
     @State private var loadingFile: String? = nil
     @State private var localError: String? = nil
+    @State private var cloudVendor: String? = nil
+    @State private var modelSearch = ""
     
     var body: some View {
         ZStack {
@@ -945,6 +947,8 @@ private struct ModelSelectorOverlay: View {
                             HapticSoundService.shared.select()
                             withAnimation(.easeInOut(duration: 0.2)) {
                                 appState.selectedMode = mode
+                                cloudVendor = nil
+                                modelSearch = ""
                             }
                         } label: {
                             VStack(spacing: 6) {
@@ -1069,42 +1073,75 @@ private struct ModelSelectorOverlay: View {
     }
     
     private var cloudVendorGroups: [String: [String]] {
-        Dictionary(grouping: appState.chatTextModels) { ModelBrandFormatter.format($0).vendorName }
+        Dictionary(grouping: appState.chatTextModels.filter { id in
+            let brand = ModelBrandFormatter.format(id)
+            let query = modelSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+            return query.isEmpty || brand.shortModelName.localizedCaseInsensitiveContains(query) || brand.vendorName.localizedCaseInsensitiveContains(query) || id.localizedCaseInsensitiveContains(query)
+        }) { ModelBrandFormatter.format($0).vendorName }
     }
     private var cloudModelsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if let vendor = cloudVendor {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) { cloudVendor = nil }
+                } label: {
+                    HStack {
+                        Image(systemName: "chevron.left")
+                        Text("Производители")
+                        Spacer()
+                        Text(vendor).foregroundStyle(.white)
+                    }.font(.caption.weight(.semibold)).foregroundStyle(OmniTheme.neonCyan).padding(.vertical, 6)
+                }.buttonStyle(.plain)
+            }
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Поиск модели", text: $modelSearch).font(.caption).foregroundStyle(.white).autocorrectionDisabled()
+                if !modelSearch.isEmpty {
+                    Button { modelSearch = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }.buttonStyle(.plain)
+                }
+            }.padding(9).background(OmniTheme.elevatedCard, in: RoundedRectangle(cornerRadius: 10))
             ScrollView {
                 LazyVStack(spacing: 6) {
                     if !appState.chatTextModels.contains(appState.selectedTextModel) {
                         Label("Выбранная модель недоступна — выберите другую", systemImage: "exclamationmark.triangle")
                             .font(.caption2).foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    ForEach(cloudVendorGroups.keys.sorted(), id: \.self) { vendor in
-                        Text(vendor).font(.caption.weight(.bold)).foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
-                        ForEach(cloudVendorGroups[vendor] ?? [], id: \.self) { model in
-                            cloudModelRow(model)
+                    if let vendor = cloudVendor {
+                        ForEach(cloudVendorGroups[vendor] ?? [], id: \.self) { cloudModelRow($0) }
+                        if (cloudVendorGroups[vendor] ?? []).isEmpty { Text("Нет подходящих моделей").font(.caption).foregroundStyle(.secondary) }
+                    } else {
+                        ForEach(cloudVendorGroups.keys.sorted(), id: \.self) { vendor in
+                            if let models = cloudVendorGroups[vendor], let first = models.first {
+                                Button {
+                                    HapticSoundService.shared.select()
+                                    withAnimation(.easeInOut(duration: 0.18)) { cloudVendor = vendor }
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        ModelBrandIcon(model: first, size: 30)
+                                        Text(vendor).font(.caption.weight(.semibold)).foregroundStyle(.white)
+                                        Spacer()
+                                        Text("\(models.count)").font(.caption2).foregroundStyle(.secondary)
+                                        if models.contains(appState.selectedTextModel) { Image(systemName: "checkmark.circle.fill").foregroundStyle(OmniTheme.neonCyan) }
+                                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
+                                    }.padding(9).background(OmniTheme.elevatedCard, in: RoundedRectangle(cornerRadius: 12))
+                                }.buttonStyle(.plain)
+                            }
                         }
+                        if cloudVendorGroups.isEmpty { Text("Нет подходящих моделей").font(.caption).foregroundStyle(.secondary) }
                     }
                 }
             }
-            .frame(maxHeight: 240)
-            
+            .frame(maxHeight: 270)
             Button(action: onOpenSettings) {
                 HStack {
-                    Label("Все модели и API-ключи", systemImage: "slider.horizontal.3")
-                        .font(.caption.weight(.semibold))
+                    Label("Все модели и API-ключи", systemImage: "slider.horizontal.3").font(.caption.weight(.semibold))
                     Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.caption2)
-                }
-                .foregroundStyle(OmniTheme.neonHorizontalGradient)
-                .padding(.top, 2)
-            }
-            .buttonStyle(.plain)
+                    Image(systemName: "chevron.right").font(.caption2)
+                }.foregroundStyle(OmniTheme.neonHorizontalGradient).padding(.top, 2)
+            }.buttonStyle(.plain)
         }
     }
-    
+
     private func cloudModelRow(_ model: String) -> some View {
         let isSelected = appState.selectedTextModel == model
         let brand = ModelBrandFormatter.format(model)
@@ -1708,7 +1745,7 @@ struct MessageBubbleView: View {
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text((src.citationIndex.map { "[\($0)] " } ?? "") + src.title).fixedSize(horizontal: false, vertical: true)
                                         Text(url.host ?? src.url).foregroundStyle(.secondary)
-                                        if let date = src.publishedDate { Text(date.prefix(10)).foregroundStyle(.secondary) }
+                                        if let date = src.publishedDate { Text(date).foregroundStyle(.secondary) }
                                     }
                                     Spacer(minLength: 0)
                                 }.font(.caption).frame(maxWidth: .infinity, alignment: .leading)
@@ -1777,9 +1814,9 @@ private struct MarkdownTableView: View {
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
+                    .padding(.vertical, 5)
                     .frame(width: widths[idx], alignment: .topLeading)
-                    .frame(maxHeight: .infinity, alignment: .topLeading)
+                    
                     .overlay(alignment: .trailing) {
                         if idx < headers.count - 1 {
                             Rectangle()
@@ -1805,9 +1842,9 @@ private struct MarkdownTableView: View {
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
+                    .padding(.vertical, 5)
                     .frame(width: widths[colIdx], alignment: .topLeading)
-                    .frame(maxHeight: .infinity, alignment: .topLeading)
+                    
                     .overlay(alignment: .trailing) {
                         if colIdx < headers.count - 1 {
                             Rectangle()

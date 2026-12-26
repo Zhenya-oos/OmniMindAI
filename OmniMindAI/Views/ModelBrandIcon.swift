@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Bundled monochrome brand marks; no network request or provider tracking.
 struct ModelBrandIcon: View {
@@ -18,10 +19,10 @@ struct ModelBrandIcon: View {
     }
     var body: some View {
         Group {
-            if let asset { Image(asset).resizable().renderingMode(.template).scaledToFit().padding(size * 0.19) }
+            if let asset, let mark = UIImage(named: asset) { Image(uiImage: mark.withRenderingMode(.alwaysTemplate)).resizable().scaledToFit().padding(size * 0.16).foregroundColor(.white) }
             else { Image(systemName: info.iconSystemName).font(.system(size: size * 0.52, weight: .semibold)) }
         }
-        .foregroundStyle(info.brandColor == .primary ? Color.white : info.brandColor)
+        .foregroundColor(info.brandColor == .primary ? Color.white : info.brandColor)
         .frame(width: size, height: size)
         .background(info.brandColor.opacity(0.13), in: RoundedRectangle(cornerRadius: size * 0.24))
         .accessibilityHidden(true)

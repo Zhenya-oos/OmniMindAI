@@ -6,38 +6,26 @@ struct MediaStudioView: View {
     @EnvironmentObject var appState: AppViewModel
     @Environment(\.dismiss) private var dismiss
     @FocusState private var isPromptFocused: Bool
-    @State private var selectedTab: Int = 0 // 0 = Изображение, 1 = Видео
     @State private var savedAlertMessage: String?
     @State private var confirmPaidGeneration = false
     @State private var pendingDelete: StudioHistoryItem?
     @State private var videoFullscreen = false
     
-    private var model: String { selectedTab == 0 ? appState.selectedImageModel : appState.selectedVideoModel }
-    private var ratios: [String] { MediaGenerationPolicy.ratios(model: model, video: selectedTab == 1) }
+    private var model: String { appState.selectedImageModel }
+    private var ratios: [String] { MediaGenerationPolicy.ratios(model: model, video: false) }
     private var ratioBinding: Binding<String> {
-        Binding(get: { MediaGenerationPolicy.chosen(selectedTab == 0 ? appState.studioAspectRatio : appState.studioVideoRatio, from: ratios) }, set: { if selectedTab == 0 { appState.studioAspectRatio = $0 } else { appState.studioVideoRatio = $0 } })
+        Binding(get: { MediaGenerationPolicy.chosen(appState.studioAspectRatio, from: ratios) }, set: { appState.studioAspectRatio = $0 })
     }
     
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
-                    // Переключатель Фото / Видео
-                    Picker("Тип медиа", selection: $selectedTab) {
-                        Text("🖼 Изображение").tag(0)
-                        Text("🎬 Видео").tag(1)
-                    }
-                    .pickerStyle(.segmented)
-                    .disabled(appState.isGeneratingMedia)
-                    .onChange(of: selectedTab) { _, _ in
-                        HapticSoundService.shared.select()
-                    }
-                    
                     // Активная модель из Настроек
                     HStack(spacing: 10) {
                         Image(systemName: "cpu")
                             .foregroundStyle(OmniTheme.neonHorizontalGradient)
-                        Text(selectedTab == 0 ? "Модель: \(AnyModelCatalog.title(appState.selectedImageModel) ?? appState.selectedImageModel)" : "Модель: \(AnyModelCatalog.title(appState.selectedVideoModel) ?? appState.selectedVideoModel)")
+                        Text("Модель: \(AnyModelCatalog.title(appState.selectedImageModel) ?? appState.selectedImageModel)")
                             .font(.caption)
                             .foregroundColor(.white.opacity(0.75))
                             .lineLimit(1)
@@ -47,37 +35,19 @@ struct MediaStudioView: View {
                     .padding(.vertical, 10)
                     .oledCard(cornerRadius: 14)
                     
-                    if selectedTab == 0 {
+                    Group {
                         Picker("Модель изображения", selection: $appState.selectedImageModel) {
                             ForEach(MediaGenerationPolicy.merged(appState.availableImageModels, with: [appState.selectedImageModel]), id: \.self) { Text(AnyModelCatalog.title($0) ?? ModelBrandFormatter.format($0).shortModelName).tag($0) }
                         }.tint(OmniTheme.neonCyan).onChange(of: appState.selectedImageModel) { _, _ in appState.saveSettings() }.disabled(appState.isGeneratingMedia)
-                    }
-                    if selectedTab == 1 {
-                        Picker("Видеомодель", selection: $appState.selectedVideoModel) {
-                            ForEach(MediaGenerationPolicy.merged(appState.availableVideoModels, with: [appState.selectedVideoModel]), id: \.self) { Text(AnyModelCatalog.title($0) ?? ModelBrandFormatter.format($0).shortModelName).tag($0) }
-                        }.tint(OmniTheme.neonCyan).onChange(of: appState.selectedVideoModel) { _, _ in appState.saveSettings() }.disabled(appState.isGeneratingMedia)
                     }
                     VStack(spacing: 12) {
                         Picker("Формат кадра", selection: ratioBinding) {
                             ForEach(ratios, id: \.self) { Text($0).tag($0) }
                         }
-                        if selectedTab == 0 && model == MediaGenerationPolicy.gptImage {
+                        if model == MediaGenerationPolicy.gptImage {
                             Picker("Качество", selection: $appState.studioQuality) {
                                 ForEach(["auto", "low", "medium", "high"], id: \.self) { Text($0).tag($0) }
                             }
-                        }
-                        if selectedTab == 1 && MediaGenerationPolicy.videos.contains(model) {
-                            Picker("Длительность", selection: Binding(get: { MediaGenerationPolicy.chosen(appState.studioDuration, from: MediaGenerationPolicy.durations(model)) }, set: { appState.studioDuration = $0 })) {
-                                ForEach(MediaGenerationPolicy.durations(model), id: \.self) { Text("\($0) с").tag($0) }
-                            }
-                            Picker("Разрешение", selection: Binding(get: { MediaGenerationPolicy.chosen(appState.studioResolution, from: MediaGenerationPolicy.resolutions(model)) }, set: { appState.studioResolution = $0 })) {
-                                ForEach(MediaGenerationPolicy.resolutions(model), id: \.self) { Text($0).tag($0) }
-                            }
-                            if model == MediaGenerationPolicy.kling {
-                                Toggle("Звук", isOn: Binding(get: { appState.studioAudio || appState.studioResolution == "4K" }, set: { appState.studioAudio = $0 })).disabled(appState.studioResolution == "4K")
-                            }
-                            Text(estimatedPrice ?? "Точная стоимость для этой комбинации не подтверждена.").font(.caption).foregroundStyle(.secondary)
-                            Text("Платная генерация. Расширенные параметры API требуют проверки на реальном запросе.").font(.caption2).foregroundStyle(.secondary)
                         }
                     }.pickerStyle(.menu).tint(OmniTheme.neonCyan).padding(14).oledCard(cornerRadius: 14).disabled(appState.isGeneratingMedia)
 
@@ -99,7 +69,7 @@ struct MediaStudioView: View {
                     // Неоновая кнопка запуска генерации
                     Button {
                         isPromptFocused = false
-                        if MediaGenerationPolicy.images.contains(model) || MediaGenerationPolicy.videos.contains(model) { confirmPaidGeneration = true }
+                        if MediaGenerationPolicy.images.contains(model) { confirmPaidGeneration = true }
                         else { launchGeneration() }
                     } label: {
                         HStack(spacing: 8) {
@@ -108,8 +78,8 @@ struct MediaStudioView: View {
                                     .tint(.white)
                                 Text(appState.studioStatus.isEmpty ? "Генерация…" : appState.studioStatus)
                             } else {
-                                Image(systemName: selectedTab == 0 ? "wand.and.stars" : "film")
-                                Text(selectedTab == 0 ? "Сгенерировать фото" : "Сгенерировать видео")
+                                Image(systemName: "wand.and.stars")
+                                Text("Сгенерировать фото")
                             }
                         }
                         .font(OmniTheme.roundedDisplay(16, weight: .semibold))
@@ -175,7 +145,6 @@ struct MediaStudioView: View {
                                 HStack {
                                     Button {
                                         appState.openStudioHistory(item)
-                                        selectedTab = item.isVideo ? 1 : 0
                                     } label: {
                                         Label(AnyModelCatalog.title(item.model) ?? item.model, systemImage: item.isVideo ? "film" : "photo")
                                             .lineLimit(1).foregroundStyle(.white)
@@ -238,13 +207,9 @@ struct MediaStudioView: View {
         }.padding(3).background(.ultraThinMaterial, in: Capsule())
     }
     private func launchGeneration() {
-        let video = selectedTab == 1
-        Task { if video { await appState.createVideoInStudio() } else { await appState.createImageInStudio() } }
+        Task { await appState.createImageInStudio() }
     }
-    private var estimatedPrice: String? {
-        guard selectedTab == 1, let cost = MediaGenerationPolicy.estimatedVideoCost(model: model, duration: appState.studioDuration, resolution: appState.studioResolution, audio: appState.studioAudio) else { return nil }
-        return String(format: "Ориентир: $%.3f (без бонусов; тариф может измениться)", cost)
-    }
+    private var estimatedPrice: String? { nil }
     @MainActor private func saveToPhotos(image: UIImage? = nil, video: URL? = nil) async {
         let access = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard access == .authorized || access == .limited else { savedAlertMessage = "Разрешите добавление в Фото в настройках iOS."; return }

@@ -15,7 +15,6 @@ struct SettingsView: View {
         case userProfile
         case customTextModel
         case customImageModel
-        case customVideoModel
         case customArchitectModel
         case customCriticModel
         case customSynthesizerModel
@@ -43,9 +42,19 @@ struct SettingsView: View {
                     settingsLink("Память", subtitle: "Контекст о пользователе", icon: "brain.head.profile", color: .purple) { memorySection }
                 }
                 Section("Искусственный интеллект") {
-                    settingsLink("Модели ИИ", subtitle: "Чат, изображения и видео", icon: "sparkles", color: .blue) { modelsSection }
+                    settingsLink("Модели ИИ", subtitle: "Чат и изображения", icon: "sparkles", color: .blue) { modelsSection }
                     settingsLink("Консилиум", subtitle: "OpenRouter и роли моделей", icon: "person.3.fill", color: .purple) { councilSection }
                     settingsLink("Подключения", subtitle: "API и веб-поиск", icon: "key.fill", color: .mint) { connectionsSection }
+                    settingsLink("Диагностика", subtitle: "Последняя ошибка API", icon: "stethoscope", color: .orange) {
+                        Section {
+                            Text(appState.lastAPIDiagnostic ?? "Ошибок API в этой сессии не зарегистрировано.")
+                                .font(.caption).textSelection(.enabled)
+                        } header: {
+                            Text("Последний сбой")
+                        } footer: {
+                            Text("Только время, операция, ID модели и код ошибки. Переписки, ключи и сырые ответы API не записываются. Данные не сохраняются после перезапуска.")
+                        }
+                    }
                 }
             }
 
@@ -424,16 +433,8 @@ struct SettingsView: View {
                         field: .customImageModel
                     )
                     
-                    googleModelPickerRow(
-                        title: "Модель видео",
-                        placeholder: "Или впиши модель видео вручную",
-                        selection: $appState.selectedVideoModel,
-                        options: appState.availableVideoModels,
-                        useBrandFormatter: false,
-                        field: .customVideoModel
-                    )
                 } header: {
-                    Text("Модели чата и медиа")
+                    Text("Модели чата и изображений")
                 } footer: {
                     Text("Нажми «Обновить список моделей с сервера», чтобы автоматически загрузить все модели, доступные твоему API-ключу.")
                 }
@@ -539,7 +540,7 @@ struct SettingsView: View {
                 Spacer(minLength: 4)
                 Menu {
                     ForEach(groups.keys.sorted(), id: \.self) { vendor in
-                        Section(vendor) {
+                        Menu(vendor) {
                             ForEach((groups[vendor] ?? []).sorted(), id: \.self) { model in
                                 Button {
                                     selection.wrappedValue = model; appState.saveSettings()
@@ -576,7 +577,7 @@ struct SettingsView: View {
             if current.isEmpty || options.contains(current) {
                 return options
             }
-            return [current] + options
+            return useBrandFormatter && !ModelCatalogPolicy.isChat(current) ? options : [current] + options
         }()
         
         let groups = Dictionary(grouping: MediaGenerationPolicy.merged(effectiveList, with: [])) { ModelBrandFormatter.format($0).vendorName }
