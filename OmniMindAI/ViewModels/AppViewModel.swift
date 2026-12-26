@@ -80,6 +80,14 @@ final class AppViewModel: ObservableObject {
     @Published var councilStatusText: String? = nil
     @Published var pendingAttachments: [ChatAttachment] = []
     @Published var chatAlertMessage: String? = nil
+    // In-memory diagnostics only: no prompt, API key, URL, or raw provider response.
+    @Published private(set) var lastAPIDiagnostic: String? = nil
+    private func recordAPIFailure(_ error: Error, operation: String, model: String) {
+        let ns = error as NSError
+        let safeID = model.range(of: #"^[a-zA-Z0-9._:/-]{1,160}$"#, options: .regularExpression) != nil ? model : "—"
+        let category = ns.domain == NSURLErrorDomain ? "Сеть" : ((400...599).contains(ns.code) ? "HTTP/API" : "Приложение")
+        lastAPIDiagnostic = "\(Date().formatted(date: .abbreviated, time: .standard)) • \(operation) • \(safeID) • \(category): \(ns.code)"
+    }
     
     private var sendingTimerTask: Task<Void, Never>?
     
@@ -119,11 +127,11 @@ final class AppViewModel: ObservableObject {
     ]
     @Published private(set) var activeAnyModels: [String] = AnyModelCatalog.text
     var chatTextModels: [String] {
-        MediaGenerationPolicy.merged(availableTextModels, with: openRouterApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? [] : availableOpenRouterModels.filter(AnyModelCatalog.isFreeRouter))
+        MediaGenerationPolicy.merged(availableTextModels, with: openRouterApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? [] : availableOpenRouterModels.filter(AnyModelCatalog.isFreeRouter)).filter(ModelCatalogPolicy.isChat)
     }
     private func updateAnyCatalog(_ ids: [String]) {
         activeAnyModels = AnyModelCatalog.activeText(ids)
-        availableTextModels = MediaGenerationPolicy.merged(availableTextModels.filter { !AnyModelCatalog.isRoute($0) }, with: activeAnyModels)
+        availableTextModels = MediaGenerationPolicy.merged(availableTextModels.filter { !AnyModelCatalog.isRoute($0) && ModelCatalogPolicy.isChat($0) }, with: activeAnyModels)
         UserDefaults.standard.set(activeAnyModels, forKey: "omnimind_active_any_catalog_rc2")
         UserDefaults.standard.set(availableTextModels, forKey: "omnimind_text_models_list")
     }
@@ -277,8 +285,8 @@ final class AppViewModel: ObservableObject {
         
         let savedAny = UserDefaults.standard.stringArray(forKey: "omnimind_active_any_catalog_rc2") ?? AnyModelCatalog.text
         updateAnyCatalog(savedAny)
-        availableImageModels = MediaGenerationPolicy.merged(availableImageModels, with: MediaGenerationPolicy.images)
-        availableVideoModels = MediaGenerationPolicy.merged(availableVideoModels, with: MediaGenerationPolicy.videos)
+        availableImageModels = MediaGenerationPolicy.merged(availableImageModels.filter(ModelCatalogPolicy.isImage), with: MediaGenerationPolicy.images)
+        availableVideoModels = []
         if let arch = UserDefaults.standard.string(forKey: "omnimind_council_architect"), !arch.isEmpty {
             councilArchitectModel = arch
         }
@@ -289,7 +297,7 @@ final class AppViewModel: ObservableObject {
             councilSynthesizerModel = synth
         }
         if let orList = UserDefaults.standard.stringArray(forKey: "omnimind_openrouter_models_list"), !orList.isEmpty {
-            availableOpenRouterModels = orList.contains("openrouter/free") ? orList : (["openrouter/free"] + orList)
+            availableOpenRouterModels = MediaGenerationPolicy.merged(["openrouter/free"], with: orList.filter(ModelCatalogPolicy.isChat))
         }
     }
     
@@ -439,8 +447,8 @@ final class AppViewModel: ObservableObject {
             do {
                 let result = try await GeminiService.shared.fetchAvailableModels(apiKey: geminiApiKey)
                 availableTextModels = MediaGenerationPolicy.merged(result.textModels.filter { !AnyModelCatalog.isRoute($0) }, with: activeAnyModels)
-                availableImageModels = MediaGenerationPolicy.merged(result.imageModels, with: MediaGenerationPolicy.images)
-                availableVideoModels = MediaGenerationPolicy.merged(result.videoModels, with: MediaGenerationPolicy.videos)
+                availableImageModels = MediaGenerationPolicy.merged(result.imageModels.filter(ModelCatalogPolicy.isImage), with: MediaGenerationPolicy.images)
+                availableVideoModels = []
                 statuses.append("Google: обновлено")
             } catch { statuses.append("Google: " + APIErrorMapper.humanReadable(error)) }
         }
@@ -460,7 +468,7 @@ final class AppViewModel: ObservableObject {
         UserDefaults.standard.set(availableImageModels, forKey: "omnimind_image_models_list")
         UserDefaults.standard.set(availableVideoModels, forKey: "omnimind_video_models_list")
         saveSettings()
-        modelsStatusMessage = (statuses.isEmpty ? ["Добавьте API-ключи в настройках"] : statuses).joined(separator: " • ") + " • \(chatTextModels.count) чат, \(availableImageModels.count) фото, \(availableVideoModels.count) видео."
+        modelsStatusMessage = (statuses.isEmpty ? ["Добавьте API-ключи в настройках"] : statuses).joined(separator: " • ") + " • \(chatTextModels.count) чат, \(availableImageModels.count) фото."
     }
 
     // MARK: - Управление историей чатов
@@ -578,7 +586,7 @@ final class AppViewModel: ObservableObject {
         sessionWriteQueue.sync {} // finish writing previous account before changing its path
         activeAccountID = next
         generatedImage = nil; generatedVideoURL = nil; studioHistorySelection = nil; studioPrompt = ""; studioError = nil; studioResultInfo = nil
-        studioHistory = studioStore.load(); recentSearch = nil
+        studioHistory = studioStore.load(); recentSearch = nil; lastAPIDiagnostic = nil
         cloudSync.invalidate()
         let accountFileExists = FileManager.default.fileExists(atPath: sessionsFileURL.path)
         // Clear account-specific context before loading another account.
@@ -874,21 +882,26 @@ final class AppViewModel: ObservableObject {
         roleInstruction: String,
         onUpdate: (@MainActor (String) -> Void)? = nil
     ) async throws -> (text: String, actualModelUsed: String) {
+        guard ModelCatalogPolicy.isChat(openRouterModel) else {
+            throw NSError(domain: "HTTP", code: 400, userInfo: [NSLocalizedDescriptionKey: "В консилиуме выберите разговорную модель."])
+        }
         let trimmedORKey = openRouterApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedORKey.isEmpty else {
             throw NSError(domain: "OpenRouter", code: 401, userInfo: [NSLocalizedDescriptionKey: "Подключите OpenRouter в настройках консилиума."])
         }
 
         do {
+            var actualModel = openRouterModel
             let reply = try await OpenRouterService.shared.generateChatResponse(
                 messages: messages,
                 model: openRouterModel,
                 apiKey: trimmedORKey,
                 userProfile: userProfile,
                 extraSystemPrompt: roleInstruction,
-                onUpdate: onUpdate ?? { _ in }
+                onUpdate: onUpdate ?? { _ in },
+                onModel: { actualModel = $0 }
             )
-            return (reply, openRouterModel)
+            return (reply, actualModel)
         } catch {
             try Task.checkCancellation()
             let nsErr = error as NSError
@@ -912,15 +925,17 @@ final class AppViewModel: ObservableObject {
             councilStatusText = "⏳ \(roleDisplayName): модель перегружена, переключение на резерв..."
             try await Task.sleep(nanoseconds: UInt64(waitSec) * 1_000_000_000)
             
+            var actualFallback = fallbackModel
             let retryReply = try await OpenRouterService.shared.generateChatResponse(
                 messages: messages,
                 model: fallbackModel,
                 apiKey: trimmedORKey,
                 userProfile: userProfile,
                 extraSystemPrompt: roleInstruction,
-                onUpdate: onUpdate ?? { _ in }
+                onUpdate: onUpdate ?? { _ in },
+                onModel: { actualFallback = $0 }
             )
-            return (retryReply, fallbackModel)
+            return (retryReply, actualFallback)
         }
     }
     
@@ -1025,15 +1040,18 @@ final class AppViewModel: ObservableObject {
         )
         appendMessage(userMsg, to: targetSessionID)
         
-        if let prompt = ChatMediaCommand.imagePrompt(text), attachmentsToSend.isEmpty {
+        let mediaHistory = sessions.first(where: { $0.id == targetSessionID })?.messages ?? currentMessages
+        let previousTurns = mediaHistory.filter { $0.id != userMsg.id }
+        let pendingImagePrompt = ChatMediaCommand.pendingPrompt(previousTurns.map { ($0.role == .user, $0.content, $0.attachments?.contains(where: { $0.isImage }) == true) })
+        if let prompt = ChatMediaCommand.imagePrompt(text, pending: pendingImagePrompt), attachmentsToSend.isEmpty {
             let imageModel = selectedImageModel
             do {
-                guard selectedMode == .cloud else { throw NSError(domain: "Media", code: 1, userInfo: [NSLocalizedDescriptionKey: "Для облачной генерации изображений переключитесь в облачный режим."]) }
+                guard selectedMode != .local else { throw NSError(domain: "Media", code: 1, userInfo: [NSLocalizedDescriptionKey: "Для облачной генерации изображений переключитесь в облачный режим."]) }
                 guard !isGeneratingMedia else { throw NSError(domain: "Media", code: 2, userInfo: [NSLocalizedDescriptionKey: "Дождитесь завершения генерации в медиастудии."]) }
                 isGeneratingMedia = true
                 defer { isGeneratingMedia = false; studioStatus = "" }
                 councilStatusText = "🎨 Генерация изображения…"
-                let image = try await generateStudioImage(prompt: prompt, model: imageModel, aspectRatio: studioAspectRatio)
+                let image = try await generateStudioImage(prompt: prompt, model: imageModel, aspectRatio: MediaGenerationPolicy.chosen(studioAspectRatio, from: MediaGenerationPolicy.ratios(model: imageModel, video: false)))
                 try Task.checkCancellation()
                 guard let pixels = image.pngData() else { throw NSError(domain: "Media", code: 3, userInfo: [NSLocalizedDescriptionKey: "Не удалось сохранить изображение."]) }
                 let attachment = ChatAttachment(fileName: "Omni-\(UUID().uuidString).png", mimeType: "image/png", base64Data: pixels.base64EncodedString(), textContent: nil)
@@ -1042,14 +1060,19 @@ final class AppViewModel: ObservableObject {
                 HapticSoundService.shared.receiveMessage()
                 return reply
             } catch {
-                if !Task.isCancelled { appendMessage(ChatMessage(id: answerID, role: .assistant, content: "⚠️ " + APIErrorMapper.humanReadable(error)), to: targetSessionID) }
+                if !Task.isCancelled {
+                    recordAPIFailure(error, operation: "Изображение в чате", model: imageModel)
+                    appendMessage(ChatMessage(id: answerID, role: .assistant, content: "⚠️ " + APIErrorMapper.humanReadable(error) + " Не повторяйте генерацию до проверки возможного списания."), to: targetSessionID)
+                }
                 return nil
             }
         }
-        let historyForContext = (sessions.first(where: { $0.id == targetSessionID })?.messages ?? currentMessages).map { message -> ChatMessage in
-            guard message.role == .assistant, message.sources?.isEmpty == false else { return message }
+        let historyForContext = (sessions.first(where: { $0.id == targetSessionID })?.messages ?? currentMessages).compactMap { message -> ChatMessage? in
+            guard message.role == .assistant else { return message }
+            guard let content = ModelCatalogPolicy.contextText(message.content) else { return nil }
             var copy = message
-            copy.content = CitationMarkup.historicalText(copy.content)
+            copy.content = content
+            if message.sources?.isEmpty == false { copy.content = CitationMarkup.historicalText(copy.content) }
             copy.sources = nil
             return copy
         }
@@ -1154,8 +1177,9 @@ final class AppViewModel: ObservableObject {
                 
                 let searchInstruction = combinedSystemInstruction + "\n" + AssistantContext.searchStatus(hasResults: search.context != nil, attempted: shouldSearchNow)
                 let geminiResult: GeminiChatResponse
+                var actualModel = chosenModel
                 if AnyModelCatalog.isFreeRouter(chosenModel) {
-                    let reply = try await OpenRouterService.shared.generateChatResponse(messages: historyForContext, model: chosenModel, apiKey: openRouterApiKey, userProfile: userProfile, extraSystemPrompt: searchInstruction + "\n" + (search.context ?? ""), onUpdate: onUpdate, mode: "Облачный")
+                    let reply = try await OpenRouterService.shared.generateChatResponse(messages: historyForContext, model: chosenModel, apiKey: openRouterApiKey, userProfile: userProfile, extraSystemPrompt: searchInstruction + "\n" + (search.context ?? ""), onUpdate: onUpdate, mode: "Облачный", onModel: { actualModel = $0 })
                     geminiResult = GeminiChatResponse(text: reply, fileRequests: [])
                 } else if AnyModelCatalog.text.contains(chosenModel) {
                     geminiResult = try await AnyModelService.shared.chat(messages: historyForContext, model: chosenModel, key: anyModelApiKey, profile: userProfile, search: search.context, system: searchInstruction, streaming: anyModelStreaming, onUpdate: onUpdate)
@@ -1195,7 +1219,7 @@ final class AppViewModel: ObservableObject {
                 appendMessage(ChatMessage(
                     id: answerID, role: .assistant,
                     content: geminiResult.text,
-                    agentName: chosenModel,
+                    agentName: actualModel,
                     sources: citedSources(search.sources, in: geminiResult.text),
                     generatedDocuments: generatedDocs.isEmpty ? nil : generatedDocs
                 ), to: targetSessionID)
@@ -1209,9 +1233,8 @@ final class AppViewModel: ObservableObject {
                     if !latestStreamingSnapshot.isEmpty { appendMessage(ChatMessage(id: answerID, role: .assistant, content: latestStreamingSnapshot + "\n\n⚠️ Генерация остановлена."), to: targetSessionID) }
                     return nil
                 }
-                if (error as NSError).code == 404, AnyModelCatalog.isRoute(chosenModel) {
-                    updateAnyCatalog(activeAnyModels.filter { $0 != chosenModel })
-                }
+                // A transient upstream 404 is not proof of retirement; refresh catalog explicitly.
+                recordAPIFailure(error, operation: "Чат", model: chosenModel)
                 let errText = "⚠️ \(APIErrorMapper.humanReadable(error))"
                 appendMessage(ChatMessage(id: answerID, role: .assistant, content: latestStreamingSnapshot.isEmpty ? errText : latestStreamingSnapshot + "\n\n" + errText), to: targetSessionID)
                 HapticSoundService.shared.error()
@@ -1358,6 +1381,9 @@ final class AppViewModel: ObservableObject {
     
     // MARK: - Медиа-студия
     private func generateStudioImage(prompt: String, model: String, aspectRatio: String) async throws -> UIImage {
+        guard availableImageModels.contains(model), ModelCatalogPolicy.isImage(model) else {
+            throw NSError(domain: "Media", code: 400, userInfo: [NSLocalizedDescriptionKey: "Выберите доступную модель изображений в медиастудии."])
+        }
         if MediaGenerationPolicy.images.contains(model) { return try await AnyModelService.shared.image(prompt: prompt, key: anyModelApiKey, model: model, ratio: aspectRatio, quality: studioQuality) }
         return try await GeminiService.shared.generateImage(prompt: prompt, aspectRatio: aspectRatio, model: model, apiKey: geminiApiKey)
     }
@@ -1395,58 +1421,14 @@ final class AppViewModel: ObservableObject {
             HapticSoundService.shared.success()
         } catch {
             guard owner == activeAccountID else { return }
-            studioError = APIErrorMapper.humanReadable(error)
+            recordAPIFailure(error, operation: "Медиастудия", model: selectedImageModel)
+            studioError = APIErrorMapper.humanReadable(error) + " Не повторяйте генерацию до проверки возможного списания."
             HapticSoundService.shared.error()
         }
     }
     
+    // Disabled in 3.8. Existing saved videos are still readable/exportable.
     func createVideoInStudio() async {
-        guard !isGeneratingMedia, !cloudBusy else { return }
-        let owner = activeAccountID
-        let prompt = studioPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !prompt.isEmpty else { return }
-        isGeneratingMedia = true
-        studioError = nil
-        studioHistorySelection = nil
-        studioResultInfo = nil
-        generatedImage = nil
-        generatedVideoURL = nil
-        studioStatus = "Отправка задачи…"
-        HapticSoundService.shared.sendMessage()
-        defer { isGeneratingMedia = false; studioStatus = "" }
-        
-        do {
-            let model = selectedVideoModel
-            let url: URL
-            if MediaGenerationPolicy.videos.contains(model) {
-                url = try await AnyModelService.shared.video(prompt: prompt, model: model, ratio: studioVideoRatio, duration: studioDuration, resolution: studioResolution, audio: studioAudio, key: anyModelApiKey, onStatus: { [weak self] value in self?.studioStatus = value })
-            } else {
-                url = try await GeminiService.shared.generateVideo(prompt: prompt, aspectRatio: MediaGenerationPolicy.chosen(studioVideoRatio, from: MediaGenerationPolicy.ratios(model: model, video: true)), model: model, apiKey: geminiApiKey)
-            }
-            guard owner == activeAccountID else { try? FileManager.default.removeItem(at: url); return }
-            generatedVideoURL = url
-            let asset = AVURLAsset(url: url)
-            if let tracks = try? await asset.loadTracks(withMediaType: .video), let track = tracks.first,
-               let size = try? await track.load(.naturalSize) {
-                let width = Int(abs(size.width)), height = Int(abs(size.height))
-                studioResultInfo = "Фактическое разрешение: \(width) × \(height) px"
-                if model == MediaGenerationPolicy.kling, studioResolution == "4K", max(width, height) < 3840 {
-                    studioResultInfo = (studioResultInfo ?? "") + " • ниже запрошенного 4K"
-                }
-            }
-            do {
-                let store = studioStore
-                let item = try await Task.detached(priority: .utility) { try store.add(model: model, video: url) }.value
-                guard owner == activeAccountID else { return }
-                generatedVideoURL = store.url(for: item)
-                studioHistorySelection = item.id; studioHistory = studioStore.load()
-                try? FileManager.default.removeItem(at: url)
-            } catch { studioError = "Видео создано, но не сохранено в истории: " + error.localizedDescription }
-            HapticSoundService.shared.success()
-        } catch {
-            guard owner == activeAccountID else { return }
-            studioError = APIErrorMapper.humanReadable(error)
-            HapticSoundService.shared.error()
-        }
+        studioError = "Генерация видео временно отключена. Списаний не было."
     }
 }
