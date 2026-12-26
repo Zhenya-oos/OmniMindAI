@@ -254,7 +254,7 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
         var paidIDs: [String] = []
         
         for item in list {
-            guard let id = item["id"] as? String else { continue }
+            guard let id = item["id"] as? String, ModelCatalogPolicy.routerChat(item) else { continue }
             if id.hasSuffix(":free") {
                 freeIDs.append(id)
             } else if id.hasPrefix("google/") || id.hasPrefix("openai/") || id.hasPrefix("anthropic/") || id.hasPrefix("deepseek/") || id.hasPrefix("qwen/") || id.hasPrefix("meta-llama/") {
@@ -273,7 +273,8 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
         userProfile: String,
         extraSystemPrompt: String? = nil,
         onUpdate: (@MainActor (String) -> Void)? = nil,
-        mode: String = "Консилиум / OpenRouter"
+        mode: String = "Консилиум / OpenRouter",
+        onModel: (@MainActor (String) -> Void)? = nil
     ) async throws -> String {
         guard !apiKey.isEmpty else {
             throw NSError(domain: "OpenRouter", code: 401, userInfo: [NSLocalizedDescriptionKey: "Не задан OpenRouter API Key."])
@@ -340,8 +341,10 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
                 if payload == "[DONE]" { finished = true; break }
                 guard let obj = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any] else { continue }
                 if let error = obj["error"] as? [String: Any] {
-                    throw NSError(domain: "OpenRouter", code: 502, userInfo: [NSLocalizedDescriptionKey: error["message"] as? String ?? "Streaming error"])
+                    let code = error["code"] as? Int ?? Int(error["code"] as? String ?? "") ?? 502
+                    throw NSError(domain: "HTTP", code: code, userInfo: [NSLocalizedDescriptionKey: "OpenRouter stream HTTP \(code)"])
                 }
+                if let actual = obj["model"] as? String, !actual.isEmpty { onModel?(actual) }
                 if let choice = (obj["choices"] as? [[String: Any]])?.first, let reason = choice["finish_reason"] as? String {
                     finished = true
                     if reason == "length" { text += "\n\n⚠️ Ответ достиг лимита генерации." }
@@ -382,6 +385,7 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
             throw NSError(domain: "OpenRouter", code: 500, userInfo: [NSLocalizedDescriptionKey: "Некорректный формат ответа OpenRouter."])
         }
         
+        if let actual = json["model"] as? String, !actual.isEmpty { onModel?(actual) }
         return content.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

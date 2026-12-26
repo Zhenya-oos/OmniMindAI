@@ -3,6 +3,7 @@ import Foundation
 /// Media capabilities from the supplied provider catalog. Request field names for
 /// optional video controls require a live API contract check (see release notes).
 enum MediaGenerationPolicy {
+    static let videoEnabled = false // No paid video requests in 3.8.
     static let fibo = "anymedia/fibo-2", fiboLite = "anymedia/fibo-lite", gptImage = "cx/gpt-image-2.5"
     static let grok = "xai/grok-imagine-video-1.5", kling = "anymedia/kling-3.0"
     static let images = [AnyModelCatalog.flux, fibo, fiboLite, gptImage]

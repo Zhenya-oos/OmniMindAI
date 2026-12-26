@@ -9,7 +9,7 @@ enum AnyModelCatalog {
     static let ultra = "am/nemotron-3-ultra-550b-a55b"
     // Candidate routes for vision; actual upstream support is checked by the API response.
     static let visionCandidates: Set<String> = [sol, nano, "am/free"]
-    static let text = [ "am/free", "am/laguna-xs-2.1", nano, "am/nemotron-3.5-lightning-30b-a3b", "am/riva-translate-4b-instruct-v2", sol, claude]
+    static let text = [ "am/free", "am/laguna-xs-2.1", nano, "am/nemotron-3.5-lightning-30b-a3b", sol, claude]
     static let paid: Set<String> = [sol, claude]
     static func isRoute(_ id: String) -> Bool { ["am/", "cx/", "cc/"].contains(where: { id.hasPrefix($0) }) }
     static func isFreeRouter(_ id: String) -> Bool { id == "openrouter/free" || (id.contains("/") && id.hasSuffix(":free")) }

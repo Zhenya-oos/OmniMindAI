@@ -69,7 +69,7 @@ final class GeminiService {
                 videoModels.append(cleanName)
             } else if methods.contains("predict") || lower.contains("imagen") || lower.contains("image") {
                 imageModels.append(cleanName)
-            } else if methods.contains("generateContent") && lower.contains("gemini") && !lower.contains("embedding") && !lower.contains("aqa") {
+            } else if ModelCatalogPolicy.googleChat(cleanName, methods: methods) {
                 textModels.append(cleanName)
             }
         }
@@ -506,6 +506,7 @@ final class GeminiService {
     
     // MARK: - 4. Генерация видео (Veo)
     func generateVideo(prompt: String, aspectRatio: String, model: String, apiKey: String) async throws -> URL {
+        guard MediaGenerationPolicy.videoEnabled else { throw NSError(domain: "Media", code: 400, userInfo: [NSLocalizedDescriptionKey: "Генерация видео отключена."]) }
         guard !apiKey.isEmpty else {
             throw NSError(domain: "GeminiService", code: 401, userInfo: [NSLocalizedDescriptionKey: "Добавьте Gemini API Key во вкладке Настройки."])
         }

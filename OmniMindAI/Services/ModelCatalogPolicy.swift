@@ -1,0 +1,42 @@
+import Foundation
+
+/// Purpose filtering also applies to persisted catalogs from older releases.
+enum ModelCatalogPolicy {
+    static func isChat(_ id: String) -> Bool {
+        let value = id.lowercased()
+        guard !value.isEmpty else { return false }
+        if ["am/free", "openrouter/free"].contains(value) { return true }
+        let slug = value.split(separator: "/").last.map(String.init) ?? value
+        let excluded = ["imagen", "veo-", "video", "image", "flux", "fibo", "kling", "transcrib", "translat", "embedding", "embed-", "rerank", "tts", "speech", "native-audio", "audio-preview", "live-", "-live", "robotics", "aqa", "moderation", "whisper", "text-to-speech", "text-to-image", "text-to-video", "computer-use"]
+        return !excluded.contains(where: { slug.contains($0) })
+    }
+    static func isImage(_ id: String) -> Bool {
+        let slug = id.lowercased().split(separator: "/").last.map(String.init) ?? id.lowercased()
+        return !slug.contains("video") && !slug.contains("veo-") && !slug.contains("kling") && (slug.contains("imagen") || slug.contains("image") || slug.contains("flux") || slug.contains("fibo"))
+    }
+    static func routerChat(_ item: [String: Any]) -> Bool {
+        guard let id = item["id"] as? String, isChat(id),
+              let architecture = item["architecture"] as? [String: Any],
+              let output = architecture["output_modalities"] as? [String], output.contains("text"),
+              let input = architecture["input_modalities"] as? [String], input.contains("text") else { return false }
+        // Free chat must be advertised as free; never expose a charged route as free.
+        if id.hasSuffix(":free") {
+            guard let pricing = item["pricing"] as? [String: Any] else { return false }
+            for key in ["prompt", "completion", "request", "image", "input_audio", "output_audio", "web_search", "internal_reasoning"] {
+                if let raw = pricing[key] {
+                    guard let cost = Double(String(describing: raw)), cost == 0 else { return false }
+                } else if key == "prompt" || key == "completion" { return false }
+            }
+        }
+        return true
+    }
+    static func googleChat(_ id: String, methods: [String]) -> Bool {
+        let lower = id.lowercased()
+        return methods.contains("generateContent") && (lower.hasPrefix("gemini-") || lower.hasPrefix("gemma-")) && isChat(id)
+    }
+    static func contextText(_ content: String) -> String? {
+        // Errors remain in UI, but are not an assistant's conversational turn.
+        if content.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("⚠️") { return nil }
+        return content.components(separatedBy: "\n\n⚠️").first
+    }
+}

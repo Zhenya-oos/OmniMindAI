@@ -84,8 +84,12 @@ final class AnyModelService {
         if !effectiveStreaming {
             let (data, response) = try await URLSession.shared.data(for: r)
             try check(response, data: data, key: key, operation: model); try Task.checkCancellation()
-            guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let choice = (obj["choices"] as? [[String: Any]])?.first,
+            guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw error(502, "AnyModel не вернул корректный ответ.") }
+            if let failure = obj["error"] as? [String: Any] {
+                let code = failure["code"] as? Int ?? Int(failure["code"] as? String ?? "") ?? 502
+                throw error(code, "Провайдер отклонил запрос (код \(code)).")
+            }
+            guard let choice = (obj["choices"] as? [[String: Any]])?.first,
                   let message = choice["message"] as? [String: Any],
                   let text = message["content"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw error(502, "AnyModel не вернул текст.") }
             let answer = choice["finish_reason"] as? String == "length" ? text + "\n\n⚠️ Достигнут лимит генерации." : text
@@ -109,7 +113,10 @@ final class AnyModelService {
                 }
                 if payload == "[DONE]" { finished = true; break }
                 guard let obj = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any] else { continue }
-                if obj["error"] != nil { throw error(502, "Провайдер прервал генерацию. Повторите запрос позже или выберите другую модель.") }
+                if let failure = obj["error"] as? [String: Any] {
+                    let code = failure["code"] as? Int ?? Int(failure["code"] as? String ?? "") ?? 502
+                    throw error(code, "Провайдер прервал генерацию (код \(code)).")
+                } else if obj["error"] != nil { throw error(502, "Провайдер прервал генерацию.") }
                 answer += StreamPayload.routerText(obj)
                 if let reason = (obj["choices"] as? [[String: Any]])?.first?["finish_reason"] as? String {
                     finished = true
@@ -154,6 +161,7 @@ final class AnyModelService {
         throw error(502, "AnyModel не вернул корректное изображение Base64 или URL.")
     }
     func video(prompt: String, model: String, ratio: String, duration: Int, resolution: String, audio: Bool, key: String, onStatus: @MainActor (String) -> Void) async throws -> URL {
+        guard MediaGenerationPolicy.videoEnabled else { throw error(400, "Генерация видео отключена.") }
         guard MediaGenerationPolicy.videos.contains(model) else { throw error(400, "Неизвестная видеомодель.") }
         let r = try request(path: "videos/generations", key: key, body: MediaGenerationPolicy.videoBody(model: model, prompt: prompt, ratio: ratio, duration: duration, resolution: resolution, audio: audio))
         // Submit once. Never automatically repeat a potentially billed POST.

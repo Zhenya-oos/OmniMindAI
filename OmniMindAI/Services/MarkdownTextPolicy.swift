@@ -38,6 +38,10 @@ enum MarkdownTextPolicy {
     private static func normalizeProse(_ input: String) -> String {
         var value = input
 
+        // Preserve link destinations while repairing visible dates.
+        value = normalizeVisibleDates(value)
+        value = replacing(#"(?<=[\p{L}\p{N}.,!?])(?=\[\d{1,2}\]\(https?://)"#, in: value, with: " ")
+
         // Models sometimes emit a space immediately before a closing emphasis
         // marker (for example, **2.6σ **), which Foundation leaves unformatted.
         value = replacing(
@@ -67,6 +71,23 @@ enum MarkdownTextPolicy {
         // Keep paragraph/list separation readable without large blank gaps.
         value = replacing(#"(?:\n[ \t]*){2,}"#, in: value, with: "\n")
         return value
+    }
+
+    private static func normalizeVisibleDates(_ input: String) -> String {
+        func repair(_ text: String) -> String {
+            var value = text
+            value = replacing(#"(?i)(?<=\d)(?=(?:января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b|(?:января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\d)"#, in: value, with: " ")
+            value = replacing(#"(?i)(января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)(?=\d{4}\b)"#, in: value, with: "$1 ")
+            return value
+        }
+        let urls = try! NSRegularExpression(pattern: #"https?://[^\s)<>\]]+"#)
+        var cursor = input.startIndex, result = ""
+        for match in urls.matches(in: input, range: NSRange(input.startIndex..., in: input)) {
+            guard let range = Range(match.range, in: input) else { continue }
+            result += repair(String(input[cursor..<range.lowerBound])) + String(input[range])
+            cursor = range.upperBound
+        }
+        return result + repair(String(input[cursor...]))
     }
 
     private static func replacing(_ pattern: String, in source: String, with template: String) -> String {
