@@ -415,6 +415,9 @@ struct SettingsView: View {
                             .foregroundColor(isPositiveStatus(status) ? .green : .orange)
                     }
                     
+                    Toggle("Разрешить платные модели OpenRouter в чате", isOn: $appState.allowPaidRouterChat)
+                    Text("По умолчанию выключено. Premium-запросы оплачиваются по тарифам выбранного API; автоматического перехода на платный маршрут нет.")
+                        .font(.caption2).foregroundStyle(.secondary)
                     googleModelPickerRow(
                         title: "Модель чата",
                         placeholder: "Или впиши имя модели чата вручную",
@@ -519,14 +522,7 @@ struct SettingsView: View {
         selection: Binding<String>,
         field: Field
     ) -> some View {
-        let effectiveList: [String] = {
-            let current = selection.wrappedValue
-            if current.isEmpty || appState.availableOpenRouterModels.contains(current) {
-                return appState.availableOpenRouterModels
-            }
-            return [current] + appState.availableOpenRouterModels
-        }()
-        
+        let effectiveList = appState.councilTextModels
         let groups = Dictionary(grouping: Array(Set(effectiveList))) { ModelBrandFormatter.format($0).vendorName }
         let info = ModelBrandFormatter.format(selection.wrappedValue)
         VStack(alignment: .leading, spacing: 8) {

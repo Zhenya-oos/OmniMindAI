@@ -913,6 +913,7 @@ private struct ModelSelectorOverlay: View {
     @State private var localError: String? = nil
     @State private var cloudVendor: String? = nil
     @State private var modelSearch = ""
+    @State private var cloudTier = 0
     
     var body: some View {
         ZStack {
@@ -1075,12 +1076,14 @@ private struct ModelSelectorOverlay: View {
     private var cloudVendorGroups: [String: [String]] {
         Dictionary(grouping: appState.chatTextModels.filter { id in
             let brand = ModelBrandFormatter.format(id)
+            guard cloudTier == 0 || (cloudTier == 1 ? brand.isFreeTier : !brand.isFreeTier) else { return false }
             let query = modelSearch.trimmingCharacters(in: .whitespacesAndNewlines)
             return query.isEmpty || brand.shortModelName.localizedCaseInsensitiveContains(query) || brand.vendorName.localizedCaseInsensitiveContains(query) || id.localizedCaseInsensitiveContains(query)
         }) { ModelBrandFormatter.format($0).vendorName }
     }
     private var cloudModelsSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let groups = cloudVendorGroups
+        return VStack(alignment: .leading, spacing: 8) {
             if let vendor = cloudVendor {
                 Button {
                     withAnimation(.easeInOut(duration: 0.18)) { cloudVendor = nil }
@@ -1100,6 +1103,12 @@ private struct ModelSelectorOverlay: View {
                     Button { modelSearch = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }.buttonStyle(.plain)
                 }
             }.padding(9).background(OmniTheme.elevatedCard, in: RoundedRectangle(cornerRadius: 10))
+            Picker("Тариф", selection: $cloudTier) {
+                Text("Все").tag(0); Text("Бесплатные").tag(1); Text("Premium").tag(2)
+            }.pickerStyle(.segmented)
+            .onChange(of: cloudTier) { _, _ in cloudVendor = nil }
+            Text("Загружено: \(appState.loadedChatModels.count) · доступно: \(appState.chatTextModels.count)")
+                .font(.caption2).foregroundStyle(.secondary)
             ScrollView {
                 LazyVStack(spacing: 6) {
                     if !appState.chatTextModels.contains(appState.selectedTextModel) {
@@ -1107,14 +1116,14 @@ private struct ModelSelectorOverlay: View {
                             .font(.caption2).foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .leading)
                     }
                     if let vendor = cloudVendor {
-                        ForEach(cloudVendorGroups[vendor] ?? [], id: \.self) { cloudModelRow($0) }
-                        if (cloudVendorGroups[vendor] ?? []).isEmpty { Text("Нет подходящих моделей").font(.caption).foregroundStyle(.secondary) }
+                        ForEach(groups[vendor] ?? [], id: \.self) { cloudModelRow($0) }
+                        if (groups[vendor] ?? []).isEmpty { Text("Нет подходящих моделей").font(.caption).foregroundStyle(.secondary) }
                     } else {
-                        ForEach(cloudVendorGroups.keys.sorted(), id: \.self) { vendor in
-                            if let models = cloudVendorGroups[vendor], let first = models.first {
+                        ForEach(groups.keys.sorted(), id: \.self) { vendor in
+                            if let models = groups[vendor], let first = models.first {
                                 Button {
                                     HapticSoundService.shared.select()
-                                    withAnimation(.easeInOut(duration: 0.18)) { cloudVendor = vendor }
+                                    cloudVendor = vendor
                                 } label: {
                                     HStack(spacing: 10) {
                                         ModelBrandIcon(model: first, size: 30)
@@ -1127,10 +1136,11 @@ private struct ModelSelectorOverlay: View {
                                 }.buttonStyle(.plain)
                             }
                         }
-                        if cloudVendorGroups.isEmpty { Text("Нет подходящих моделей").font(.caption).foregroundStyle(.secondary) }
+                        if groups.isEmpty { Text("Нет подходящих моделей").font(.caption).foregroundStyle(.secondary) }
                     }
                 }
             }
+            .id(cloudVendor ?? "__vendors__")
             .frame(maxHeight: 270)
             Button(action: onOpenSettings) {
                 HStack {
@@ -1153,8 +1163,10 @@ private struct ModelSelectorOverlay: View {
         } label: {
             HStack(spacing: 10) {
                 ModelBrandIcon(model: model, size: 30)
-                Text(brand.shortModelName).font(.caption.weight(.semibold)).foregroundColor(.white)
-                    .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(brand.shortModelName).font(.caption.weight(.semibold)).foregroundColor(.white).lineLimit(2)
+                    Text(appState.availableOpenRouterModels.contains(model) ? "OpenRouter" : (AnyModelCatalog.isRoute(model) ? "Облачный маршрут" : "Google API")).font(.caption2).foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity, alignment: .leading)
                 Text(brand.isFreeTier ? "Free" : "Premium").font(.caption2).foregroundStyle(brand.isFreeTier ? Color.mint : Color.secondary)
                 if isSelected { Image(systemName: "checkmark.circle.fill").foregroundColor(OmniTheme.neonCyan) }
             }
@@ -1731,32 +1743,36 @@ struct MessageBubbleView: View {
     }
     
     private func sourcesSection(_ sources: [SearchSource]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(sources.contains { $0.cited == true } ? "Источники, указанные моделью" : "Найденные источники · использование не подтверждено")
-                .font(.caption2.weight(.semibold))
-                .foregroundColor(.white.opacity(0.5))
-            DisclosureGroup("Все источники (\(sources.count))") {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(sources) { src in
-                        if let url = URL(string: src.url), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
-                            Link(destination: url) {
-                                HStack(alignment: .top, spacing: 6) {
-                                    Image(systemName: "link").foregroundColor(OmniTheme.neonCyan)
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text((src.citationIndex.map { "[\($0)] " } ?? "") + src.title).fixedSize(horizontal: false, vertical: true)
-                                        Text(url.host ?? src.url).foregroundStyle(.secondary)
-                                        if let date = src.publishedDate { Text(date).foregroundStyle(.secondary) }
-                                    }
-                                    Spacer(minLength: 0)
-                                }.font(.caption).frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        }
-                    }
-                }.padding(.top, 6)
-            }.font(.caption).tint(OmniTheme.neonCyan)
+        let cited = sources.filter { $0.cited == true }
+        let other = sources.filter { $0.cited != true }
+        return VStack(alignment: .leading, spacing: 8) {
+            if !cited.isEmpty {
+                DisclosureGroup("Указанные в ответе (\(cited.count))") {
+                    VStack(alignment: .leading, spacing: 8) { ForEach(cited) { sourceRow($0) } }.padding(.top, 6)
+                }
+            }
+            if !other.isEmpty {
+                DisclosureGroup("Найденные, без ссылки в ответе (\(other.count))") {
+                    VStack(alignment: .leading, spacing: 8) { ForEach(other) { sourceRow($0) } }.padding(.top, 6)
+                }
+            }
+        }.font(.caption).tint(OmniTheme.neonCyan).frame(maxWidth: .infinity, alignment: .leading)
+    }
+    @ViewBuilder private func sourceRow(_ src: SearchSource) -> some View {
+        if let url = URL(string: src.url), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+            Link(destination: url) {
+                HStack(alignment: .top, spacing: 8) {
+                    Text(src.citationIndex.map { "[\($0)]" } ?? "↗").foregroundStyle(OmniTheme.neonCyan)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(src.title).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                        Text(url.host ?? src.url).foregroundStyle(.secondary).multilineTextAlignment(.leading)
+                        if let raw = src.publishedDate, let date = SearchQueryPolicy.displayDate(raw) { Text(date).foregroundStyle(.secondary) }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.plain)
         }
     }
-    
+
     private func exportAndShare(format: ExportFileFormat) {
         Task {
             guard let doc = await appState.exportMessage(message, format: format) else { return }
