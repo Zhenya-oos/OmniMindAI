@@ -1174,7 +1174,7 @@ private struct ModelSelectorOverlay: View {
                     Text(brand.shortModelName).font(.caption.weight(.semibold)).foregroundColor(.white).lineLimit(2)
                     Text(appState.isRouterModel(model) ? "OpenRouter" : (AnyModelCatalog.isRoute(model) ? "Облачный маршрут" : "Google API")).font(.caption2).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading)
-                Text(brand.isFreeTier ? "Free" : "Premium").font(.caption2).foregroundStyle(brand.isFreeTier ? Color.mint : Color.secondary)
+                Text(appState.anyTariff(model) ?? (brand.isFreeTier ? "Free" : "Premium")).font(.caption2).foregroundStyle(brand.isFreeTier ? Color.mint : Color.secondary)
                 if isSelected { Image(systemName: "checkmark.circle.fill").foregroundColor(OmniTheme.neonCyan) }
             }
             .padding(10)
@@ -2059,7 +2059,7 @@ struct MarkdownMessageBodyView: View {
         let options = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .inlineOnlyPreservingWhitespace
         )
-        if var attributed = try? AttributedString(markdown: processedLines, options: options) {
+        if var attributed = try? AttributedString(markdown: MarkdownTextPolicy.protectBoundarySpaces(processedLines), options: options) {
             if let first = processedLines.first, first.isWhitespace, attributed.characters.first?.isWhitespace != true {
                 attributed = AttributedString(String(processedLines.prefix(while: { $0.isWhitespace }))) + attributed
             }

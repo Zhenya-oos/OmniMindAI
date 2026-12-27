@@ -47,7 +47,7 @@ struct SettingsView: View {
                     settingsLink("Модели ИИ", subtitle: "Чат и изображения", icon: "sparkles", color: .blue) { modelsSection }
                     settingsLink("Консилиум", subtitle: "OpenRouter и роли моделей", icon: "person.3.fill", color: .purple) { councilSection }
                     settingsLink("Подключения", subtitle: "API и веб-поиск", icon: "key.fill", color: .mint) { connectionsSection }
-                    settingsLink("Диагностика", subtitle: "Последняя ошибка API", icon: "stethoscope", color: .orange) {
+                    settingsLink("Диагностика", subtitle: "Запросы и последняя ошибка API", icon: "stethoscope", color: .orange) {
                         Section {
                             Text(appState.lastAPIDiagnostic ?? "Ошибок API в этой сессии не зарегистрировано.")
                                 .font(.caption).textSelection(.enabled)
@@ -56,6 +56,7 @@ struct SettingsView: View {
                         } footer: {
                             Text("Только время, операция, ID модели и код ошибки. Переписки, ключи и сырые ответы API не записываются. Данные не сохраняются после перезапуска.")
                         }
+                        APIJournalSection()
                     }
                 }
             }
@@ -376,6 +377,8 @@ struct SettingsView: View {
                     SecureField("API-ключ AnyModel", text: $appState.anyModelApiKey)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                     Toggle("Потоковые ответы AnyModel", isOn: $appState.anyModelStreaming)
+                    Toggle("Разрешить новые платные маршруты AnyModel", isOn: $appState.allowPaidAnyChat)
+                    Text("Ранее разрешённые модели сохраняются. Новые маршруты с неизвестным тарифом не запускаются.").font(.caption2).foregroundStyle(.secondary)
                     Text("Запросы выбранных моделей передаются AnyModel. Ключ хранится на этом устройстве. Бесплатность и квоты зависят от провайдера.").font(.caption).foregroundStyle(.secondary)
                     Text("Tavily").font(.subheadline.weight(.semibold))
                     SecureField("API-ключ Tavily", text: $appState.tavilyApiKey)
@@ -437,6 +440,7 @@ struct SettingsView: View {
                     }
                     
                     Toggle("Разрешить платные модели OpenRouter в чате", isOn: $appState.allowPaidRouterChat)
+                    Toggle("Разрешить автовыбор OpenRouter с переменным тарифом", isOn: $appState.allowVariableRouter)
                     Text("По умолчанию выключено. Premium-запросы оплачиваются по тарифам выбранного API; автоматического перехода на платный маршрут нет.")
                         .font(.caption2).foregroundStyle(.secondary)
                     googleModelPickerRow(
@@ -657,7 +661,7 @@ private struct SettingsCatalogPicker: View {
                                     ModelBrandIcon(model: model, size: 30)
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(brand.shortModelName).foregroundStyle(.primary)
-                                        Text(brand.isFreeTier ? "Free" : "Premium").font(.caption2).foregroundStyle(.secondary)
+                                        Text(appState.anyTariff(model) ?? (brand.isFreeTier ? "Free" : "Premium")).font(.caption2).foregroundStyle(.secondary)
                                     }
                                     Spacer()
                                     if model == selection { Image(systemName: "checkmark").foregroundStyle(OmniTheme.neonCyan) }
@@ -680,5 +684,27 @@ private struct SettingsCatalogPicker: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() } } }
         }
+    }
+}
+
+
+private struct APIJournalSection: View {
+    @State private var entries: [APIJournalEntry] = []
+    var body: some View {
+        Section("Журнал API (до 200 запросов)") {
+            Button("Обновить журнал") { entries = APIRequestJournal.shared.snapshot() }
+            Button("Очистить", role: .destructive) { APIRequestJournal.shared.clear(); entries = [] }
+            if entries.isEmpty { Text("Нет записей. Журнал хранится только до перезапуска.").font(.caption) }
+            ForEach(entries) { row in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(row.provider + " · " + row.purpose).font(.caption.bold())
+                    Text(row.started.formatted(date: .abbreviated, time: .standard) + " · " + row.status + " · " + String(format: "%.2f с", row.elapsed)).font(.caption2)
+                    Text("Запрошена: " + row.requested).font(.caption2)
+                    Text("Ответила: " + (row.actual ?? "не сообщено")).font(.caption2)
+                    Text("Токены: " + (row.input.map { String($0) } ?? "—") + " / " + (row.output.map { String($0) } ?? "—")).font(.caption2)
+                    Text("Стоимость: " + (row.costUSD.map { String(format: "$%.9f", $0) } ?? "не сообщена API")).font(.caption2)
+                }.textSelection(.enabled)
+            }
+        }.onAppear { entries = APIRequestJournal.shared.snapshot() }
     }
 }

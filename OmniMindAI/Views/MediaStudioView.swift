@@ -69,7 +69,7 @@ struct MediaStudioView: View {
                     // Неоновая кнопка запуска генерации
                     Button {
                         isPromptFocused = false
-                        if MediaGenerationPolicy.images.contains(model) { confirmPaidGeneration = true }
+                        if AnyModelCatalog.isImageRoute(model) { confirmPaidGeneration = true }
                         else { launchGeneration() }
                     } label: {
                         HStack(spacing: 8) {
