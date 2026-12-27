@@ -3,6 +3,7 @@ import Foundation
 /// Purpose filtering also applies to persisted catalogs from older releases.
 enum ModelCatalogPolicy {
     static func isChat(_ id: String) -> Bool {
+        if id.hasPrefix("anymodel:") { return AnyModelRegistry.shared.route(id)?.isChat == true }
         let value = id.lowercased()
         guard !value.isEmpty else { return false }
         if ["am/free", "openrouter/free"].contains(value) { return true }
@@ -11,6 +12,7 @@ enum ModelCatalogPolicy {
         return !excluded.contains(where: { slug.contains($0) })
     }
     static func isImage(_ id: String) -> Bool {
+        if id.hasPrefix("anymodel:") { return AnyModelRegistry.shared.route(id)?.kind == "image" }
         let slug = id.lowercased().split(separator: "/").last.map(String.init) ?? id.lowercased()
         return !slug.contains("video") && !slug.contains("veo-") && !slug.contains("kling") && (slug.contains("imagen") || slug.contains("image") || slug.contains("flux") || slug.contains("fibo"))
     }
@@ -19,16 +21,13 @@ enum ModelCatalogPolicy {
               let architecture = item["architecture"] as? [String: Any],
               let output = architecture["output_modalities"] as? [String], output.contains("text"),
               let input = architecture["input_modalities"] as? [String], input.contains("text") else { return false }
-        // Free chat must be advertised as free; never expose a charged route as free.
-        if id.hasSuffix(":free") || id == "openrouter/free" {
-            guard let pricing = item["pricing"] as? [String: Any] else { return false }
-            for key in ["prompt", "completion", "request", "image", "input_audio", "output_audio", "web_search", "internal_reasoning"] {
-                if let raw = pricing[key] {
-                    guard let cost = Double(String(describing: raw)), cost == 0 else { return false }
-                } else if key == "prompt" || key == "completion" { return false }
-            }
-        }
+        if let endpoints = item["endpoints"] as? [String], !endpoints.contains("/api/v1/chat/completions") { return false }
+        if id.hasSuffix(":free") || id == "openrouter/free" { return routerFree(item) }
         return true
+    }
+    static func routerFree(_ item: [String: Any]) -> Bool {
+        guard let pricing = item["pricing"] as? [String: Any], pricing["prompt"] != nil, pricing["completion"] != nil else { return false }
+        return pricing.values.allSatisfy { Double(String(describing: $0)) == 0 }
     }
     static func googleChat(_ id: String, methods: [String]) -> Bool {
         let lower = id.lowercased()
@@ -72,16 +71,16 @@ struct ChatCatalogSnapshot {
     let chatIDs: Set<String>
 
     init(text: [String], router: [String], activeAny: [String], hasGoogle: Bool,
-         hasAny: Bool, hasRouter: Bool, allowPaidRouter: Bool) {
+         hasAny: Bool, hasRouter: Bool, allowPaidRouter: Bool, eligibleAny: Set<String>? = nil, includeAnyInCouncil: Bool = false, allowVariableRouter: Bool = true) {
         let routerSet = Set(router)
         let anySet = Set(activeAny)
         let all = MediaGenerationPolicy.merged(text, with: router).filter(ModelCatalogPolicy.isChat)
-        let council = hasRouter ? all.filter { routerSet.contains($0) } : []
+        let council = all.filter { (hasRouter && routerSet.contains($0) && (allowVariableRouter || !RouterPricingRegistry.shared.requiresConsent($0))) || (includeAnyInCouncil && hasAny && (eligibleAny ?? anySet).contains($0)) }
         let eligible = all.filter { id in
             if routerSet.contains(id) {
-                return hasRouter && (AnyModelCatalog.isFreeRouter(id) || allowPaidRouter)
+                return hasRouter && (AnyModelCatalog.isFreeRouter(id) || allowPaidRouter) && (allowVariableRouter || !RouterPricingRegistry.shared.requiresConsent(id))
             }
-            if AnyModelCatalog.isRoute(id) { return hasAny && anySet.contains(id) }
+            if AnyModelCatalog.isRoute(id) { return hasAny && (eligibleAny ?? anySet).contains(id) }
             return hasGoogle && !id.contains("/") && ModelCatalogPolicy.googleChat(id, methods: ["generateContent"])
         }
         self.loaded = all

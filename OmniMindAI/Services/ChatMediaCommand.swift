@@ -22,7 +22,7 @@ enum ChatMediaCommand {
         }
         if let more = extendedPrompt(t), !more.isEmpty { return more }
         guard let pending, !pending.isEmpty else { return nil }
-        let followUp = #"(?i)^(?:(?:ну|да|а)\s*[,!.]?\s*)?(?:пожалуйста[, ]+)?(?:запусти(?:\s+(?:ты|генерацию|её|ее|его))?|(?:ты\s+)?(?:это\s+)?сделай(?:\s+(?:это|ты|сам|самостоятельно))?|давай(?:\s+(?:уже|генерируй|сгенерируй|нарисуй))?|(?:сгенерируй|создай|нарисуй)(?:\s+(?:изображение|картинку|фото|это|её|ее|его))?)\s*[.!?]*$"#
+        let followUp = #"(?i)^(?:(?:ну|да|а|так)\s*[,!.]?\s*)?(?:пожалуйста[, ]+)?(?:запусти(?:\s+(?:ты|генерацию|её|ее|его))?|попробуй\s+(?:ещ[её]\s+раз|снова)|повтори(?:\s+генерацию)?|(?:ты\s+)?(?:это\s+)?сделай(?:\s+(?:это|ты|сам|самостоятельно))?|давай(?:\s+(?:уже|генерируй|сгенерируй|нарисуй))?|(?:сгенерируй|создай|нарисуй)(?:\s+(?:изображение|картинку|фото|это|её|ее|его))?)\s*[.!?]*$"#
         return t.range(of: followUp, options: .regularExpression) != nil ? pending : nil
     }
 
@@ -30,6 +30,7 @@ enum ChatMediaCommand {
         var t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         t = t.replacingOccurrences(of: #"(?i)^(?:(?:омни|omni|такт|друг|брат)[,!:]\s*|(?:а\s+)?(?:ну\s+)?(?:давай|пожалуйста|please)[, ]+)"#, with: "", options: .regularExpression)
         t = t.replacingOccurrences(of: #"(?i)^(?:а\s+)?(?:can|could|would)\s+you\s+(?:please\s+)?"#, with: "", options: .regularExpression)
+        t = t.replacingOccurrences(of: #"(?i)^(?:а\s+)?(?:ты\s+)?не\s+мо(?:г|гла)\s+бы\s+(?:ты\s+)?"#, with: "", options: .regularExpression)
         return t
     }
     private static func isExplanation(_ t: String) -> Bool {
@@ -56,12 +57,15 @@ enum ChatMediaCommand {
     static func contextualVariation(_ text: String, previous: String?) -> String? {
         guard let previous, !previous.isEmpty, !isExplanation(text) else { return nil }
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let pattern = #"(?i)^(?:а\s+)?(?:теперь|тогда|now)\s+(?:(?:нарисуй|изобрази|сгенерируй|сделай|draw|depict|render)\s+)?(?:его|её|ее|их|того же|то же|такой же|такую же|him|her|it|the same)\s+(.+)$"#
-        guard let m = t.range(of: pattern, options: .regularExpression), m == t.startIndex..<t.endIndex else { return nil }
+        let pattern = #"(?i)^(?:а\s+)?(?:теперь|тогда|now)\s+(?:(?:нарисуй|изобрази|сгенерируй|сделай|покажи|draw|depict|render|show)\s+)?(?:его|её|ее|их|того же|то же|такой же|такую же|him|her|it|the same)\s+(.+)$"#
+        let edit = #"(?i)^(?:а\s+)?(?:теперь\s+)?(?:(?:добавь|убери|замени|измени|add|remove|replace)\s+.+|(?:сделай|make)\s+.*(?:фон|цвет|ярче|темнее|светлее|реалистич|стил|ракурс|контраст|background|color|brighter|darker|realistic).*)$"#
+        let matches = t.range(of: pattern, options: .regularExpression) != nil || t.range(of: edit, options: .regularExpression) != nil
+        guard matches, t.range(of: #"(?i)\b(?:код|таблицу|текст|файл|документ|видео|поиск|code|table|text|file|video)\b"#, options: .regularExpression) == nil else { return nil }
         return "Предыдущий сюжет: " + previous + "\nНовый вариант по запросу: " + t
     }
     static func recentSuccessfulPrompt(_ turns: [(isUser: Bool, text: String, hasImage: Bool)]) -> String? {
         guard let last = turns.last, !last.isUser, last.hasImage else { return nil }
+        if last.text.hasPrefix("[image-prompt]") { return String(last.text.dropFirst(14)) }
         let before = Array(turns.dropLast())
         return pendingPrompt(before)
     }
@@ -85,10 +89,17 @@ enum ChatMediaCommand {
     /// A successful attachment, unrelated user request, or video request clears it.
     static func pendingPrompt(_ turns: [(isUser: Bool, text: String, hasImage: Bool)]) -> String? {
         var pending: String?
+        var previous: String?
         for turn in turns.suffix(12) {
-            if turn.hasImage || (!turn.isUser && turn.text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("⚠️")) { pending = nil; continue }
-            guard turn.isUser else { continue }
-            pending = imagePrompt(turn.text, pending: pending)
+            if turn.hasImage { previous = turn.text.hasPrefix("[image-prompt]") ? String(turn.text.dropFirst(14)) : pending; pending = nil; continue }
+            if !turn.isUser {
+                if turn.text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("⚠️") { pending = nil; previous = nil }
+                continue
+            }
+            let prompt = contextualVariation(turn.text, previous: pending ?? previous) ?? imagePrompt(turn.text, pending: pending)
+            if let prompt { pending = String(prompt.prefix(3000)) }
+            else if pending != nil, turn.text.range(of: #"(?i)^(?:нет[,.!]?\s*)?(?:я\s+)?(?:просил[а]?|хотел[а]?|имел[а]? в виду)\s+.*(?:изображение|картинку|фото).*(?:не текст|не описан)"#, options: .regularExpression) != nil { /* Explicit correction preserves the unresolved visual request. */ }
+            else { pending = nil; previous = nil }
         }
         return pending
     }

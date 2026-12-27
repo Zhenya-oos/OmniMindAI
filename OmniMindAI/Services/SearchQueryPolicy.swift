@@ -32,7 +32,7 @@ enum SearchQueryPolicy {
     }
     static func dated(_ query: String, now: Date = Date(), timeZone: TimeZone = .current) -> String {
         let lower = query.lowercased()
-        guard lower.range(of: #"сегодня|вчера|завтра|сейчас|актуальн|последн|свеж|latest|current|today|yesterday|tomorrow|recent|now"#, options: .regularExpression) != nil else { return query }
+        guard lower.range(of: #"сегодня|вчера|завтра|сейчас|актуальн|последн|свеж|новым|новые|новых|latest|current|today|yesterday|tomorrow|recent|now"#, options: .regularExpression) != nil else { return query }
         var calendar = Calendar(identifier: .gregorian); calendar.timeZone = timeZone
         let offset = lower.contains("вчера") || lower.contains("yesterday") ? -1 : lower.contains("завтра") || lower.contains("tomorrow") ? 1 : 0
         let day = calendar.date(byAdding: .day, value: offset, to: now) ?? now
@@ -49,7 +49,7 @@ enum SearchQueryPolicy {
         return "week"
     }
     static func freshnessBonus(query: String, published: String?, now: Date = Date()) -> Double {
-        guard query.lowercased().range(of: #"сегодня|вчера|завтра|сейчас|актуальн|последн|свеж|latest|current|today|yesterday|tomorrow|recent|now"#, options: .regularExpression) != nil,
+        guard query.lowercased().range(of: #"сегодня|вчера|завтра|сейчас|актуальн|последн|свеж|новым|новые|новых|latest|current|today|yesterday|tomorrow|recent|now"#, options: .regularExpression) != nil,
               let published else { return 0 }
         guard let date = publicationDate(published) else { return 0 }
         let days = now.timeIntervalSince(date) / 86400
@@ -59,7 +59,7 @@ enum SearchQueryPolicy {
         return 0
     }
     static func needsFreshEvidence(_ query: String) -> Bool {
-        query.lowercased().range(of: #"сегодня|вчера|завтра|сейчас|актуальн|последн|свеж|latest|current|today|yesterday|tomorrow|recent|now"#, options: .regularExpression) != nil
+        query.lowercased().range(of: #"сегодня|вчера|завтра|сейчас|актуальн|последн|свеж|новым|новые|новых|latest|current|today|yesterday|tomorrow|recent|now"#, options: .regularExpression) != nil
     }
     static func publicationDate(_ raw: String) -> Date? {
         let iso = ISO8601DateFormatter()
@@ -147,7 +147,7 @@ enum SearchQueryPolicy {
         return q.contains("официальн") || q.contains("official")
     }
     static func terms(_ text: String) -> Set<String> {
-        let stop: Set<String> = ["сравни", "сравнение", "compare", "характеристик", "характеристики", "данные", "интернет", "интернете", "найди", "поиск", "search", "please", "пожалуйста", "расскажи", "сделай", "таблицу", "таблица", "таблице", "актуальные", "официальные", "источники", "сегодня", "последние", "сейчас", "latest", "current", "official", "sources", "with", "what", "about", "this", "that", "the", "and", "для", "как", "что", "это", "давай", "прямо", "здесь", "чате", "нужно", "делать", "отдельных", "файлов", "мне", "facts", "evidence", "research", "данных", "какая", "какой", "какие", "какого", "версия", "версию", "последняя", "последний", "проверь", "заново", "уточни", "подробнее", "вчера", "завтра", "сайте", "сайт", "официальном", "официального", "официальный", "officially", "website", "информацию", "информация", "перепроверь", "поищи", "обновление"]
+        let stop: Set<String> = ["сравни", "сравнение", "compare", "характеристик", "характеристики", "данные", "интернет", "интернете", "найди", "поиск", "search", "please", "пожалуйста", "расскажи", "сделай", "таблицу", "таблица", "таблице", "актуальные", "официальные", "источники", "сегодня", "последние", "сейчас", "latest", "current", "official", "sources", "with", "what", "about", "this", "that", "the", "and", "для", "как", "что", "это", "давай", "прямо", "здесь", "чате", "нужно", "делать", "отдельных", "файлов", "мне", "facts", "evidence", "research", "данных", "какая", "какой", "какие", "какого", "версия", "версию", "последняя", "последний", "проверь", "заново", "уточни", "подробнее", "вчера", "завтра", "сайте", "сайт", "официальном", "официального", "официальный", "officially", "website", "информацию", "информация", "перепроверь", "поищи", "обновление", "там", "новым", "новые", "новых", "нового", "новой", "новое"]
         let normalized = text.lowercased().replacingOccurrences(of: "айфонов", with: "iphone").replacingOccurrences(of: "айфоны", with: "iphone").replacingOccurrences(of: "айфона", with: "iphone").replacingOccurrences(of: "айфон", with: "iphone")
         var result = Set(normalized.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { ($0.count >= 3 || ($0.count >= 2 && $0.allSatisfy(\.isNumber))) && !stop.contains($0) }.map { String($0.prefix(6)) })
         // Bilingual scientific / technical aliases, not provider/domain overrides.
@@ -155,6 +155,10 @@ enum SearchQueryPolicy {
             if aliases.contains(where: { normalized.contains($0) }) { result.insert(key) }
         }
         return result
+    }
+    static func retryTerms(_ query: String) -> String {
+        let anchors = terms(query)
+        return query.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { anchors.contains(String($0.lowercased().prefix(6))) }.joined(separator: " ")
     }
     static func relevance(query: String, title: String, url: String, snippet: String) -> Int {
         let anchors = terms(normalized(query))
@@ -177,7 +181,9 @@ enum SearchQueryPolicy {
         let matches = anchors.intersection(heading).count
         let bodyMatches = anchors.intersection(body).count
         guard matches > 0 || bodyMatches >= min(2, anchors.count) else { return 0 }
-        guard anchors.intersection(heading.union(body)).count >= min(2, anchors.count) else { return 0 }
+        let acronymAnchors = Set(query.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { $0.count >= 3 && $0.count <= 12 && $0 == $0.uppercased() && $0.range(of: #"[A-Z]"#, options: .regularExpression) != nil }.map { String($0.lowercased().prefix(6)) })
+        let acronymHit = !acronymAnchors.subtracting(["api", "url", "http", "https", "html"]).isDisjoint(with: heading)
+        guard anchors.intersection(combined).count >= min(2, anchors.count) || (acronymHit && matches > 0) else { return 0 }
         return matches * 3 + bodyMatches + (isOfficial(url, domain: officialDomain(query)) ? 4 : 0)
     }
 }

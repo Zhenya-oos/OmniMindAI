@@ -10,6 +10,15 @@ enum MarkdownTextPolicy {
         }.joined(separator: "`")
     }
 
+    static func protectBoundarySpaces(_ input: String) -> String {
+        input.components(separatedBy: "`").enumerated().map { index, segment in
+            guard index.isMultiple(of: 2) else { return segment }
+            var value = replacing(#"(?<=\S) (?=(?:\*\*|__|\[\d{1,2}\]\(https?://))"#, in: segment, with: "\u{00a0}")
+            value = replacing(#"(?<=\*\*|__|\)) (?=[\p{L}\p{N}])"#, in: value, with: "\u{00a0}")
+            return value
+        }.joined(separator: "`")
+    }
+
     static func prepareMessage(_ input: String) -> String {
         // Keep code fences and their contents intact. Trim emphasis around math as a unit,
         // because the renderer splits formulas from surrounding Markdown.

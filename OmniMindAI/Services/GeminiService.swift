@@ -102,6 +102,8 @@ final class GeminiService {
             throw URLError(.badURL)
         }
         
+        let trace = APIRequestTrace(provider: "Google", purpose: "Чат / инструменты", model: cleanModel)
+        defer { trace.finish() }
         var systemParts: [String] = [AssistantContext.instruction(model: cleanModel, mode: "Облачный / Gemini")]
         let trimmedProfile = userProfile.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedProfile.isEmpty {
@@ -129,11 +131,14 @@ final class GeminiService {
         
         if !enableFileTool, let onUpdate {
             let streamURL = URL(string: url.absoluteString.replacingOccurrences(of: ":generateContent?", with: ":streamGenerateContent?alt=sse&"))!
-            return try await streamText(url: streamURL, body: payloadWithTools, onUpdate: onUpdate)
+            let result = try await streamText(url: streamURL, body: payloadWithTools, trace: trace, onUpdate: onUpdate)
+            trace.success(); return result
         }
         do {
             let data = try await sendGenerateRequest(url: url, body: payloadWithTools)
-            return try parseGenerateResponse(data: data)
+            if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { trace.read(json) }
+            let result = try parseGenerateResponse(data: data)
+            trace.success(); return result
         } catch {
             // Запасной вариант: если конкретная экспериментальная модель не поддерживает tools (HTTP 400) — повторяем без tools
             let nsErr = error as NSError
@@ -145,7 +150,9 @@ final class GeminiService {
                     forceFileTool: false
                 )
                 let data = try await sendGenerateRequest(url: url, body: fallbackBody)
-                return try parseGenerateResponse(data: data)
+                if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { trace.read(json) }
+                let result = try parseGenerateResponse(data: data)
+                trace.success(); return result
             }
             throw error
         }
@@ -175,7 +182,7 @@ final class GeminiService {
         return result.text
     }
     
-    private func streamText(url: URL, body: [String: Any], onUpdate: @MainActor (String) -> Void) async throws -> GeminiChatResponse {
+    private func streamText(url: URL, body: [String: Any], trace: APIRequestTrace, onUpdate: @MainActor (String) -> Void) async throws -> GeminiChatResponse {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -199,6 +206,7 @@ final class GeminiService {
             try Task.checkCancellation()
             guard let payload = StreamPayload.data(from: line), !payload.isEmpty else { continue }
             guard let object = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any] else { continue }
+            trace.read(object)
             if let error = object["error"] as? [String: Any] {
                 throw NSError(domain: "Gemini", code: 502, userInfo: [NSLocalizedDescriptionKey: error["message"] as? String ?? "Streaming error"])
             }
@@ -422,6 +430,8 @@ final class GeminiService {
         
         let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "models/", with: "")
         
+        let trace = APIRequestTrace(provider: "Google", purpose: "Изображение", model: cleanModel)
+        defer { trace.finish() }
         if cleanModel.lowercased().contains("gemini") {
             guard let url = URL(string: "\(baseURL)/models/\(cleanModel):generateContent?key=\(apiKey)") else {
                 throw URLError(.badURL)
@@ -457,7 +467,7 @@ final class GeminiService {
                        let base64 = inlineData["data"] as? String,
                        let imgData = Data(base64Encoded: base64),
                        let image = UIImage(data: imgData) {
-                        return image
+                        trace.success(); return image
                     }
                 }
             }
@@ -501,7 +511,7 @@ final class GeminiService {
             throw NSError(domain: "GeminiService", code: 500, userInfo: [NSLocalizedDescriptionKey: raw])
         }
         
-        return image
+        trace.success(); return image
     }
     
     // MARK: - 4. Генерация видео (Veo)

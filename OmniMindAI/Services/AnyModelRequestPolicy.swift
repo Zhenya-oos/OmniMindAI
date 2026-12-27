@@ -7,7 +7,7 @@ enum AnyModelRequestPolicy {
     }
     static func chatBody(model: String, rows: [[String: Any]], streaming: Bool) -> [String: Any] {
         var body: [String: Any] = ["model": model, "messages": rows]
-        if streaming { body["stream"] = true }
+        if streaming { body["stream"] = true; body["stream_options"] = ["include_usage": true] }
         return body
     }
     static func errorDetail(_ data: Data, key: String) -> String? {

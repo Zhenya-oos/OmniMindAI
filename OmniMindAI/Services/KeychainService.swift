@@ -253,6 +253,7 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
         }
         
         let ids = ModelCatalogPolicy.routerIDs(list)
+        RouterPricingRegistry.shared.replace(list)
         guard !ids.isEmpty else { throw URLError(.cannotParseResponse) }
         return ids
 
@@ -267,12 +268,15 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
         extraSystemPrompt: String? = nil,
         onUpdate: (@MainActor (String) -> Void)? = nil,
         mode: String = "Консилиум / OpenRouter",
-        onModel: (@MainActor (String) -> Void)? = nil
+        onModel: (@MainActor (String) -> Void)? = nil,
+        purpose: String = "Чат"
     ) async throws -> String {
         guard !apiKey.isEmpty else {
             throw NSError(domain: "OpenRouter", code: 401, userInfo: [NSLocalizedDescriptionKey: "Не задан OpenRouter API Key."])
         }
         
+        let trace = APIRequestTrace(provider: "OpenRouter", purpose: purpose, model: model)
+        defer { trace.finish() }
         let url = URL(string: "https://openrouter.ai/api/v1/chat/completions")!
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -310,7 +314,7 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
         var body: [String: Any] = [
             "model": model,
             "messages": apiMessages,
-            "stream": onUpdate != nil
+            "stream": onUpdate != nil, "usage": ["include": true]
         ]
         if AnyModelCatalog.isFreeRouter(model) {
             body["provider"] = ["max_price": ["prompt": 0, "completion": 0, "request": 0, "image": 0]]
@@ -340,7 +344,7 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
                     let code = error["code"] as? Int ?? Int(error["code"] as? String ?? "") ?? 502
                     throw NSError(domain: "HTTP", code: code, userInfo: [NSLocalizedDescriptionKey: "OpenRouter stream HTTP \(code)"])
                 }
-                if let actual = obj["model"] as? String, !actual.isEmpty { onModel?(actual) }
+                if let actual = trace.read(obj) { onModel?(actual) }
                 if let choice = (obj["choices"] as? [[String: Any]])?.first, let reason = choice["finish_reason"] as? String {
                     finished = true
                     if reason == "length" { text += "\n\n⚠️ Ответ достиг лимита генерации." }
@@ -358,6 +362,7 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw URLError(.zeroByteResource) }
             if !finished { text += "\n\n⚠️ Поток завершился без подтверждения окончания ответа." }
             await onUpdate(text)
+            if finished { trace.success() }
             return text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -381,6 +386,7 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
             throw NSError(domain: "OpenRouter", code: 500, userInfo: [NSLocalizedDescriptionKey: "Некорректный формат ответа OpenRouter."])
         }
         
+        trace.read(json); trace.success()
         if let actual = json["model"] as? String, !actual.isEmpty { onModel?(actual) }
         return content.trimmingCharacters(in: .whitespacesAndNewlines)
     }

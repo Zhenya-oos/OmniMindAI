@@ -178,7 +178,7 @@ final class TavilyService {
         // Basic: one extra call only if the first batch has no relevant evidence.
         // This is included in maxCredits and never relaxes an explicit official restriction.
         let relevantFirst = responses.flatMap { $0.results }.filter { source in
-            (!strictOfficial || domain == nil || SearchQueryPolicy.isOfficial(source.url, domain: domain)) && (source.searchScore ?? 1) >= 0.30 && SearchQueryPolicy.relevance(query: relevanceQuery, title: source.title, url: source.url, snippet: source.snippet) > 0
+            (!strictOfficial || domain == nil || SearchQueryPolicy.isOfficial(source.url, domain: domain)) && (source.searchScore ?? 1) >= 0.20 && SearchQueryPolicy.relevance(query: relevanceQuery, title: source.title, url: source.url, snippet: source.snippet) > 0
         }
         let fresh = SearchQueryPolicy.needsFreshEvidence(query)
         let dates = relevantFirst.compactMap { $0.publishedDate.flatMap(SearchQueryPolicy.publicationDate) }
@@ -186,10 +186,11 @@ final class TavilyService {
         let missingOfficial = domain != nil && !relevantFirst.contains { SearchQueryPolicy.isOfficial($0.url, domain: domain) }
         if depth == .basic, lastError == nil, !responses.isEmpty, relevantFirst.isEmpty || allDatedOld || missingOfficial {
             try Task.checkCancellation()
-            let suffix = fresh ? " latest primary source release date" : " primary source documentation"
-            let retry = String(normalized.prefix(290)) + suffix
-            let retryDomains = strictOfficial || missingOfficial ? domain.map { [$0] } : nil
-            do { responses.append(try await fetch(query: retry, apiKey: apiKey, depth: depth, domains: retryDomains, strictOfficial: strictOfficial || missingOfficial, intent: query, freshRetry: fresh)) }
+            let suffix = fresh ? " latest results publications" : " primary source documentation"
+            let anchors = SearchQueryPolicy.retryTerms(relevanceQuery)
+            let retry = String((anchors.isEmpty ? normalized : anchors).prefix(290)) + suffix
+            let retryDomains = strictOfficial ? domain.map { [$0] } : nil
+            do { responses.append(try await fetch(query: retry, apiKey: apiKey, depth: depth, domains: retryDomains, strictOfficial: strictOfficial, intent: query, freshRetry: false)) }
             catch { try Task.checkCancellation(); lastError = error }
         }
         let candidates = responses.flatMap { $0.results }.filter { source in
@@ -200,7 +201,7 @@ final class TavilyService {
         var ranked: [(source: SearchSource, score: Double, index: Int)] = []
         for (index, source) in candidates.enumerated() {
             let score = SearchQueryPolicy.relevance(query: relevanceQuery, title: source.title, url: source.url, snippet: source.snippet)
-            if score > 0, (source.searchScore ?? 1) >= 0.30 {
+            if score > 0, (source.searchScore ?? 1) >= 0.20 {
                 let quality = Double(score) + (SearchQueryPolicy.isOfficial(source.url, domain: domain) ? 5 : 0) + min(1, max(0, source.searchScore ?? 0.5)) * 4
                     + SearchQueryPolicy.freshnessBonus(query: query, published: source.publishedDate)
                 ranked.append((source: source, score: quality, index: index))
@@ -241,6 +242,8 @@ final class TavilyService {
         return (formattedContext, decoded.results)
     }
     private func fetch(query: String, apiKey: String, depth: TavilySearchDepth, domains: [String]?, strictOfficial: Bool, intent: String, freshRetry: Bool = false) async throws -> TavilyResponse {
+        let trace = APIRequestTrace(provider: "Tavily", purpose: "Веб-поиск", model: depth.rawValue)
+        defer { trace.finish() }
         let url = URL(string: "https://api.tavily.com/search")!
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -274,6 +277,7 @@ final class TavilyService {
         }
 
         let decoded = try JSONDecoder().decode(WireResponse.self, from: data)
+        trace.success()
         return TavilyResponse(answer: decoded.answer, results: decoded.results.map { row in
             let src = row.source
             return SearchSource(id: src.id, title: src.title, url: src.url, snippet: Self.evidenceExcerpt(query: intent, snippet: src.snippet, raw: row.raw), publishedDate: src.publishedDate, searchScore: src.searchScore)

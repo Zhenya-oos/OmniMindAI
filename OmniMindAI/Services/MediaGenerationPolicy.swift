@@ -13,7 +13,7 @@ enum MediaGenerationPolicy {
     }
     static func ratios(model: String, video: Bool) -> [String] {
         if video { return model == grok ? ["16:9"] : ["16:9", "9:16"] + (model == kling ? ["1:1"] : []) }
-        if model == AnyModelCatalog.flux { return ["1:1"] }
+        if model == AnyModelCatalog.flux || model.hasPrefix("anymodel:") { return ["1:1"] }
         if images.contains(model) { return ["1:1", "16:9", "9:16", "3:2", "3:4", "2:3"] }
         return ["1:1", "16:9", "9:16", "4:3", "3:4"]
     }
