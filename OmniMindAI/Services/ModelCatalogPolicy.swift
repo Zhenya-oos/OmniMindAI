@@ -59,3 +59,49 @@ enum ModelCatalogPolicy {
         return content.components(separatedBy: "\n\n⚠️").first
     }
 }
+
+
+/// One linear pass per catalog/configuration change, never per model in a view.
+/// Preserve the existing route precedence and payment policy.
+struct ChatCatalogSnapshot {
+    let loaded: [String]
+    let council: [String]
+    let chat: [String]
+    let routerIDs: Set<String>
+    let councilIDs: Set<String>
+    let chatIDs: Set<String>
+
+    init(text: [String], router: [String], activeAny: [String], hasGoogle: Bool,
+         hasAny: Bool, hasRouter: Bool, allowPaidRouter: Bool) {
+        let routerSet = Set(router)
+        let anySet = Set(activeAny)
+        let all = MediaGenerationPolicy.merged(text, with: router).filter(ModelCatalogPolicy.isChat)
+        let council = hasRouter ? all.filter { routerSet.contains($0) } : []
+        let eligible = all.filter { id in
+            if routerSet.contains(id) {
+                return hasRouter && (AnyModelCatalog.isFreeRouter(id) || allowPaidRouter)
+            }
+            if AnyModelCatalog.isRoute(id) { return hasAny && anySet.contains(id) }
+            return hasGoogle && !id.contains("/") && ModelCatalogPolicy.googleChat(id, methods: ["generateContent"])
+        }
+        self.loaded = all
+        self.council = council
+        self.chat = eligible
+        self.routerIDs = routerSet
+        self.councilIDs = Set(council)
+        self.chatIDs = Set(eligible)
+    }
+}
+
+/// Accessed on the owning view model's MainActor. Invalidation is cheap;
+/// consecutive updates coalesce until a consumer actually reads the catalog.
+final class ChatCatalogCache {
+    private var snapshot: ChatCatalogSnapshot?
+    func invalidate() { snapshot = nil }
+    func resolve(_ build: () -> ChatCatalogSnapshot) -> ChatCatalogSnapshot {
+        if let snapshot { return snapshot }
+        let next = build()
+        snapshot = next
+        return next
+    }
+}

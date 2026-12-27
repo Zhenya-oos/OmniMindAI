@@ -240,7 +240,9 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
     }
     
     // MARK: - Загрузка актуального списка моделей OpenRouter (бесплатные :free сверху)
-    func fetchAvailableModels() async throws -> [String] {
+    // No UI state is used here. JSON decoding and capability filtering run on
+    // the generic executor instead of the service's MainActor.
+    nonisolated func fetchAvailableModels() async throws -> [String] {
         var request = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/models")!)
         request.timeoutInterval = 20
         let (data, response) = try await URLSession.shared.data(for: request)
