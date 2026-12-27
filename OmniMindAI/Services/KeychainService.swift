@@ -250,19 +250,10 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
             throw NSError(domain: "OpenRouter", code: 500, userInfo: [NSLocalizedDescriptionKey: "Не удалось загрузить каталог моделей OpenRouter."])
         }
         
-        var freeIDs: [String] = ["openrouter/free"]
-        var paidIDs: [String] = []
-        
-        for item in list {
-            guard let id = item["id"] as? String, ModelCatalogPolicy.routerChat(item) else { continue }
-            if id.hasSuffix(":free") {
-                freeIDs.append(id)
-            } else if id.hasPrefix("google/") || id.hasPrefix("openai/") || id.hasPrefix("anthropic/") || id.hasPrefix("deepseek/") || id.hasPrefix("qwen/") || id.hasPrefix("meta-llama/") {
-                paidIDs.append(id)
-            }
-        }
-        
-        return Array(Set(freeIDs)).sorted() + Array(Set(paidIDs)).sorted()
+        let ids = ModelCatalogPolicy.routerIDs(list)
+        guard !ids.isEmpty else { throw URLError(.cannotParseResponse) }
+        return ids
+
     }
     
     // MARK: - Генерация ответа через OpenRouter (Chat Completions API)
@@ -314,11 +305,14 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
             apiMessages.append(["role": role, "content": parts.count == 1 ? msg.content as Any : parts as Any])
         }
         
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "model": model,
             "messages": apiMessages,
             "stream": onUpdate != nil
         ]
+        if AnyModelCatalog.isFreeRouter(model) {
+            body["provider"] = ["max_price": ["prompt": 0, "completion": 0, "request": 0, "image": 0]]
+        }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         if let onUpdate {
             request.setValue("text/event-stream", forHTTPHeaderField: "Accept")

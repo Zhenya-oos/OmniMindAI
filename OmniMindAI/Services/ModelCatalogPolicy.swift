@@ -20,7 +20,7 @@ enum ModelCatalogPolicy {
               let output = architecture["output_modalities"] as? [String], output.contains("text"),
               let input = architecture["input_modalities"] as? [String], input.contains("text") else { return false }
         // Free chat must be advertised as free; never expose a charged route as free.
-        if id.hasSuffix(":free") {
+        if id.hasSuffix(":free") || id == "openrouter/free" {
             guard let pricing = item["pricing"] as? [String: Any] else { return false }
             for key in ["prompt", "completion", "request", "image", "input_audio", "output_audio", "web_search", "internal_reasoning"] {
                 if let raw = pricing[key] {
@@ -33,6 +33,25 @@ enum ModelCatalogPolicy {
     static func googleChat(_ id: String, methods: [String]) -> Bool {
         let lower = id.lowercased()
         return methods.contains("generateContent") && (lower.hasPrefix("gemini-") || lower.hasPrefix("gemma-")) && isChat(id)
+    }
+    // Route identity is not the display name. Different providers/tariffs stay distinct.
+    static func routerIDs(_ rows: [[String: Any]]) -> [String] {
+        let ids = Set(rows.filter(routerChat).compactMap { $0["id"] as? String })
+        return ids.sorted { a, b in
+            let af = a.hasSuffix(":free") || a == "openrouter/free"
+            let bf = b.hasSuffix(":free") || b == "openrouter/free"
+            return af == bf ? a < b : af
+        }
+    }
+    static func vendorKey(_ provider: String) -> String {
+        let key = provider.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "~ "))
+        switch key {
+        case "zhipu", "z.ai", "z-ai": return "z-ai"
+        case "meta", "meta-llama": return "meta-llama"
+        case "mistral", "mistralai": return "mistralai"
+        case "xai", "x-ai": return "x-ai"
+        default: return key
+        }
     }
     static func contextText(_ content: String) -> String? {
         // Errors remain in UI, but are not an assistant's conversational turn.

@@ -8,10 +8,24 @@ enum SearchQueryPolicy {
         let reference = #"^(?:а\s+)?(?:подробнее|уточни|проверь|поищи|найди источники|перепроверь|more detail|verify|search again)(?:\s+(?:это|его|её|их|заново|ещё раз|пожалуйста|this|it|again))*[ .!?]*$"#
         let dateFollow = #"^(?:а\s+)?(?:на какую дату|на какой год|когда это было|когда вышла|когда вышел|when was that)[ .!?]*$"#
         let isPresentation = lower.range(of: presentation, options: .regularExpression) != nil
-        let isReference = lower.range(of: reference, options: .regularExpression) != nil || lower.range(of: dateFollow, options: .regularExpression) != nil
-        guard isPresentation || isReference, let topic = previous.last, needsTopic(topic) else { return q }
+        let isReference = lower.range(of: reference, options: .regularExpression) != nil || lower.range(of: dateFollow, options: .regularExpression) != nil || isSourceFollowup(lower)
+        guard isPresentation || isReference else { return q }
+        // Walk only across consecutive refinements, never across a new topic/greeting.
+        var topic: String?
+        var inheritedOfficial = false
+        for prior in previous.suffix(5).reversed() {
+            let p = prior.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            if isSourceFollowup(p) && prefersOfficialOnly(p) { inheritedOfficial = true }
+            if isSourceFollowup(p) || p.range(of: reference, options: .regularExpression) != nil || p.range(of: dateFollow, options: .regularExpression) != nil || p.range(of: presentation, options: .regularExpression) != nil { continue }
+            if needsTopic(prior) { topic = prior }
+            break
+        }
+        guard let topic else { return q }
         if isPresentation { return String(topic.prefix(340)) }
-        return String((topic + " " + q).prefix(340))
+        return String((String(topic.prefix(230)) + " " + q + (inheritedOfficial && !prefersOfficialOnly(q) ? " официальные источники" : "")).prefix(340))
+    }
+    private static func isSourceFollowup(_ text: String) -> Bool {
+        text.range(of: #"(?i)^(?:а\s+)?(?:(?:может|можешь|можете|можно|не мог бы|could|can|would)\s*[, ]*\s*(?:ты\s+|вы\s+|you\s+)?)?(?:проверь|проверишь|проверите|проверить|перепроверь|перепроверишь|перепроверить|поищи|поищешь|поискать|посмотри|посмотришь|посмотреть|найди|найдёшь|найти|уточни|уточнишь|уточнить|сверь|сверить|verify|check|search)(?:\s+(?:это|информацию|данные|ещё раз|заново|it|again))?\s+(?:на|по|в|on|using|against)\s+(?:самом\s+|the\s+)?(?:официальн\w*|сайт\w*|первоисточник\w*|official|website|source)"#, options: .regularExpression) != nil
     }
     private static func needsTopic(_ text: String) -> Bool {
         text.count > 8 && SearchIntentPolicy.needsSearch(text)
@@ -37,17 +51,47 @@ enum SearchQueryPolicy {
     static func freshnessBonus(query: String, published: String?, now: Date = Date()) -> Double {
         guard query.lowercased().range(of: #"сегодня|вчера|завтра|сейчас|актуальн|последн|свеж|latest|current|today|yesterday|tomorrow|recent|now"#, options: .regularExpression) != nil,
               let published else { return 0 }
-        let formatter = ISO8601DateFormatter()
-        let dateOnly = DateFormatter(); dateOnly.locale = Locale(identifier: "en_US_POSIX"); dateOnly.timeZone = TimeZone(secondsFromGMT: 0); dateOnly.dateFormat = "yyyy-MM-dd"
-        guard let date = formatter.date(from: published) ?? dateOnly.date(from: String(published.prefix(10))) else { return 0 }
+        guard let date = publicationDate(published) else { return 0 }
         let days = now.timeIntervalSince(date) / 86400
         if days < -2 { return -3 }
         if days < 14 { return 3 }
         if days < 90 { return 1.5 }
         return 0
     }
+    static func needsFreshEvidence(_ query: String) -> Bool {
+        query.lowercased().range(of: #"сегодня|вчера|завтра|сейчас|актуальн|последн|свеж|latest|current|today|yesterday|tomorrow|recent|now"#, options: .regularExpression) != nil
+    }
+    static func publicationDate(_ raw: String) -> Date? {
+        let iso = ISO8601DateFormatter()
+        if let date = iso.date(from: raw) { return date }
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = iso.date(from: raw) { return date }
+        let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        for format in ["yyyy-MM-dd", "EEE, dd MMM yyyy HH:mm:ss zzz", "EEE, d MMM yyyy HH:mm:ss Z", "dd MMM yyyy HH:mm:ss zzz"] {
+            formatter.dateFormat = format
+            if let date = formatter.date(from: raw) { return date }
+        }
+        return nil
+    }
+    static func displayDate(_ raw: String) -> String? {
+        guard let date = publicationDate(raw) else { return nil }
+        let formatter = DateFormatter(); formatter.dateStyle = .medium; formatter.timeStyle = .none
+        return formatter.string(from: date)
+    }
+    static func canonicalURL(_ raw: String) -> String? {
+        guard let url = URL(string: raw), let host = url.host?.lowercased(), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return nil }
+        var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        parts?.scheme = "https"; parts?.host = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        parts?.fragment = nil
+        let items = parts?.queryItems?.filter { !$0.name.lowercased().hasPrefix("utm_") && !["fbclid", "gclid", "locale", "lang", "language"].contains($0.name.lowercased()) }.sorted { ($0.name, $0.value ?? "") < ($1.name, $1.value ?? "") }
+        parts?.queryItems = items?.isEmpty == false ? items : nil
+        // Locale directories, not arbitrary path components or document identifiers.
+        let path = (parts?.percentEncodedPath ?? "").replacingOccurrences(of: #"(?i)^/[a-z]{2}[-_][a-z]{2}(?=/)"#, with: "", options: .regularExpression)
+        parts?.percentEncodedPath = path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
+        return parts?.string
+    }
     static func normalized(_ query: String) -> String {
-        var result = query.replacingOccurrences(of: #"(?i)айфон(?:ов|ы|а)?"#, with: "iPhone", options: .regularExpression)
+        var result = query.replacingOccurrences(of: #"(?i)самсунг(?:а|у|ом)?"#, with: "Samsung", options: .regularExpression).replacingOccurrences(of: #"(?i)андроид(?:а|у|ом)?"#, with: "Android", options: .regularExpression).replacingOccurrences(of: #"(?i)айфон(?:ов|ы|а)?"#, with: "iPhone", options: .regularExpression)
         if result.lowercased().contains("iphone") {
             result = result.replacingOccurrences(of: #"(?i)\b(\d{2})\s*(?:pm|пм)\b"#, with: "$1 Pro Max", options: .regularExpression)
             result = result.replacingOccurrences(of: #"(?i)(?<!iPhone )\b(\d{2} Pro Max)\b"#, with: "iPhone $1", options: .regularExpression)
@@ -75,6 +119,12 @@ enum SearchQueryPolicy {
     }
     static func officialDomain(_ query: String) -> String? {
         let q = normalized(query).lowercased()
+        // Explicit website restrictions and known official domains are hints, not proof of relevance.
+        if let match = q.range(of: #"(?i)(?:site:|https?://)([a-z0-9.-]+\.[a-z]{2,})(?=[/\s]|$)"#, options: .regularExpression) {
+            let raw = String(q[match]).replacingOccurrences(of: "site:", with: "").replacingOccurrences(of: "https://", with: "").replacingOccurrences(of: "http://", with: "")
+            if !raw.isEmpty { return raw }
+        }
+        if q.contains("samsung") || q.contains("самсунг") || q.contains("galaxy") { return "samsung.com" }
         if q.contains("iphone") || q.contains("apple") || q.contains("macbook") || q.contains("ipad") || q.range(of: #"\b(?:ios|ipados|macos|watchos|tvos|visionos)\b"#, options: .regularExpression) != nil { return "apple.com" }
         if q.range(of: #"\bdesi\b"#, options: .regularExpression) != nil { return "desi.lbl.gov" }
         if q.contains("gemini") { return "ai.google.dev" }
@@ -97,11 +147,11 @@ enum SearchQueryPolicy {
         return q.contains("официальн") || q.contains("official")
     }
     static func terms(_ text: String) -> Set<String> {
-        let stop: Set<String> = ["сравни", "сравнение", "compare", "характеристик", "характеристики", "данные", "интернет", "интернете", "найди", "поиск", "search", "please", "пожалуйста", "расскажи", "сделай", "таблицу", "таблица", "таблице", "актуальные", "официальные", "источники", "сегодня", "последние", "сейчас", "latest", "current", "official", "sources", "with", "what", "about", "this", "that", "the", "and", "для", "как", "что", "это", "давай", "прямо", "здесь", "чате", "нужно", "делать", "отдельных", "файлов", "мне", "facts", "evidence", "research", "данных", "какая", "какой", "какие", "какого", "версия", "версию", "последняя", "последний", "проверь", "заново", "уточни", "подробнее", "вчера", "завтра"]
+        let stop: Set<String> = ["сравни", "сравнение", "compare", "характеристик", "характеристики", "данные", "интернет", "интернете", "найди", "поиск", "search", "please", "пожалуйста", "расскажи", "сделай", "таблицу", "таблица", "таблице", "актуальные", "официальные", "источники", "сегодня", "последние", "сейчас", "latest", "current", "official", "sources", "with", "what", "about", "this", "that", "the", "and", "для", "как", "что", "это", "давай", "прямо", "здесь", "чате", "нужно", "делать", "отдельных", "файлов", "мне", "facts", "evidence", "research", "данных", "какая", "какой", "какие", "какого", "версия", "версию", "последняя", "последний", "проверь", "заново", "уточни", "подробнее", "вчера", "завтра", "сайте", "сайт", "официальном", "официального", "официальный", "officially", "website", "информацию", "информация", "перепроверь", "поищи", "обновление"]
         let normalized = text.lowercased().replacingOccurrences(of: "айфонов", with: "iphone").replacingOccurrences(of: "айфоны", with: "iphone").replacingOccurrences(of: "айфона", with: "iphone").replacingOccurrences(of: "айфон", with: "iphone")
         var result = Set(normalized.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { ($0.count >= 3 || ($0.count >= 2 && $0.allSatisfy(\.isNumber))) && !stop.contains($0) }.map { String($0.prefix(6)) })
         // Bilingual scientific / technical aliases, not provider/domain overrides.
-        for (aliases, key) in [(["тёмн", "темн", "dark"], "dark"), (["энерг", "energy"], "energy"), (["праздн", "holiday", "celebr"], "holiday"), (["верси", "version", "release", "релиз"], "version"), (["обновл", "update"], "update")] {
+        for (aliases, key) in [(["тёмн", "темн", "dark"], "dark"), (["энерг", "energy"], "energy"), (["праздн", "holiday", "celebr"], "holiday"), (["верси", "version", "release", "релиз"], "version"), (["обновл", "update", "firmware", "прошив"], "update")] {
             if aliases.contains(where: { normalized.contains($0) }) { result.insert(key) }
         }
         return result
@@ -118,6 +168,12 @@ enum SearchQueryPolicy {
             let numbers = models.compactMap { $0.split(separator: " ").dropFirst().first.map(String.init) }
             guard numbers.contains(where: { n in all.range(of: "(?<![0-9])" + n + "(?![0-9])", options: .regularExpression) != nil }) else { return 0 }
         }
+        let combined = heading.union(body)
+        // A manufacturer alone is not evidence about the requested subject.
+        let dimensions = anchors.intersection(["version", "update"])
+        if !dimensions.isEmpty && dimensions.isDisjoint(with: combined) { return 0 }
+        let modelTokens = anchors.filter { $0.range(of: #"^[a-z]{1,3}[0-9]{2,3}$"#, options: .regularExpression) != nil }
+        if !modelTokens.isEmpty && modelTokens.isDisjoint(with: combined) { return 0 }
         let matches = anchors.intersection(heading).count
         let bodyMatches = anchors.intersection(body).count
         guard matches > 0 || bodyMatches >= min(2, anchors.count) else { return 0 }

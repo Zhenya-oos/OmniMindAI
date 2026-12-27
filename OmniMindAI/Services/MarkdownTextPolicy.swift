@@ -42,6 +42,19 @@ enum MarkdownTextPolicy {
         value = normalizeVisibleDates(value)
         value = replacing(#"(?<=[\p{L}\p{N}.,!?])(?=\[\d{1,2}\]\(https?://)"#, in: value, with: " ")
 
+        // Restore whitespace around complete emphasis runs before Markdown parsing.
+        // Never modify URL targets or code spans.
+        let emphasis = try! NSRegularExpression(pattern: #"(?<!\*)(\*\*)([^*\n]+?)\1(?!\*)"#)
+        for match in emphasis.matches(in: value, range: NSRange(value.startIndex..., in: value)).reversed() {
+            guard let whole = Range(match.range, in: value), let inner = Range(match.range(at: 2), in: value) else { continue }
+            let body = value[inner].trimmingCharacters(in: .whitespaces)
+            guard !body.isEmpty, !body.contains("https://"), !body.contains("http://") else { continue }
+            let before = whole.lowerBound > value.startIndex ? value[value.index(before: whole.lowerBound)] : nil
+            let after = whole.upperBound < value.endIndex ? value[whole.upperBound] : nil
+            let left = before.map { $0.isLetter || $0.isNumber || $0 == ":" } ?? false
+            let right = after.map { $0.isLetter || $0.isNumber } ?? false
+            value.replaceSubrange(whole, with: (left ? " " : "") + "**" + body + "**" + (right ? " " : ""))
+        }
         // Models sometimes emit a space immediately before a closing emphasis
         // marker (for example, **2.6σ **), which Foundation leaves unformatted.
         value = replacing(
@@ -76,6 +89,7 @@ enum MarkdownTextPolicy {
     private static func normalizeVisibleDates(_ input: String) -> String {
         func repair(_ text: String) -> String {
             var value = text
+            value = replacing(#"(?i)([\p{L}])(?=\d{1,2}\s*(?:января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря))"#, in: value, with: "$1 ")
             value = replacing(#"(?i)(?<=\d)(?=(?:января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b|(?:января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\d)"#, in: value, with: " ")
             value = replacing(#"(?i)(января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)(?=\d{4}\b)"#, in: value, with: "$1 ")
             return value
