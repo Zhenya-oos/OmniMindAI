@@ -513,6 +513,7 @@ enum ModelBrandFormatter {
             case "ai": return "AI"
             case "lfm": return "LFM"
             case "glm": return "GLM"
+            case "ernie": return "ERNIE"
             case "exp", "experimental": return "Exp"
             case "preview": return "Preview"
             case "reasoning": return "(Reasoning)"
@@ -558,7 +559,7 @@ enum ModelBrandFormatter {
     }
     
     private static func vendorStyle(for provider: String, isCloudFallback: Bool) -> (name: String, icon: String, color: Color) {
-        switch provider {
+        switch ModelCatalogPolicy.vendorKey(provider) {
         case "google":
             return ("Google", "sparkles", Color(red: 0.26, green: 0.52, blue: 0.96))
         case "nvidia":
@@ -586,7 +587,9 @@ enum ModelBrandFormatter {
         case "particle-ai":
             return ("Particle AI", "atom", Color.teal)
         case "recursive":
-            return ("Recursive", "arrow.trianglehead.clockwise", Color.teal)
+            return ("Recursive", "arrow.triangle.2.circlepath", Color.teal)
+        case "baidu": return ("Baidu", "b.circle", Color.blue)
+        case "scaledown": return ("ScaleDown", "arrow.down.right", Color.teal)
         case "авто-выбор":
             return ("Авто-выбор", "wand.and.stars", Color.mint)
         case "openrouter":
@@ -595,7 +598,7 @@ enum ModelBrandFormatter {
             return ("Локально", "iphone", Color.orange)
         default:
             if isCloudFallback {
-                let prettyVendor = provider.split(separator: "-").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+                let prettyVendor = ModelCatalogPolicy.vendorKey(provider).split(separator: "-").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
                 return (prettyVendor, "cloud.fill", Color.teal)
             }
             return ("Облако", "cloud.fill", Color.teal)
