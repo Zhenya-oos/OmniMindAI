@@ -302,9 +302,10 @@ struct ChatMessage: Identifiable, Codable, Hashable {
     var attachments: [ChatAttachment]?
     var consiliumThoughts: [ConsiliumAgentThought]?
     var generatedDocuments: [GeneratedDocument]?
+    var imageGenerationPrompt: String?
     
     enum CodingKeys: String, CodingKey {
-        case id, role, content, timestamp, updatedAt, agentName, sources, attachments, consiliumThoughts, generatedDocuments
+        case id, role, content, timestamp, updatedAt, agentName, sources, attachments, consiliumThoughts, generatedDocuments, imageGenerationPrompt
     }
     
     init(
@@ -317,7 +318,8 @@ struct ChatMessage: Identifiable, Codable, Hashable {
         sources: [SearchSource]? = nil,
         attachments: [ChatAttachment]? = nil,
         consiliumThoughts: [ConsiliumAgentThought]? = nil,
-        generatedDocuments: [GeneratedDocument]? = nil
+        generatedDocuments: [GeneratedDocument]? = nil,
+        imageGenerationPrompt: String? = nil
     ) {
         self.id = id
         self.role = role
@@ -329,6 +331,7 @@ struct ChatMessage: Identifiable, Codable, Hashable {
         self.attachments = attachments
         self.consiliumThoughts = consiliumThoughts
         self.generatedDocuments = generatedDocuments
+        self.imageGenerationPrompt = imageGenerationPrompt
     }
     
     init(from decoder: Decoder) throws {
@@ -344,6 +347,7 @@ struct ChatMessage: Identifiable, Codable, Hashable {
         self.attachments = try container.decodeIfPresent([ChatAttachment].self, forKey: .attachments)
         self.consiliumThoughts = try container.decodeIfPresent([ConsiliumAgentThought].self, forKey: .consiliumThoughts)
         self.generatedDocuments = try container.decodeIfPresent([GeneratedDocument].self, forKey: .generatedDocuments)
+        self.imageGenerationPrompt = try container.decodeIfPresent(String.self, forKey: .imageGenerationPrompt)
     }
 }
 
@@ -446,6 +450,7 @@ enum ModelBrandFormatter {
         cache.countLimit = 4096
         return cache
     }()
+    static func invalidateCatalog() { cache.removeAllObjects() }
     static func format(_ rawIdentifier: String) -> ModelBrandInfo {
         let key = rawIdentifier as NSString
         if let cached = cache.object(forKey: key) { return cached.info }
@@ -468,10 +473,10 @@ enum ModelBrandFormatter {
         if let title = AnyModelCatalog.title(trimmed) {
             let vendor = AnyModelCatalog.vendor(trimmed)
             let style = vendorStyle(for: vendor.lowercased(), isCloudFallback: false)
-            return ModelBrandInfo(vendorName: vendor, shortModelName: title, iconSystemName: style.icon, brandColor: style.color, isFreeTier: AnyModelCatalog.text.contains(trimmed) && !AnyModelCatalog.paid.contains(trimmed))
+            return ModelBrandInfo(vendorName: vendor, shortModelName: title, iconSystemName: style.icon, brandColor: style.color, isFreeTier: AnyModelRegistry.shared.route(trimmed).map(\.free) ?? (AnyModelCatalog.text.contains(trimmed) && !AnyModelCatalog.paid.contains(trimmed)))
         }
         let lowerTrimmed = trimmed.lowercased()
-        let isFree = lowerTrimmed.hasSuffix(":free") || lowerTrimmed == "openrouter/free"
+        let isFree = AnyModelCatalog.isFreeRouter(trimmed)
         
         if lowerTrimmed == "openrouter/free" {
             return ModelBrandInfo(
@@ -479,7 +484,7 @@ enum ModelBrandFormatter {
                 shortModelName: "Авто-выбор",
                 iconSystemName: "wand.and.stars",
                 brandColor: .mint,
-                isFreeTier: true
+                isFreeTier: isFree
             )
         }
         
@@ -660,7 +665,7 @@ enum APIErrorMapper {
         }
         
         if statusCode == 402 || lower.contains("\"code\":402") || lower.contains("insufficient credits") || lower.contains("payment required") || lower.contains("more credits") {
-            return "API отклонил запрос по условиям оплаты (402). Проверьте баланс и тариф модели; для медиа не повторяйте запрос, пока не проверите списание."
+            return "API отклонил запрос по условиям оплаты (402). Проверьте баланс и тариф модели."
         }
         
         if statusCode == 401 || statusCode == 403 || lower.contains("\"code\":401") || lower.contains("\"code\":403") || lower.contains("invalid api key") || lower.contains("unauthorized") || lower.contains("api_key_invalid") {
