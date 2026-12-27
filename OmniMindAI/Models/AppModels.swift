@@ -437,7 +437,23 @@ struct ModelBrandInfo: Hashable {
 }
 
 enum ModelBrandFormatter {
+    private final class CachedBrand: NSObject {
+        let info: ModelBrandInfo
+        init(_ info: ModelBrandInfo) { self.info = info }
+    }
+    private static let cache: NSCache<NSString, CachedBrand> = {
+        let cache = NSCache<NSString, CachedBrand>()
+        cache.countLimit = 4096
+        return cache
+    }()
     static func format(_ rawIdentifier: String) -> ModelBrandInfo {
+        let key = rawIdentifier as NSString
+        if let cached = cache.object(forKey: key) { return cached.info }
+        let info = uncachedFormat(rawIdentifier)
+        cache.setObject(CachedBrand(info), forKey: key)
+        return info
+    }
+    private static func uncachedFormat(_ rawIdentifier: String) -> ModelBrandInfo {
         let trimmed = rawIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             return ModelBrandInfo(
