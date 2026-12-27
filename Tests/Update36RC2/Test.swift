@@ -95,7 +95,7 @@ private final class FixtureProtocol: URLProtocol {
         precondition(result.sources.count == 1, "Expected one deduplicated relevant source: \(result.sources)")
         precondition(result.sources[0].citationIndex == 1 && result.sources[0].publishedDate == "2026-12-20")
         precondition(result.context.contains("DESI") && !result.context.contains("Apple"))
-        precondition(FixtureProtocol.requests.count == 1, "Basic depth must spend at most one search call")
+        precondition(FixtureProtocol.requests.count == 1, "Relevant first batch must spend only one search call")
         let request = FixtureProtocol.requests[0]
         precondition(request["include_domains_mode"] as? String == "prefer")
         precondition(request["include_domains"] as? [String] == ["desi.lbl.gov"])
@@ -104,9 +104,9 @@ private final class FixtureProtocol: URLProtocol {
         FixtureProtocol.fixture = Data(#"{"results":[]}"#.utf8)
         let empty = try await service.search(query: holiday, apiKey: "fixture-key", depth: .basic)
         precondition(empty.sources.isEmpty && empty.context.isEmpty)
-        precondition(FixtureProtocol.requests.count == 1 && FixtureProtocol.requests[0]["include_domains"] == nil)
+        precondition(FixtureProtocol.requests.count == 2 && FixtureProtocol.requests[0]["include_domains"] == nil)
         let noSearch = try await service.search(query: "Привет", apiKey: "fixture-key", depth: .basic)
-        precondition(noSearch.sources.isEmpty && FixtureProtocol.requests.count == 1)
+        precondition(noSearch.sources.isEmpty && FixtureProtocol.requests.count == 2)
         session.invalidateAndCancel()
         print("Update 3.6 RC2: 56 checks passed (including mocked Tavily request/response)")
     }
