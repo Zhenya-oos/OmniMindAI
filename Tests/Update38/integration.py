@@ -18,5 +18,5 @@ check('cloudVendor = vendor' in chat and 'cloudVendor = nil' in chat, 'vendor na
 check('@ViewBuilder\n    private var councilSection' in settings, 'RC2 compilation fix preserved')
 check('pending: pendingImagePrompt' in vm, 'contextual image routing wired')
 check('ModelCatalogPolicy.contextText(message.content)' in vm, 'history filter wired')
-check('CURRENT_PROJECT_VERSION: "17"' in Path('project.yml').read_text(), 'build number')
+check('CURRENT_PROJECT_VERSION: "18"' in Path('project.yml').read_text(), 'build number')
 print(f'Update 3.8: {len(checks)} static integration checks passed')
