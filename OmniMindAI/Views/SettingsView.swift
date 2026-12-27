@@ -6,8 +6,10 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @FocusState private var focusedField: Field?
     @State private var keychainSavedBanner: Bool = false
+    @State private var catalogPickerField: Field?
     
-    enum Field: Hashable {
+    enum Field: Hashable, Identifiable {
+        var id: Self { self }
         case displayName
         case geminiKey
         case tavilyKey
@@ -86,6 +88,25 @@ struct SettingsView: View {
                     }
                 }
             }
+        }
+        .sheet(item: $catalogPickerField) { field in
+            settingsCatalogPicker(field)
+        }
+    }
+
+    @ViewBuilder
+    private func settingsCatalogPicker(_ field: Field) -> some View {
+        switch field {
+        case .customTextModel:
+            SettingsCatalogPicker(title: "Модель чата", groups: appState.cloudModelGroups(tier: 0), selection: $appState.selectedTextModel)
+        case .customArchitectModel:
+            SettingsCatalogPicker(title: "Архитектор", groups: appState.councilModelGroups, selection: $appState.councilArchitectModel)
+        case .customCriticModel:
+            SettingsCatalogPicker(title: "Критик", groups: appState.councilModelGroups, selection: $appState.councilCriticModel)
+        case .customSynthesizerModel:
+            SettingsCatalogPicker(title: "Синтезатор", groups: appState.councilModelGroups, selection: $appState.councilSynthesizerModel)
+        default:
+            EmptyView()
         }
     }
     
@@ -522,8 +543,6 @@ struct SettingsView: View {
         selection: Binding<String>,
         field: Field
     ) -> some View {
-        let effectiveList = appState.councilTextModels
-        let groups = Dictionary(grouping: Array(Set(effectiveList))) { ModelBrandFormatter.format($0).vendorName }
         let info = ModelBrandFormatter.format(selection.wrappedValue)
         VStack(alignment: .leading, spacing: 8) {
             Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
@@ -534,22 +553,11 @@ struct SettingsView: View {
                     Text(info.vendorName + (info.isFreeTier ? " • Free" : " • Premium")).font(.caption2).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 4)
-                Menu {
-                    ForEach(groups.keys.sorted(), id: \.self) { vendor in
-                        Menu(vendor) {
-                            ForEach((groups[vendor] ?? []).sorted(), id: \.self) { model in
-                                Button {
-                                    selection.wrappedValue = model; appState.saveSettings()
-                                } label: {
-                                    let item = ModelBrandFormatter.format(model)
-                                    Label(item.shortModelName + (item.isFreeTier ? " • Free" : " • Premium"), systemImage: model == selection.wrappedValue ? "checkmark" : item.iconSystemName)
-                                }
-                            }
-                        }
-                    }
+                Button {
+                    catalogPickerField = field
                 } label: {
                     Image(systemName: "chevron.up.chevron.down").font(.caption.bold()).foregroundStyle(OmniTheme.neonCyan).padding(10)
-                }.accessibilityLabel("Выбрать модель")
+                }.buttonStyle(.plain).accessibilityLabel("Выбрать модель")
             }
             DisclosureGroup("Ввести ID вручную") {
                 TextField(placeholder, text: selection).font(.caption2).textInputAutocapitalization(.never)
@@ -568,30 +576,40 @@ struct SettingsView: View {
         useBrandFormatter: Bool,
         field: Field
     ) -> some View {
-        let effectiveList: [String] = {
+        if useBrandFormatter {
+            Button {
+                catalogPickerField = field
+            } label: {
+                HStack {
+                    Text(title).foregroundStyle(.primary)
+                    Spacer(minLength: 8)
+                    Text(ModelBrandFormatter.format(selection.wrappedValue).shortModelName)
+                        .lineLimit(2).foregroundStyle(.secondary)
+                    if !appState.isChatModelAvailable(selection.wrappedValue) {
+                        Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                    }
+                    Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(OmniTheme.neonCyan)
+                }
+            }.buttonStyle(.plain)
+            .onChange(of: selection.wrappedValue) { _, _ in appState.saveSettings() }
+        } else {
             let current = selection.wrappedValue
-            if current.isEmpty || options.contains(current) {
-                return options
-            }
-            return useBrandFormatter && !ModelCatalogPolicy.isChat(current) ? options : [current] + options
-        }()
-        
-        let groups = Dictionary(grouping: MediaGenerationPolicy.merged(effectiveList, with: [])) { ModelBrandFormatter.format($0).vendorName }
-        Picker(title, selection: selection) {
-            ForEach(groups.keys.sorted(), id: \.self) { vendor in
-                Section(vendor) {
-                    ForEach(groups[vendor] ?? [], id: \.self) { model in
-                        let info = ModelBrandFormatter.format(model)
-                        let tier = useBrandFormatter ? (info.isFreeTier ? " • Free" : " • Premium") : ""
-                        Label(info.fullDisplayName + tier + (options.contains(model) ? "" : " • недоступна"), systemImage: info.iconSystemName).tag(model)
+            let optionIDs = Set(options)
+            let effectiveList = current.isEmpty || optionIDs.contains(current) ? options : [current] + options
+            let groups = Dictionary(grouping: MediaGenerationPolicy.merged(effectiveList, with: [])) { ModelBrandFormatter.format($0).vendorName }
+            Picker(title, selection: selection) {
+                ForEach(groups.keys.sorted(), id: \.self) { vendor in
+                    Section(vendor) {
+                        ForEach(groups[vendor] ?? [], id: \.self) { model in
+                            let info = ModelBrandFormatter.format(model)
+                            Label(info.fullDisplayName + (optionIDs.contains(model) ? "" : " • недоступна"), systemImage: info.iconSystemName).tag(model)
+                        }
                     }
                 }
             }
+            .onChange(of: selection.wrappedValue) { _, _ in appState.saveSettings() }
         }
-        .onChange(of: selection.wrappedValue) { _, _ in
-            appState.saveSettings()
-        }
-        
+
         DisclosureGroup("ID модели") {
         TextField(placeholder, text: selection)
             .font(.caption)
@@ -607,5 +625,60 @@ struct SettingsView: View {
             return false
         }
         return lower.contains("успешно") || lower.contains("загружено") || lower.contains("установлен") || lower.contains("отключён")
+    }
+}
+
+
+// A settings row must not instantiate hundreds of native Menu items on every
+// parent view update. Open a lazy, two-level list only on explicit selection.
+private struct SettingsCatalogPicker: View {
+    let title: LocalizedStringKey
+    let groups: [String: [String]]
+    @Binding var selection: String
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var appState: AppViewModel
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if groups.isEmpty {
+                    Text("Нет доступных моделей").foregroundStyle(.secondary)
+                }
+                ForEach(groups.keys.sorted(), id: \.self) { vendor in
+                    NavigationLink {
+                        List(groups[vendor] ?? [], id: \.self) { model in
+                            let brand = ModelBrandFormatter.format(model)
+                            Button {
+                                selection = model
+                                appState.saveSettings()
+                                dismiss()
+                            } label: {
+                                HStack {
+                                    ModelBrandIcon(model: model, size: 30)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(brand.shortModelName).foregroundStyle(.primary)
+                                        Text(brand.isFreeTier ? "Free" : "Premium").font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if model == selection { Image(systemName: "checkmark").foregroundStyle(OmniTheme.neonCyan) }
+                                }.contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                        }.navigationTitle(vendor)
+                    } label: {
+                        HStack {
+                            Text(vendor)
+                            Spacer()
+                            Text("\(groups[vendor]?.count ?? 0)").foregroundStyle(.secondary)
+                            if groups[vendor]?.contains(selection) == true {
+                                Image(systemName: "checkmark").foregroundStyle(OmniTheme.neonCyan)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() } } }
+        }
     }
 }

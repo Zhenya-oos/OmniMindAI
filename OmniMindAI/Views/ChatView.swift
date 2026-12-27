@@ -1004,7 +1004,10 @@ private struct ModelSelectorOverlay: View {
             .transition(.scale(scale: 0.94).combined(with: .opacity))
         }
         .onAppear {
-            localFiles = llmService.listDownloadedModels()
+            if appState.selectedMode == .local { localFiles = llmService.listDownloadedModels() }
+        }
+        .onChange(of: appState.selectedMode) { _, mode in
+            if mode == .local { localFiles = llmService.listDownloadedModels() }
         }
     }
     
@@ -1074,12 +1077,16 @@ private struct ModelSelectorOverlay: View {
     }
     
     private var cloudVendorGroups: [String: [String]] {
-        Dictionary(grouping: appState.chatTextModels.filter { id in
-            let brand = ModelBrandFormatter.format(id)
-            guard cloudTier == 0 || (cloudTier == 1 ? brand.isFreeTier : !brand.isFreeTier) else { return false }
-            let query = modelSearch.trimmingCharacters(in: .whitespacesAndNewlines)
-            return query.isEmpty || brand.shortModelName.localizedCaseInsensitiveContains(query) || brand.vendorName.localizedCaseInsensitiveContains(query) || id.localizedCaseInsensitiveContains(query)
-        }) { ModelBrandFormatter.format($0).vendorName }
+        let base = appState.cloudModelGroups(tier: cloudTier)
+        let query = modelSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return base }
+        return base.reduce(into: [:]) { result, group in
+            let matches = group.value.filter { id in
+                let brand = ModelBrandFormatter.format(id)
+                return brand.shortModelName.localizedCaseInsensitiveContains(query) || group.key.localizedCaseInsensitiveContains(query) || id.localizedCaseInsensitiveContains(query)
+            }
+            if !matches.isEmpty { result[group.key] = matches }
+        }
     }
     private var cloudModelsSection: some View {
         let groups = cloudVendorGroups
@@ -1111,7 +1118,7 @@ private struct ModelSelectorOverlay: View {
                 .font(.caption2).foregroundStyle(.secondary)
             ScrollView {
                 LazyVStack(spacing: 6) {
-                    if !appState.chatTextModels.contains(appState.selectedTextModel) {
+                    if !appState.isChatModelAvailable(appState.selectedTextModel) {
                         Label("Выбранная модель недоступна — выберите другую", systemImage: "exclamationmark.triangle")
                             .font(.caption2).foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -1165,7 +1172,7 @@ private struct ModelSelectorOverlay: View {
                 ModelBrandIcon(model: model, size: 30)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(brand.shortModelName).font(.caption.weight(.semibold)).foregroundColor(.white).lineLimit(2)
-                    Text(appState.availableOpenRouterModels.contains(model) ? "OpenRouter" : (AnyModelCatalog.isRoute(model) ? "Облачный маршрут" : "Google API")).font(.caption2).foregroundStyle(.secondary)
+                    Text(appState.isRouterModel(model) ? "OpenRouter" : (AnyModelCatalog.isRoute(model) ? "Облачный маршрут" : "Google API")).font(.caption2).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 Text(brand.isFreeTier ? "Free" : "Premium").font(.caption2).foregroundStyle(brand.isFreeTier ? Color.mint : Color.secondary)
                 if isSelected { Image(systemName: "checkmark.circle.fill").foregroundColor(OmniTheme.neonCyan) }
