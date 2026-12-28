@@ -473,7 +473,7 @@ enum ModelBrandFormatter {
         if let title = AnyModelCatalog.title(trimmed) {
             let vendor = AnyModelCatalog.vendor(trimmed)
             let style = vendorStyle(for: vendor.lowercased(), isCloudFallback: false)
-            return ModelBrandInfo(vendorName: vendor, shortModelName: title, iconSystemName: style.icon, brandColor: style.color, isFreeTier: AnyModelRegistry.shared.route(trimmed).map(\.free) ?? (AnyModelCatalog.text.contains(trimmed) && !AnyModelCatalog.paid.contains(trimmed)))
+            return ModelBrandInfo(vendorName: style.name == "Облако" ? vendor : style.name, shortModelName: title, iconSystemName: style.icon, brandColor: style.color, isFreeTier: AnyModelRegistry.shared.route(trimmed).map(\.free) ?? (AnyModelCatalog.text.contains(trimmed) && !AnyModelCatalog.paid.contains(trimmed)))
         }
         let lowerTrimmed = trimmed.lowercased()
         let isFree = AnyModelCatalog.isFreeRouter(trimmed)
@@ -609,6 +609,12 @@ enum ModelBrandFormatter {
             return ("Particle AI", "atom", Color.teal)
         case "recursive":
             return ("Recursive", "arrow.triangle.2.circlepath", Color.teal)
+        case "moonshot-ai": return ("Moonshot AI", "moon.stars", Color.teal)
+        case "reka-ai": return ("Reka AI", "cloud.fill", Color.teal)
+        case "bytedance": return ("ByteDance", "waveform", Color.teal)
+        case "cognitive-computations": return ("Cognitive Computations", "cpu", Color.teal)
+        case "ibm-granite": return ("IBM Granite", "cpu", Color.blue)
+        case "minimax": return ("MiniMax", "waveform", Color.teal)
         case "baidu": return ("Baidu", "b.circle", Color.blue)
         case "scaledown": return ("ScaleDown", "arrow.down.right", Color.teal)
         case "авто-выбор":
