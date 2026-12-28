@@ -641,16 +641,37 @@ private struct SettingsCatalogPicker: View {
     @Binding var selection: String
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var appState: AppViewModel
+    @State private var provider = "Все"
+    @State private var tier = 0
+    @State private var search = ""
+    @State private var filtered: [String: [String]] = [:]
+    private func refresh() {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        filtered = groups.reduce(into: [:]) { result, group in
+            let matches = group.value.filter { id in
+                let brand = ModelBrandFormatter.format(id)
+                let label = appState.modelTariffLabel(id)
+                let tariffOK = tier == 0 || (tier == 1 ? label == "Free" : label.hasPrefix("Premium") || label == "Переменный тариф")
+                return tariffOK && (provider == "Все" || appState.modelProvider(id) == provider) && (query.isEmpty || brand.shortModelName.localizedCaseInsensitiveContains(query) || id.localizedCaseInsensitiveContains(query) || group.key.localizedCaseInsensitiveContains(query))
+            }
+            if !matches.isEmpty { result[group.key] = matches }
+        }
+    }
 
     var body: some View {
         NavigationStack {
             List {
-                if groups.isEmpty {
+                Section {
+                    Picker("Поставщик API", selection: $provider) { ForEach(["Все", "AnyModel", "OpenRouter", "Google"], id: \.self) { Text($0).tag($0) } }.pickerStyle(.segmented)
+                    Picker("Тариф", selection: $tier) { Text("Все").tag(0); Text("Free").tag(1); Text("Premium").tag(2) }.pickerStyle(.segmented)
+                    TextField("Поиск модели", text: $search).autocorrectionDisabled()
+                }
+                if filtered.isEmpty {
                     Text("Нет доступных моделей").foregroundStyle(.secondary)
                 }
-                ForEach(groups.keys.sorted(), id: \.self) { vendor in
+                ForEach(filtered.keys.sorted(), id: \.self) { vendor in
                     NavigationLink {
-                        List(groups[vendor] ?? [], id: \.self) { model in
+                        List(filtered[vendor] ?? [], id: \.self) { model in
                             let brand = ModelBrandFormatter.format(model)
                             Button {
                                 selection = model
@@ -661,7 +682,9 @@ private struct SettingsCatalogPicker: View {
                                     ModelBrandIcon(model: model, size: 30)
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(brand.shortModelName).foregroundStyle(.primary)
-                                        Text(appState.anyTariff(model) ?? (brand.isFreeTier ? "Free" : "Premium")).font(.caption2).foregroundStyle(.secondary)
+                                        Text(appState.modelProvider(model) + " · " + appState.modelTariffLabel(model)).font(.caption2).foregroundStyle(.secondary)
+                                        Text(appState.modelCapabilitiesLabel(model)).font(.caption2).foregroundStyle(.secondary)
+                                        Text(AnyModelCatalog.rawID(model)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                                     }
                                     Spacer()
                                     if model == selection { Image(systemName: "checkmark").foregroundStyle(OmniTheme.neonCyan) }
@@ -672,8 +695,8 @@ private struct SettingsCatalogPicker: View {
                         HStack {
                             Text(vendor)
                             Spacer()
-                            Text("\(groups[vendor]?.count ?? 0)").foregroundStyle(.secondary)
-                            if groups[vendor]?.contains(selection) == true {
+                            Text("\(filtered[vendor]?.count ?? 0)").foregroundStyle(.secondary)
+                            if filtered[vendor]?.contains(selection) == true {
                                 Image(systemName: "checkmark").foregroundStyle(OmniTheme.neonCyan)
                             }
                         }
@@ -681,6 +704,11 @@ private struct SettingsCatalogPicker: View {
                 }
             }
             .navigationTitle(title)
+            .onAppear { refresh() }
+            .onChange(of: provider) { _, _ in refresh() }
+            .onChange(of: tier) { _, _ in refresh() }
+            .onChange(of: search) { _, _ in refresh() }
+            .onChange(of: groups) { _, _ in refresh() }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() } } }
         }

@@ -914,6 +914,7 @@ private struct ModelSelectorOverlay: View {
     @State private var cloudVendor: String? = nil
     @State private var modelSearch = ""
     @State private var cloudTier = 0
+    @State private var cloudProvider = "Все"
     
     var body: some View {
         ZStack {
@@ -1079,11 +1080,11 @@ private struct ModelSelectorOverlay: View {
     private var cloudVendorGroups: [String: [String]] {
         let base = appState.cloudModelGroups(tier: cloudTier)
         let query = modelSearch.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return base }
+        guard !query.isEmpty || cloudProvider != "Все" else { return base }
         return base.reduce(into: [:]) { result, group in
             let matches = group.value.filter { id in
                 let brand = ModelBrandFormatter.format(id)
-                return brand.shortModelName.localizedCaseInsensitiveContains(query) || group.key.localizedCaseInsensitiveContains(query) || id.localizedCaseInsensitiveContains(query)
+                return (cloudProvider == "Все" || appState.modelProvider(id) == cloudProvider) && (query.isEmpty || brand.shortModelName.localizedCaseInsensitiveContains(query) || group.key.localizedCaseInsensitiveContains(query) || id.localizedCaseInsensitiveContains(query))
             }
             if !matches.isEmpty { result[group.key] = matches }
         }
@@ -1110,6 +1111,9 @@ private struct ModelSelectorOverlay: View {
                     Button { modelSearch = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }.buttonStyle(.plain)
                 }
             }.padding(9).background(OmniTheme.elevatedCard, in: RoundedRectangle(cornerRadius: 10))
+            Picker("Поставщик", selection: $cloudProvider) {
+                ForEach(["Все", "AnyModel", "OpenRouter", "Google"], id: \.self) { Text($0).tag($0) }
+            }.pickerStyle(.segmented).onChange(of: cloudProvider) { _, _ in cloudVendor = nil }
             Picker("Тариф", selection: $cloudTier) {
                 Text("Все").tag(0); Text("Бесплатные").tag(1); Text("Premium").tag(2)
             }.pickerStyle(.segmented)
@@ -1172,9 +1176,10 @@ private struct ModelSelectorOverlay: View {
                 ModelBrandIcon(model: model, size: 30)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(brand.shortModelName).font(.caption.weight(.semibold)).foregroundColor(.white).lineLimit(2)
-                    Text(appState.isRouterModel(model) ? "OpenRouter" : (AnyModelCatalog.isRoute(model) ? "Облачный маршрут" : "Google API")).font(.caption2).foregroundStyle(.secondary)
+                    Text(appState.modelProvider(model) + " · " + appState.modelCapabilitiesLabel(model)).font(.caption2).foregroundStyle(.secondary)
+                    Text(AnyModelCatalog.rawID(model)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }.frame(maxWidth: .infinity, alignment: .leading)
-                Text(appState.anyTariff(model) ?? (brand.isFreeTier ? "Free" : "Premium")).font(.caption2).foregroundStyle(brand.isFreeTier ? Color.mint : Color.secondary)
+                Text(appState.modelTariffLabel(model)).font(.caption2).foregroundStyle(brand.isFreeTier ? Color.mint : Color.secondary)
                 if isSelected { Image(systemName: "checkmark.circle.fill").foregroundColor(OmniTheme.neonCyan) }
             }
             .padding(10)
@@ -1222,7 +1227,7 @@ private struct ModelSelectorOverlay: View {
                 .font(.caption)
                 .foregroundColor(.white.opacity(0.65))
             Spacer()
-            Text(ModelBrandFormatter.format(model).shortModelName)
+            Text(ModelBrandFormatter.format(model).shortModelName + " · " + appState.modelProvider(model))
                 .font(.caption.weight(.semibold))
                 .foregroundColor(.white)
                 .lineLimit(1)
@@ -2066,7 +2071,7 @@ struct MarkdownMessageBodyView: View {
             if let last = processedLines.last, last.isWhitespace, attributed.characters.last?.isWhitespace != true {
                 attributed += AttributedString(String(processedLines.reversed().prefix(while: { $0.isWhitespace }).reversed()))
             }
-            return attributed
+            return MarkdownTextPolicy.restoreParsedSpaces(attributed, source: processedLines)
         }
         return AttributedString(processedLines)
     }

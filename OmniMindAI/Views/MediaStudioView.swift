@@ -44,9 +44,9 @@ struct MediaStudioView: View {
                         Picker("Формат кадра", selection: ratioBinding) {
                             ForEach(ratios, id: \.self) { Text($0).tag($0) }
                         }
-                        if model == MediaGenerationPolicy.gptImage {
-                            Picker("Качество", selection: $appState.studioQuality) {
-                                ForEach(["auto", "low", "medium", "high"], id: \.self) { Text($0).tag($0) }
+                        if MediaGenerationPolicy.qualities(model: model).count > 1 {
+                            Picker("Качество", selection: Binding(get: { MediaGenerationPolicy.chosen(appState.studioQuality, from: MediaGenerationPolicy.qualities(model: model)) }, set: { appState.studioQuality = $0 })) {
+                                ForEach(MediaGenerationPolicy.qualities(model: model), id: \.self) { Text($0).tag($0) }
                             }
                         }
                     }.pickerStyle(.menu).tint(OmniTheme.neonCyan).padding(14).oledCard(cornerRadius: 14).disabled(appState.isGeneratingMedia)
@@ -209,7 +209,10 @@ struct MediaStudioView: View {
     private func launchGeneration() {
         Task { await appState.createImageInStudio() }
     }
-    private var estimatedPrice: String? { nil }
+    private var estimatedPrice: String? {
+        guard let amount = MediaGenerationPolicy.estimatedImageTokens(model: model, ratio: ratioBinding.wrappedValue, quality: appState.studioQuality) else { return nil }
+        return "Оценка по каталогу: " + amount.formatted(.number.precision(.fractionLength(0))) + " токенов баланса AnyModel за изображение. Фактическое списание определяет API."
+    }
     @MainActor private func saveToPhotos(image: UIImage? = nil, video: URL? = nil) async {
         let access = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard access == .authorized || access == .limited else { savedAlertMessage = "Разрешите добавление в Фото в настройках iOS."; return }
