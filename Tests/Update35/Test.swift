@@ -10,8 +10,8 @@ import Foundation
         precondition(parts[1]["type"] as? String == "image_url")
         precondition((parts[1]["image_url"] as? [String: String])?["url"] == "data:image/jpeg;base64,AAE=")
         precondition(AnyModelRequestPolicy.chatBody(model: AnyModelCatalog.ultra, rows: rows, streaming: false)["stream"] == nil)
-        precondition(AnyModelCatalog.visionCandidates.contains(AnyModelCatalog.sol))
-        precondition(!AnyModelCatalog.visionCandidates.contains(AnyModelCatalog.ultra))
+        precondition(AnyModelCatalog.visionSupport(AnyModelCatalog.sol) == nil)
+        precondition(AnyModelCatalog.visionSupport(AnyModelCatalog.ultra) == nil)
         let diagnostic = AnyModelRequestPolicy.errorDetail(Data(#"{"error":{"message":"Invalid model, Bearer secret123, key=example-key"}}"#.utf8), key: "example-key")!
         precondition(diagnostic.contains("Invalid model") && !diagnostic.contains("secret123") && !diagnostic.contains("example-key"))
         precondition(AnyModelRequestPolicy.errorDetail(Data("not JSON".utf8), key: "secret") == nil)
