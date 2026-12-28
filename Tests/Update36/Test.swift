@@ -49,7 +49,7 @@ import Foundation
         precondition(MediaGenerationPolicy.videos.allSatisfy { AnyModelCatalog.title($0) != nil })
         precondition(MediaGenerationPolicy.merged(["a", "b"], with: ["b", "c"]) == ["a", "b", "c"])
         let flux = MediaGenerationPolicy.imageBody(model: AnyModelCatalog.flux, prompt: "stars", ratio: "16:9", quality: "high")
-        precondition(flux["size"] as? String == "1024x1024" && flux["quality"] == nil)
+        precondition(flux["size"] as? String == "1536x864" && flux["quality"] as? String == "high")
         let gpt = MediaGenerationPolicy.imageBody(model: MediaGenerationPolicy.gptImage, prompt: "stars", ratio: "3:2", quality: "high")
         precondition(gpt["model"] as? String == "cx/gpt-image-2.5" && gpt["size"] as? String == "1536x1024" && gpt["quality"] as? String == "high")
         let kling = MediaGenerationPolicy.videoBody(model: MediaGenerationPolicy.kling, prompt: "stars", ratio: "9:16", duration: 15, resolution: "4K", audio: false)
