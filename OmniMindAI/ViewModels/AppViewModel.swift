@@ -201,7 +201,7 @@ final class AppViewModel: ObservableObject {
             ChatCatalogSnapshot(text: availableTextModels, router: availableOpenRouterModels,
                 activeAny: activeAnyModels, hasGoogle: Self.hasCatalogKey(geminiApiKey),
                 hasAny: Self.hasCatalogKey(anyModelApiKey), hasRouter: Self.hasCatalogKey(openRouterApiKey),
-                allowPaidRouter: allowPaidRouterChat, eligibleAny: eligibleAny, includeAnyInCouncil: true, allowVariableRouter: allowVariableRouter)
+                allowPaidRouter: allowPaidRouterChat, eligibleAny: eligibleAny, includeAnyInCouncil: true, allowVariableRouter: allowVariableRouter, includeGoogleInCouncil: true)
         }
     }
     var loadedChatModels: [String] { catalogSnapshot.loaded }
@@ -210,11 +210,34 @@ final class AppViewModel: ObservableObject {
     func isChatModelAvailable(_ id: String) -> Bool { catalogSnapshot.chatIDs.contains(id) }
     func isCouncilModelAvailable(_ id: String) -> Bool { catalogSnapshot.councilIDs.contains(id) }
     func isRouterModel(_ id: String) -> Bool { catalogSnapshot.routerIDs.contains(id) }
+    func modelProvider(_ id: String) -> String {
+        if isRouterModel(id) { return "OpenRouter" }
+        if AnyModelCatalog.isRoute(id) { return "AnyModel" }
+        return "Google"
+    }
+    func modelTariffLabel(_ id: String) -> String {
+        if let tariff = anyTariff(id) { return tariff }
+        if isRouterModel(id) {
+            if RouterPricingRegistry.shared.requiresConsent(id) { return "Переменный тариф" }
+            if AnyModelCatalog.isFreeRouter(id) { return "Free" }
+            if let rates = RouterPricingRegistry.shared.rates(id) {
+                return String(format: "Premium · $%.4g / $%.4g за 1M", rates[0] * 1_000_000, rates[1] * 1_000_000)
+            }
+            return "Тариф не подтверждён"
+        }
+        return "Тариф Google"
+    }
+    func modelCapabilitiesLabel(_ id: String) -> String {
+        let support = isRouterModel(id) ? RouterPricingRegistry.shared.vision(id) : AnyModelCatalog.visionSupport(id)
+        guard let vision = support else { return "Vision: API проверит" }
+        return vision ? "Vision" : "Текст"
+    }
     func cloudModelGroups(tier: Int) -> [String: [String]] {
         if let cached = cachedCloudGroups[tier] { return cached }
         let groups = Dictionary(grouping: chatTextModels.filter { id in
-            let free = ModelBrandFormatter.format(id).isFreeTier
-            return tier == 0 || (tier == 1 ? free : !free)
+            guard tier != 0 else { return true }
+            let label = modelTariffLabel(id)
+            return tier == 1 ? label == "Free" : label.hasPrefix("Premium") || label == "Переменный тариф"
         }) { ModelBrandFormatter.format($0).vendorName }
         cachedCloudGroups[tier] = groups
         return groups
@@ -1025,6 +1048,10 @@ final class AppViewModel: ObservableObject {
             let reply = try await AnyModelService.shared.chat(messages: messages, model: openRouterModel, key: anyModelApiKey, profile: userProfile, search: nil, system: roleInstruction, streaming: anyModelStreaming, onUpdate: onUpdate ?? { _ in }, onModel: { actual = $0 }, purpose: roleDisplayName)
             return (reply.text, actual)
         }
+        if !isRouterModel(openRouterModel), !AnyModelCatalog.isRoute(openRouterModel), isCouncilModelAvailable(openRouterModel) {
+            let reply = try await GeminiService.shared.generateChatResponse(messages: messages, model: openRouterModel, apiKey: geminiApiKey, userProfile: userProfile, extraSystemPrompt: roleInstruction, onUpdate: onUpdate)
+            return (reply, openRouterModel)
+        }
         let trimmedORKey = openRouterApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedORKey.isEmpty else {
             throw NSError(domain: "OpenRouter", code: 401, userInfo: [NSLocalizedDescriptionKey: "Подключите OpenRouter в настройках консилиума."])
@@ -1187,10 +1214,34 @@ final class AppViewModel: ObservableObject {
 
         let mediaHistory = sessions.first(where: { $0.id == targetSessionID })?.messages ?? currentMessages
         let previousTurns = mediaHistory.suffix(14).filter { $0.id != userMsg.id }
+        if let format = requestedDocFormat, attachmentsToSend.isEmpty, ChatToolPolicy.previousAnswerExport(text),
+           let source = mediaHistory.last(where: { $0.role == .assistant && ModelCatalogPolicy.contextText($0.content) != nil && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            councilStatusText = "📄 Создаём \(format.displayName)…"
+            do {
+                let doc = try await DocumentExportService.shared.exportAsync(markdown: source.content, format: format)
+                try Task.checkCancellation()
+                let reply = "Документ \(format.displayName) создан из предыдущего ответа."
+                appendMessage(ChatMessage(id: answerID, role: .assistant, content: reply, generatedDocuments: [doc]), to: targetSessionID)
+                HapticSoundService.shared.receiveMessage()
+                return reply
+            } catch {
+                if !Task.isCancelled { appendMessage(ChatMessage(id: answerID, role: .assistant, content: "⚠️ Не удалось создать документ: " + error.localizedDescription), to: targetSessionID) }
+                return nil
+            }
+        }
+        let generatedImages = mediaHistory.filter { $0.role == .assistant }.flatMap { $0.attachments ?? [] }.filter { $0.isImage }
+        let attachedImages = attachmentsToSend.filter { $0.isImage }
+        let references = attachedImages.isEmpty ? generatedImages : attachedImages
+        let wantsEdit = requestedDocFormat == nil && ChatToolPolicy.isImageEdit(text, hasReference: !references.isEmpty) && (!attachedImages.isEmpty || previousTurns.last?.attachments?.contains(where: { $0.isImage }) == true || text.range(of: #"(?i)отредактир|редактир|вариант|изображен|картин|фото|image|picture"#, options: .regularExpression) != nil)
+        let editReference = wantsEdit ? ChatToolPolicy.referenceIndex(text, count: references.count).map { references[$0] } : nil
+        if wantsEdit && editReference == nil {
+            appendMessage(ChatMessage(id: answerID, role: .assistant, content: "⚠️ Указанное исходное изображение не найдено."), to: targetSessionID)
+            return nil
+        }
         let imageTurns = previousTurns.map { ($0.role == .user, $0.imageGenerationPrompt.map { "[image-prompt]" + $0 } ?? $0.content, $0.role == .assistant && $0.attachments?.contains(where: { $0.isImage }) == true) }
         let pendingImagePrompt = ChatMediaCommand.pendingPrompt(imageTurns)
         let previousImage = previousTurns.last?.imageGenerationPrompt ?? ChatMediaCommand.recentSuccessfulPrompt(imageTurns)
-        var resolvedImagePrompt = ChatMediaCommand.contextualVariation(text, previous: pendingImagePrompt ?? previousImage) ?? ChatMediaCommand.imagePrompt(text, pending: pendingImagePrompt ?? previousImage)
+        var resolvedImagePrompt = wantsEdit ? text : (ChatMediaCommand.contextualVariation(text, previous: pendingImagePrompt ?? previousImage) ?? ChatMediaCommand.imagePrompt(text, pending: pendingImagePrompt ?? previousImage))
         if resolvedImagePrompt == nil, requestedDocFormat == nil, attachmentsToSend.isEmpty, selectedMode != .local,
            ChatMediaCommand.shouldClassify(text, previous: previousImage ?? pendingImagePrompt) {
             // No hidden paid classifier requests; only an explicitly free route may resolve ambiguity.
@@ -1214,7 +1265,7 @@ final class AppViewModel: ObservableObject {
             } catch { /* No retry or paid fallback for classification. */ }
         }
         if Task.isCancelled { return nil }
-        if let prompt = resolvedImagePrompt, attachmentsToSend.isEmpty, requestedDocFormat == nil {
+        if let prompt = resolvedImagePrompt, (attachmentsToSend.isEmpty || wantsEdit), requestedDocFormat == nil {
             let imageModel = selectedImageModel
             do {
                 guard selectedMode != .local else { throw NSError(domain: "Media", code: 1, userInfo: [NSLocalizedDescriptionKey: "Для облачной генерации изображений переключитесь в облачный режим."]) }
@@ -1222,11 +1273,11 @@ final class AppViewModel: ObservableObject {
                 isGeneratingMedia = true
                 defer { isGeneratingMedia = false; studioStatus = "" }
                 councilStatusText = "🎨 Генерация изображения…"
-                let image = try await generateStudioImage(prompt: prompt, model: imageModel, aspectRatio: MediaGenerationPolicy.chosen(studioAspectRatio, from: MediaGenerationPolicy.ratios(model: imageModel, video: false)))
+                let image = try await generateStudioImage(prompt: prompt, model: imageModel, aspectRatio: MediaGenerationPolicy.chosen(studioAspectRatio, from: MediaGenerationPolicy.ratios(model: imageModel, video: false)), reference: editReference)
                 try Task.checkCancellation()
                 guard let pixels = image.pngData() else { throw NSError(domain: "Media", code: 3, userInfo: [NSLocalizedDescriptionKey: "Не удалось сохранить изображение."]) }
                 let attachment = ChatAttachment(fileName: "Omni-\(UUID().uuidString).png", mimeType: "image/png", base64Data: pixels.base64EncodedString(), textContent: nil)
-                let reply = ChatMediaCommand.contextualVariation(text, previous: pendingImagePrompt ?? previousImage) == nil ? "Изображение создано." : "Создан новый вариант изображения по предыдущему сюжету (не точное редактирование исходных пикселей)."
+                let reply = wantsEdit ? "Создан результат редактирования с исходным изображением. Сохранение неизменённых областей зависит от модели." : (ChatMediaCommand.contextualVariation(text, previous: pendingImagePrompt ?? previousImage) == nil ? "Изображение создано." : "Создан новый вариант изображения по предыдущему сюжету (не точное редактирование исходных пикселей).")
                 appendMessage(ChatMessage(id: answerID, role: .assistant, content: reply, agentName: imageModel, attachments: [attachment], imageGenerationPrompt: String(prompt.prefix(3000))), to: targetSessionID)
                 HapticSoundService.shared.receiveMessage()
                 return reply
@@ -1556,11 +1607,12 @@ final class AppViewModel: ObservableObject {
     }
     
     // MARK: - Медиа-студия
-    private func generateStudioImage(prompt: String, model: String, aspectRatio: String) async throws -> UIImage {
+    private func generateStudioImage(prompt: String, model: String, aspectRatio: String, reference: ChatAttachment? = nil) async throws -> UIImage {
         guard availableImageModels.contains(model), ModelCatalogPolicy.isImage(model) else {
             throw NSError(domain: "Media", code: 400, userInfo: [NSLocalizedDescriptionKey: "Выберите доступную модель изображений в медиастудии."])
         }
-        if AnyModelCatalog.isImageRoute(model) { try await verifyAnyRoute(model, image: true); return try await AnyModelService.shared.image(prompt: prompt, key: anyModelApiKey, model: model, ratio: aspectRatio, quality: studioQuality) }
+        if AnyModelCatalog.isImageRoute(model) { try await verifyAnyRoute(model, image: true); return try await AnyModelService.shared.image(prompt: prompt, key: anyModelApiKey, model: model, ratio: aspectRatio, quality: studioQuality, reference: reference) }
+        guard reference == nil else { throw NSError(domain: "Media", code: 400, userInfo: [NSLocalizedDescriptionKey: "Для редактирования выберите совместимый маршрут AnyModel. Исходное изображение не будет заменено генерацией с нуля."]) }
         return try await GeminiService.shared.generateImage(prompt: prompt, aspectRatio: aspectRatio, model: model, apiKey: geminiApiKey)
     }
     func createImageInStudio() async {
