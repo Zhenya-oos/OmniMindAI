@@ -57,7 +57,7 @@ final class DocumentExportService {
         if ["в чате", "прямо здесь", "без файла", "без файлов", "не нужно делать", "не создавай", "no file", "in chat", "do not create", "don't create"].contains(where: { lower.contains($0) }) { return nil }
         let actionTriggers = [
             "создай", "сделай", "сгенерируй", "подготовь", "собери", "оформи",
-            "экспорт", "выгрузи", "сохрани", "запиши", "сформируй", "в виде файла",
+            "перенеси", "перенести", "преобразуй", "convert", "put this", "экспорт", "выгрузи", "сохрани", "запиши", "сформируй", "в виде файла",
             "в формате", "файл", "документ", "таблицу", "отчёт", "отчет",
             "create", "generate", "export", "make a", "save as", "build a", "презентаци", "presentation"
         ]
@@ -339,6 +339,14 @@ final class DocumentExportService {
     }
     
     private func stripInlineMarkdown(_ text: String) -> String {
+        return MathMarkup.split(text).map { part -> String in
+            switch part {
+            case .formula(let formula, let display): return (display ? "$$" : "$") + formula + (display ? "$$" : "$")
+            case .text(let prose): return stripProseMarkdown(prose)
+            }
+        }.joined()
+    }
+    private func stripProseMarkdown(_ text: String) -> String {
         var result = text
         result = result.replacingOccurrences(of: "**", with: "")
         result = result.replacingOccurrences(of: "__", with: "")

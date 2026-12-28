@@ -142,6 +142,15 @@ enum SearchQueryPolicy {
         guard let domain, let host = URL(string: url)?.host?.lowercased() else { return false }
         return host == domain || host.hasSuffix("." + domain)
     }
+    static func isCommunity(_ url: String) -> Bool {
+        guard let u = URL(string: url), let host = u.host?.lowercased() else { return false }
+        let labels = host.split(separator: ".")
+        let segments = u.path.lowercased().split(separator: "/")
+        return labels.contains(where: { ["community", "forum", "forums", "discussions"].contains(String($0)) }) || segments.contains(where: { ["community", "forum", "forums", "discussions", "questions"].contains(String($0)) })
+    }
+    static func isPrimaryCandidate(_ url: String, domain: String?) -> Bool {
+        isOfficial(url, domain: domain) && !isCommunity(url)
+    }
     static func prefersOfficialOnly(_ query: String) -> Bool {
         let q = query.lowercased()
         return q.contains("официальн") || q.contains("official")
@@ -184,6 +193,6 @@ enum SearchQueryPolicy {
         let acronymAnchors = Set(query.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { $0.count >= 3 && $0.count <= 12 && $0 == $0.uppercased() && $0.range(of: #"[A-Z]"#, options: .regularExpression) != nil }.map { String($0.lowercased().prefix(6)) })
         let acronymHit = !acronymAnchors.subtracting(["api", "url", "http", "https", "html"]).isDisjoint(with: heading)
         guard anchors.intersection(combined).count >= min(2, anchors.count) || (acronymHit && matches > 0) else { return 0 }
-        return matches * 3 + bodyMatches + (isOfficial(url, domain: officialDomain(query)) ? 4 : 0)
+        return matches * 3 + bodyMatches + (isPrimaryCandidate(url, domain: officialDomain(query)) ? 4 : 0)
     }
 }

@@ -49,6 +49,12 @@ enum ModelCatalogPolicy {
         case "meta", "meta-llama": return "meta-llama"
         case "mistral", "mistralai": return "mistralai"
         case "xai", "x-ai": return "x-ai"
+        case "moonshotai", "moonshot ai", "moonshot-ai", "moonshot": return "moonshot-ai"
+        case "rekaai", "reka ai", "reka-ai", "reka": return "reka-ai"
+        case "bytedance", "bytedance seed", "bytedance-seed": return "bytedance"
+        case "cognitivecomputations", "cognitive-computations", "cognitive computations": return "cognitive-computations"
+        case "ibm granite", "ibm-granite", "ibmgranite": return "ibm-granite"
+        case "minimax", "mini-max": return "minimax"
         default: return key
         }
     }
@@ -71,11 +77,11 @@ struct ChatCatalogSnapshot {
     let chatIDs: Set<String>
 
     init(text: [String], router: [String], activeAny: [String], hasGoogle: Bool,
-         hasAny: Bool, hasRouter: Bool, allowPaidRouter: Bool, eligibleAny: Set<String>? = nil, includeAnyInCouncil: Bool = false, allowVariableRouter: Bool = true) {
+         hasAny: Bool, hasRouter: Bool, allowPaidRouter: Bool, eligibleAny: Set<String>? = nil, includeAnyInCouncil: Bool = false, allowVariableRouter: Bool = true, includeGoogleInCouncil: Bool = false) {
         let routerSet = Set(router)
         let anySet = Set(activeAny)
         let all = MediaGenerationPolicy.merged(text, with: router).filter(ModelCatalogPolicy.isChat)
-        let council = all.filter { (hasRouter && routerSet.contains($0) && (allowVariableRouter || !RouterPricingRegistry.shared.requiresConsent($0))) || (includeAnyInCouncil && hasAny && (eligibleAny ?? anySet).contains($0)) }
+        let council = all.filter { (hasRouter && routerSet.contains($0) && (allowVariableRouter || !RouterPricingRegistry.shared.requiresConsent($0))) || (includeAnyInCouncil && hasAny && (eligibleAny ?? anySet).contains($0)) || (includeGoogleInCouncil && hasGoogle && !$0.contains("/") && ModelCatalogPolicy.googleChat($0, methods: ["generateContent"])) }
         let eligible = all.filter { id in
             if routerSet.contains(id) {
                 return hasRouter && (AnyModelCatalog.isFreeRouter(id) || allowPaidRouter) && (allowVariableRouter || !RouterPricingRegistry.shared.requiresConsent(id))

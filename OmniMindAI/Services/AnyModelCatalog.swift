@@ -7,8 +7,6 @@ enum AnyModelCatalog {
     static let flux = "am/flux.2-klein-4b"
     static let nano = "am/nemotron-3-nano-omni-30b-a3b-reasoning"
     static let ultra = "am/nemotron-3-ultra-550b-a55b"
-    // Candidate routes for vision; actual upstream support is checked by the API response.
-    static let visionCandidates: Set<String> = [sol, nano, "am/free"]
     static let text = [ "am/free", "am/laguna-xs-2.1", nano, "am/nemotron-3.5-lightning-30b-a3b", sol, claude]
     static let paid: Set<String> = [sol, claude]
     static func isRoute(_ id: String) -> Bool { id.hasPrefix("anymodel:") || text.contains(id) || ["am/", "cx/", "cc/"].contains(where: { id.hasPrefix($0) }) }
@@ -69,7 +67,14 @@ extension AnyModelCatalog {
         return MediaGenerationPolicy.images.contains(id)
     }
     static func isConfirmedFree(_ id: String) -> Bool { AnyModelRegistry.shared.route(id)?.free == true }
-    static func isVision(_ id: String) -> Bool { visionCandidates.contains(id) || AnyModelRegistry.shared.route(id)?.kind == "imageToText" }
+    static func isVision(_ id: String) -> Bool { visionSupport(id) == true }
+    static func visionSupport(_ id: String) -> Bool? {
+        if let route = AnyModelRegistry.shared.route(id) {
+            if let modalities = route.modalities { return modalities.contains("image") }
+            if route.kind == "imageToText" { return true }
+        }
+        return nil
+    }
 }
 
 /// The wire catalog's `kind` is absent for ordinary chat; `imageToText` also uses chat.
@@ -81,6 +86,9 @@ struct AnyModelRoute: Codable, Equatable {
     let input: Double?
     let output: Double?
     let base: Double?
+    var modalities: [String]? = nil
+    var displayName: String? = nil
+    var scales: [String: [String: Double]]? = nil
     var id: String { (AnyModelCatalog.text.contains(raw) || MediaGenerationPolicy.images.contains(raw)) ? raw : "anymodel:" + raw }
     var isChat: Bool { kind == nil || kind == "imageToText" }
     var knownPrice: Bool {
@@ -89,10 +97,17 @@ struct AnyModelRoute: Codable, Equatable {
         return unit == "image" && base.map { $0.isFinite && $0 >= 0 } == true
     }
     var free: Bool { knownPrice && input == 0 && output == 0 && (isChat || (kind == "image" && base == 0)) }
-    var title: String { raw.split(separator: "/").last.map { String($0).replacingOccurrences(of: "-", with: " ") } ?? raw }
+    var title: String {
+        let name = displayName ?? raw.split(separator: "/").last.map { String($0).replacingOccurrences(of: "-", with: " ") } ?? raw
+        return name.split(separator: " ").map { word in
+            let lower = word.lowercased()
+            if ["gpt", "glm", "ernie", "vl", "ai", "flux"].contains(lower) { return lower.uppercased() }
+            return word.prefix(1).uppercased() + word.dropFirst()
+        }.joined(separator: " ")
+    }
     var vendor: String {
-        let slug = title.lowercased()
-        for (prefix, name) in [("gpt", "OpenAI"), ("o1", "OpenAI"), ("o3", "OpenAI"), ("claude", "Anthropic"), ("gemini", "Google"), ("gemma", "Google"), ("imagen", "Google"), ("nemotron", "NVIDIA"), ("deepseek", "DeepSeek"), ("qwen", "Qwen"), ("ernie", "Baidu"), ("glm", "Zhipu"), ("kimi", "Moonshot AI"), ("grok", "xAI"), ("llama", "Meta"), ("mistral", "Mistral AI"), ("flux", "Black Forest Labs"), ("fibo", "Bria"), ("reka", "Reka AI")] where slug.hasPrefix(prefix) { return name }
+        let slug = (raw.split(separator: "/").last.map(String.init) ?? title).lowercased().replacingOccurrences(of: "-", with: " ")
+        for (prefix, name) in [("gpt", "OpenAI"), ("o1", "OpenAI"), ("o3", "OpenAI"), ("claude", "Anthropic"), ("gemini", "Google"), ("gemma", "Google"), ("imagen", "Google"), ("nemotron", "NVIDIA"), ("deepseek", "DeepSeek"), ("qwen", "Qwen"), ("ernie", "Baidu"), ("glm", "Zhipu"), ("kimi", "Moonshot AI"), ("grok", "xAI"), ("llama", "Meta"), ("mistral", "Mistral AI"), ("flux", "Black Forest Labs"), ("fibo", "Bria"), ("seedream", "ByteDance"), ("seedance", "ByteDance"), ("nano banana", "Google"), ("reka", "Reka AI")] where slug.hasPrefix(prefix) { return name }
         return "Другие модели"
     }
     static func decode(_ data: Data) throws -> [Self] {
@@ -100,9 +115,29 @@ struct AnyModelRoute: Codable, Equatable {
             struct Row: Decodable {
                 struct Billing: Decodable {
                     struct Coefficient: Decodable { let input: Double?; let output: Double? }
-                    let unit: String?; let coefficient: Coefficient?; let base_tokens: Double?
+                    let unit: String?; let coefficient: Coefficient?; let base_tokens: Double?; let scales: [String: [String: Double]]?
+                    enum CodingKeys: String, CodingKey { case unit, coefficient, base_tokens, scales }
+                    init(from decoder: Decoder) throws {
+                        let c = try decoder.container(keyedBy: CodingKeys.self)
+                        unit = try? c.decodeIfPresent(String.self, forKey: .unit)
+                        coefficient = try? c.decodeIfPresent(Coefficient.self, forKey: .coefficient)
+                        base_tokens = try? c.decodeIfPresent(Double.self, forKey: .base_tokens)
+                        scales = try? c.decodeIfPresent([String: [String: Double]].self, forKey: .scales)
+                    }
                 }
-                let id: String; let kind: String?; let billing: Billing?
+                struct Modalities: Decodable { let input_modalities: [String]? }
+                let id: String; let kind: String?; let billing: Billing?; let name: String?
+                let capabilities: Modalities?; let architecture: Modalities?
+                enum CodingKeys: String, CodingKey { case id, kind, billing, name, capabilities, architecture }
+                init(from decoder: Decoder) throws {
+                    let c = try decoder.container(keyedBy: CodingKeys.self)
+                    id = try c.decode(String.self, forKey: .id)
+                    kind = try c.decodeIfPresent(String.self, forKey: .kind)
+                    billing = try? c.decodeIfPresent(Billing.self, forKey: .billing)
+                    name = try? c.decodeIfPresent(String.self, forKey: .name)
+                    capabilities = try? c.decodeIfPresent(Modalities.self, forKey: .capabilities)
+                    architecture = try? c.decodeIfPresent(Modalities.self, forKey: .architecture)
+                }
             }
             let data: [Row]
         }
@@ -111,7 +146,7 @@ struct AnyModelRoute: Codable, Equatable {
         let result = rows.compactMap { row -> Self? in
             guard row.id.range(of: #"^[a-zA-Z0-9._:/-]{1,200}$"#, options: .regularExpression) != nil,
                   row.id.contains("/"), !row.id.hasPrefix("anymodel:"), seen.insert(row.id).inserted else { return nil }
-            return Self(raw: row.id, kind: row.kind, unit: row.billing?.unit, input: row.billing?.coefficient?.input, output: row.billing?.coefficient?.output, base: row.billing?.base_tokens)
+            return Self(raw: row.id, kind: row.kind, unit: row.billing?.unit, input: row.billing?.coefficient?.input, output: row.billing?.coefficient?.output, base: row.billing?.base_tokens, modalities: row.capabilities?.input_modalities ?? row.architecture?.input_modalities, displayName: row.name, scales: row.billing?.scales)
         }
         guard !result.isEmpty else { throw NSError(domain: "AnyModelCatalog", code: 502, userInfo: [NSLocalizedDescriptionKey: "Пустой каталог AnyModel"]) }
         return result
@@ -130,6 +165,8 @@ final class RouterPricingRegistry {
     static let shared = RouterPricingRegistry()
     private let lock = NSLock()
     private var prices: [String: Bool] = [:]
+    private var tokenPrices: [String: [Double]] = [:]
+    private var inputModalities: [String: [String]] = [:]
     private var confirmed = false
     private var variableIDs = Set<String>()
     static func isFree(_ item: [String: Any]) -> Bool {
@@ -143,11 +180,22 @@ final class RouterPricingRegistry {
         }
         lock.lock(); defer { lock.unlock() }
         prices = Dictionary(values, uniquingKeysWith: { $0 && $1 }); confirmed = true
+        tokenPrices = Dictionary(rows.compactMap { row -> (String, [Double])? in
+            guard let id = row["id"] as? String, let p = row["pricing"] as? [String: Any],
+                  let input = p["prompt"].flatMap({ Double(String(describing: $0)) }), let output = p["completion"].flatMap({ Double(String(describing: $0)) }), input.isFinite, output.isFinite, input >= 0, output >= 0 else { return nil }
+            return (id, [input, output])
+        }, uniquingKeysWith: { first, _ in first })
+        inputModalities = Dictionary(rows.compactMap { row -> (String, [String])? in
+            guard let id = row["id"] as? String, let a = row["architecture"] as? [String: Any], let inputs = a["input_modalities"] as? [String] else { return nil }
+            return (id, inputs)
+        }, uniquingKeysWith: { first, _ in first })
         variableIDs = Set(rows.compactMap { row -> String? in
             guard let id = row["id"] as? String else { return nil }
             guard let p = row["pricing"] as? [String: Any], p["prompt"] != nil, p["completion"] != nil, p.values.allSatisfy({ (Double(String(describing: $0)).map { $0.isFinite && $0 >= 0 }) == true }) else { return id }; return nil
         })
     }
+    func rates(_ id: String) -> [Double]? { lock.lock(); defer { lock.unlock() }; return tokenPrices[id] }
+    func vision(_ id: String) -> Bool? { lock.lock(); defer { lock.unlock() }; return inputModalities[id].map { $0.contains("image") } }
     func requiresConsent(_ id: String) -> Bool { lock.lock(); defer { lock.unlock() }; return id == "openrouter/auto" || variableIDs.contains(id) }
     func free(_ id: String) -> Bool? { lock.lock(); defer { lock.unlock() }; return confirmed ? (prices[id] ?? false) : nil }
 }

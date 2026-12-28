@@ -19,6 +19,49 @@ enum MarkdownTextPolicy {
         }.joined(separator: "`")
     }
 
+    static func restoreParsedSpaces(_ parsed: AttributedString, source: String) -> AttributedString {
+        // Repair a missing separator only at a rendered attribute boundary
+        // that is explicitly separated in the normalized source.
+        let regex = try! NSRegularExpression(pattern: #"(?<!\*)(\*\*|__)([^\n]+?)\1(?!\*)"#)
+        var pairs: [(String, String)] = []
+        for (i, segment) in source.components(separatedBy: "`").enumerated() where i.isMultiple(of: 2) {
+            for match in regex.matches(in: segment, range: NSRange(segment.startIndex..., in: segment)) {
+                guard let whole = Range(match.range, in: segment), let body = Range(match.range(at: 2), in: segment) else { continue }
+                let inner = String(segment[body]).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !inner.isEmpty, !inner.contains("["), !inner.contains("\\") else { continue }
+                let before = segment[..<whole.lowerBound].suffix(96), after = segment[whole.upperBound...].prefix(96)
+                if before.last?.isWhitespace == true {
+                    let left = before.reversed().drop(while: { $0.isWhitespace }).prefix(while: { !$0.isWhitespace }).reversed()
+                    let l = String(left.suffix(24)), r = String(inner.prefix(while: { !$0.isWhitespace }).prefix(24))
+                    if !l.isEmpty, !r.isEmpty { pairs.append((l,r)) }
+                }
+                if after.first?.isWhitespace == true {
+                    let l = String(inner.reversed().prefix(while: { !$0.isWhitespace }).reversed().suffix(24))
+                    let r = String(after.drop(while: { $0.isWhitespace }).prefix(while: { !$0.isWhitespace }).prefix(24))
+                    if !l.isEmpty, !r.isEmpty { pairs.append((l,r)) }
+                }
+            }
+        }
+        guard !pairs.isEmpty else { return parsed }
+        let chars = parsed.characters
+        var offsets: [Int] = []
+        for run in parsed.runs.dropFirst() {
+            let index = run.range.lowerBound
+            guard index > chars.startIndex, index < chars.endIndex,
+                  !chars[chars.index(before: index)].isWhitespace, !chars[index].isWhitespace else { continue }
+            let left = String(chars[..<index].suffix(24)), right = String(chars[index...].prefix(24))
+            if pairs.contains(where: { left.hasSuffix($0.0) && right.hasPrefix($0.1) }) {
+                offsets.append(chars.distance(from: chars.startIndex, to: index))
+            }
+        }
+        var fixed = parsed
+        for offset in offsets.reversed() {
+            let index = fixed.characters.index(fixed.startIndex, offsetBy: offset)
+            fixed.replaceSubrange(index..<index, with: AttributedString(" "))
+        }
+        return fixed
+    }
+
     static func prepareMessage(_ input: String) -> String {
         // Keep code fences and their contents intact. Trim emphasis around math as a unit,
         // because the renderer splits formulas from surrounding Markdown.
@@ -60,7 +103,7 @@ enum MarkdownTextPolicy {
             guard !body.isEmpty, !body.contains("https://"), !body.contains("http://") else { continue }
             let before = whole.lowerBound > value.startIndex ? value[value.index(before: whole.lowerBound)] : nil
             let after = whole.upperBound < value.endIndex ? value[whole.upperBound] : nil
-            let left = before.map { $0.isLetter || $0.isNumber || $0 == ":" } ?? false
+            let left = before.map { $0.isLetter || $0.isNumber || [":", "—", "–", ",", ";"].contains($0) } ?? false
             let right = after.map { $0.isLetter || $0.isNumber } ?? false
             value.replaceSubrange(whole, with: (left ? " " : "") + "**" + body + "**" + (right ? " " : ""))
         }
