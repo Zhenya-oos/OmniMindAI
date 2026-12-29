@@ -7,7 +7,10 @@ import AVFoundation
 final class AppViewModel: ObservableObject {
     // MARK: - Чаты и история диалогов
     @Published var sessions: [ChatSession] = []
-    @Published var currentSessionID: UUID = UUID()
+    @Published var currentSessionID: UUID = UUID() {
+        didSet { if oldValue != currentSessionID { pendingAnswerExport = nil } }
+    }
+    @Published var pendingAnswerExport: AnswerExport?
     
     var currentMessages: [ChatMessage] {
         sessions.first(where: { $0.id == currentSessionID })?.messages ?? []
@@ -735,6 +738,7 @@ final class AppViewModel: ObservableObject {
         if cloudPreferences == nil { cloudPreferences = CloudPreferences(values: currentCloudPreferences(), updatedAt: Date()) }
         saveCloudMetadata()
         sessionWriteQueue.sync {} // finish writing previous account before changing its path
+        pendingAnswerExport = nil
         activeAccountID = next
         generatedImage = nil; generatedVideoURL = nil; studioHistorySelection = nil; studioPrompt = ""; studioError = nil; studioResultInfo = nil
         studioHistory = studioStore.load(); recentSearch = nil; lastAPIDiagnostic = nil
@@ -851,6 +855,44 @@ final class AppViewModel: ObservableObject {
         saveSessions()
     }
     
+    func selectAnswerForExport(_ request: AnswerExport, messageID: UUID) async {
+        guard pendingAnswerExport?.id == request.id, request.sessionID == currentSessionID,
+              !isSending, !cloudBusy, let index = request.candidates.firstIndex(of: messageID),
+              let source = currentMessages.first(where: { $0.id == messageID && AnswerExport.canExport($0) }) else {
+            pendingAnswerExport = nil
+            chatAlertMessage = "Сообщение недоступно. Повторите экспорт из нужного чата."
+            return
+        }
+        pendingAnswerExport = nil
+        isSending = true
+        councilStatusText = "📄 Создаём \(request.format.displayName)…"
+        defer { isSending = false; councilStatusText = nil }
+        _ = await makeAnswerFile(source, number: index + 1, format: request.format, sessionID: request.sessionID, answerID: UUID())
+    }
+
+    private func makeAnswerFile(_ source: ChatMessage, number: Int, format: ExportFileFormat,
+                                sessionID: UUID, answerID: UUID) async -> String? {
+        let owner = activeAccountID
+        do {
+            try Task.checkCancellation()
+            let doc = try await DocumentExportService.shared.exportAsync(markdown: source.content, format: format)
+            guard !Task.isCancelled, owner == activeAccountID,
+                  sessions.first(where: { $0.id == sessionID })?.messages.contains(where: { $0.id == source.id }) == true else {
+                try? FileManager.default.removeItem(at: doc.fileURL)
+                return nil
+            }
+            let reply = "Документ \(format.displayName) создан из ответа №\(number)."
+            appendMessage(ChatMessage(id: answerID, role: .assistant, content: reply, generatedDocuments: [doc]), to: sessionID)
+            HapticSoundService.shared.receiveMessage()
+            return reply
+        } catch {
+            if !Task.isCancelled && owner == activeAccountID {
+                appendMessage(ChatMessage(id: answerID, role: .assistant, content: "⚠️ Не удалось создать документ: " + error.localizedDescription), to: sessionID)
+            }
+            return nil
+        }
+    }
+
     // MARK: - Экспорт любого сообщения в .pdf / .docx / .xlsx
     func exportMessage(_ message: ChatMessage, format: ExportFileFormat) async -> GeneratedDocument? {
         let owner = activeAccountID
@@ -860,9 +902,13 @@ final class AppViewModel: ObservableObject {
                 format: format,
                 suggestedTitle: nil
             )
-            if owner == activeAccountID,
-               let sessionIndex = sessions.firstIndex(where: { $0.messages.contains(where: { $0.id == message.id }) }),
-               let messageIndex = sessions[sessionIndex].messages.firstIndex(where: { $0.id == message.id }) {
+            guard owner == activeAccountID, !Task.isCancelled,
+                  let sessionIndex = sessions.firstIndex(where: { $0.id == currentSessionID && $0.messages.contains(where: { $0.id == message.id }) }),
+                  let messageIndex = sessions[sessionIndex].messages.firstIndex(where: { $0.id == message.id }) else {
+                try? FileManager.default.removeItem(at: doc.fileURL)
+                return nil
+            }
+            do {
                 var documents = sessions[sessionIndex].messages[messageIndex].generatedDocuments ?? []
                 documents.append(doc)
                 sessions[sessionIndex].messages[messageIndex].generatedDocuments = documents
@@ -1212,21 +1258,24 @@ final class AppViewModel: ObservableObject {
         await Task.yield()
         guard !Task.isCancelled else { return nil }
 
-        let mediaHistory = sessions.first(where: { $0.id == targetSessionID })?.messages ?? currentMessages
+        guard let mediaHistory = sessions.first(where: { $0.id == targetSessionID })?.messages, mediaHistory.last?.id == userMsg.id else { return nil }
         let previousTurns = mediaHistory.suffix(14).filter { $0.id != userMsg.id }
-        if let format = requestedDocFormat, attachmentsToSend.isEmpty, ChatToolPolicy.previousAnswerExport(text),
-           let source = mediaHistory.last(where: { $0.role == .assistant && ModelCatalogPolicy.contextText($0.content) != nil && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
-            councilStatusText = "📄 Создаём \(format.displayName)…"
-            do {
-                let doc = try await DocumentExportService.shared.exportAsync(markdown: source.content, format: format)
-                try Task.checkCancellation()
-                let reply = "Документ \(format.displayName) создан из предыдущего ответа."
-                appendMessage(ChatMessage(id: answerID, role: .assistant, content: reply, generatedDocuments: [doc]), to: targetSessionID)
-                HapticSoundService.shared.receiveMessage()
-                return reply
-            } catch {
-                if !Task.isCancelled { appendMessage(ChatMessage(id: answerID, role: .assistant, content: "⚠️ Не удалось создать документ: " + error.localizedDescription), to: targetSessionID) }
+        if attachmentsToSend.isEmpty,
+           let format = AnswerExport.format(for: text, explicit: requestedDocFormat, history: Array(mediaHistory.dropLast())) {
+            let answers = mediaHistory.filter(AnswerExport.canExport)
+            switch AnswerExport.match(text, answers: answers) {
+            case .exact(let index):
+                councilStatusText = "📄 Создаём \(format.displayName)…"
+                return await makeAnswerFile(answers[index], number: index + 1, format: format,
+                                            sessionID: targetSessionID, answerID: answerID)
+            case .choose where overrideText == nil && currentSessionID == targetSessionID:
+                pendingAnswerExport = AnswerExport(sessionID: targetSessionID, format: format, candidates: answers.map(\.id))
                 return nil
+            case .choose, .missing:
+                let reply = answers.isEmpty ? "⚠️ В этом чате пока нет текстовых ответов для экспорта." :
+                    "⚠️ Уточните номер ответа от 1 до \(answers.count) или нажмите «Экспорт» под нужным сообщением."
+                appendMessage(ChatMessage(id: answerID, role: .assistant, content: reply), to: targetSessionID)
+                return reply
             }
         }
         let generatedImages = mediaHistory.filter { $0.role == .assistant }.flatMap { $0.attachments ?? [] }.filter { $0.isImage }
