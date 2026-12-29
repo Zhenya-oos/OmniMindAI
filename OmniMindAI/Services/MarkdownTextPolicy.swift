@@ -81,7 +81,7 @@ enum MarkdownTextPolicy {
                         }
                     }
                 }
-                value = replacing(#"(?m)^([ \t]*)[-*+] +"#, in: value, with: "$1• ")
+                value = replacing(#"(?m)^([ \t]*)(?:[*]|[-+](?![ \t]+(?:\d|[a-zA-Z]\s*[=+\-*/])))[ \t]+"#, in: value, with: "$1• ")
                 value = replacing(#"(?m)^([ \t]*)>+[ \t]*"#, in: value, with: "$1│ ")
                 return value
             }.joined(separator: "`")
@@ -107,24 +107,20 @@ enum MarkdownTextPolicy {
             let right = after.map { $0.isLetter || $0.isNumber } ?? false
             value.replaceSubrange(whole, with: (left ? " " : "") + "**" + body + "**" + (right ? " " : ""))
         }
-        // Models sometimes emit a space immediately before a closing emphasis
-        // marker (for example, **2.6σ **), which Foundation leaves unformatted.
+        // A second pass over ** can mistake a closing delimiter before a
+        // period for an opening delimiter and eat the next word boundary.
         value = replacing(
-            #"(\*\*|__)([^\n]*?\S)[ \t]+\1"#,
-            in: value,
-            with: "$1$2$1"
-        )
-        value = replacing(
-            #"(?<!\*)\*([^*\n]*?\S)[ \t]+\*(?!\*)"#,
+            #"(?<![\p{L}\p{N}*])\*(?![\s*])([^*\n]*?[^*\s])[ \t]+\*(?!\*)"#,
             in: value,
             with: "*$1*"
         )
         value = replacing(
-            #"(?<!_)_([^_\n]*?\S)[ \t]+_(?!_)"#,
+            #"(?<![\p{L}\p{N}_])_(?![\s_])([^_\n]*?[^_\s])[ \t]+_(?!_)"#,
             in: value,
             with: "_$1_"
         )
 
+        value = replacing(#"(?<![\p{L}\p{N}_])__(?![\s_])([^_\n]*?[^_\s])[ \t]+__(?!_)"#, in: value, with: "__$1__")
         // A horizontal-rule marker is noisy in the compact chat layout. Keep
         // the section break as a normal line break instead of a visible '---'.
         value = replacing(

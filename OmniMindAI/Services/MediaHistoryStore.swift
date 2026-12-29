@@ -18,10 +18,25 @@ struct MediaHistoryStore: Sendable {
     private var index: URL { root.appendingPathComponent("index.json") }
     func url(for item: StudioHistoryItem) -> URL { root.appendingPathComponent(item.fileName) }
     func load() -> [StudioHistoryItem] {
-        guard let data = try? Data(contentsOf: index), let items = try? JSONDecoder().decode([StudioHistoryItem].self, from: data) else { return [] }
-        return items.filter { FileManager.default.fileExists(atPath: url(for: $0).path) }
+        let fm = FileManager.default
+        if let data = try? Data(contentsOf: index),
+           let items = try? JSONDecoder().decode([StudioHistoryItem].self, from: data) {
+            return items.filter { fm.fileExists(atPath: url(for: $0).path) }
+        }
+        let files = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.creationDateKey])) ?? []
+        return files.compactMap { file -> StudioHistoryItem? in
+            guard ["png", "mp4"].contains(file.pathExtension), let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent) else { return nil }
+            let time = (try? file.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
+            return StudioHistoryItem(id: id, createdAt: time, model: "Восстановлено", isVideo: file.pathExtension == "mp4")
+        }.sorted { $0.createdAt > $1.createdAt }
     }
     private func persist(_ items: [StudioHistoryItem]) throws {
+        if FileManager.default.fileExists(atPath: index.path) {
+            let bytes = try Data(contentsOf: index)
+            if (try? JSONDecoder().decode([StudioHistoryItem].self, from: bytes)) == nil {
+                try bytes.write(to: index.appendingPathExtension("backup-\(UUID().uuidString)"), options: .atomic)
+            }
+        }
         try JSONEncoder().encode(items).write(to: index, options: .atomic)
     }
     func add(model: String, image: Data? = nil, video: URL? = nil) throws -> StudioHistoryItem {
@@ -31,12 +46,12 @@ struct MediaHistoryStore: Sendable {
         var dir = root; var values = URLResourceValues(); values.isExcludedFromBackup = true
         try? dir.setResourceValues(values)
         let item = StudioHistoryItem(id: UUID(), createdAt: Date(), model: model, isVideo: video != nil)
+        let previous = load()
         let target = url(for: item)
         do {
             if let image { try image.write(to: target, options: .atomic) }
             if let video { try FileManager.default.copyItem(at: video, to: target) }
-            // Load before writing the new index; the unindexed target is ignored.
-            try persist([item] + load())
+            try persist([item] + previous)
             return item
         } catch { try? FileManager.default.removeItem(at: target); throw error }
     }

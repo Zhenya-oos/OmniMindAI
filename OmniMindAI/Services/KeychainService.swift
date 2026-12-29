@@ -306,6 +306,9 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
                     parts.append(["type": "image_url", "image_url": ["url": "data:\(attachment.mimeType);base64,\(data)"]])
                 } else if let text = attachment.textContent {
                     parts.append(["type": "text", "text": "\(attachment.fileName):\n\(text)"])
+                } else if attachment.isPDF {
+                    if msg.id == messages.last?.id { throw DocumentInput.problem("Не удалось прочитать PDF. Прикрепите файл повторно.") }
+                    parts.append(["type":"text", "text":"[Текст старого PDF недоступен]"])
                 }
             }
             apiMessages.append(["role": role, "content": parts.count == 1 ? msg.content as Any : parts as Any])

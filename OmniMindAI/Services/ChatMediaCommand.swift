@@ -54,12 +54,17 @@ enum ChatMediaCommand {
         }
         return nil
     }
+    private static func isNonVisualFollowUp(_ t: String) -> Bool {
+        t.range(of: #"(?i)\b(?:посчитай|вычисли|рассчитай|объясни|расскажи|опиши|сравни|доказательств\w*|пример\w*|ссылк\w*|источник\w*|ответ\w*|формул\w*|уравнени\w*|массу|calculate|compute|describe|example|link|source|answer)\b"#, options: .regularExpression) != nil
+    }
     static func contextualVariation(_ text: String, previous: String?) -> String? {
         guard let previous, !previous.isEmpty, !isExplanation(text) else { return nil }
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !isNonVisualFollowUp(t) else { return nil }
         let pattern = #"(?i)^(?:а\s+)?(?:теперь|тогда|now)\s+(?:(?:нарисуй|изобрази|сгенерируй|сделай|покажи|draw|depict|render|show)\s+)?(?:его|её|ее|их|того же|то же|такой же|такую же|him|her|it|the same)\s+(.+)$"#
         let edit = #"(?i)^(?:а\s+)?(?:теперь\s+)?(?:(?:добавь|убери|замени|измени|add|remove|replace)\s+.+|(?:сделай|make)\s+.*(?:фон|цвет|ярче|темнее|светлее|реалистич|стил|ракурс|контраст|background|color|brighter|darker|realistic).*)$"#
-        let matches = t.range(of: pattern, options: .regularExpression) != nil || t.range(of: edit, options: .regularExpression) != nil
+        let cue = t.range(of: #"(?i)\b(?:нарисуй|изобрази|покажи|сгенерируй|фон|стил\w*|ночью|ракурс\w*|draw|depict|render|show|background|style)\b"#, options: .regularExpression) != nil
+        let matches = (cue && t.range(of: pattern, options: .regularExpression) != nil) || t.range(of: edit, options: .regularExpression) != nil
         guard matches, t.range(of: #"(?i)\b(?:код|таблицу|текст|файл|документ|видео|поиск|code|table|text|file|video)\b"#, options: .regularExpression) == nil else { return nil }
         return "Предыдущий сюжет: " + previous + "\nНовый вариант по запросу: " + t
     }
@@ -75,7 +80,7 @@ enum ChatMediaCommand {
         guard !isExplanation(t), t.count <= 2000, t.count >= 5, t.range(of: #"(?i)(?:не (?:надо|нужно|хочу|рисуй|генерируй)|do not|don't)"#, options: .regularExpression) == nil else { return false }
         let visual = t.range(of: #"(?i)картин|изображ|рисун|нарис|иллюстрац|визуализ|фотореал|портрет|\bарт\b|\b(?:image|picture|draw|illustrat|paint|render|poster|portrait)\w*\b"#, options: .regularExpression) != nil
         let intent = t.range(of: #"(?i)хочу|сдела|созда|сгенер|изобраз|нарис|мог|мож|давай|нуж|попроб|\b(?:want|make|create|generate|draw|could|please|render)\w*\b"#, options: .regularExpression) != nil
-        return visual && intent || (previous != nil && t.range(of: #"(?i)^(?:а\s+)?(?:теперь|давай|now)\b"#, options: .regularExpression) != nil)
+        return !isNonVisualFollowUp(t) && (visual && intent || (previous != nil && t.range(of: #"(?i)^(?:а\s+)?(?:теперь|давай|now)\b"#, options: .regularExpression) != nil))
     }
     static func classifiedPrompt(_ raw: String) -> String? {
         struct Decision: Decodable { let action: String; let prompt: String? }

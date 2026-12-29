@@ -79,7 +79,12 @@ final class AnyModelService {
                 if attachment.isImage {
                     if let image = retained[attachment.id] { images.append(image) }
                     else { text += "\n[Изображение не передано]" }
-                } else if let content = attachment.textContent { text += "\nФайл \(attachment.fileName):\n" + String(content.prefix(24000)) }
+                } else if let content = attachment.textContent {
+                    text += "\nФайл \(attachment.fileName):\n" + content
+                } else if attachment.isPDF {
+                    if message.id == messages.last?.id { throw error(422,"Не удалось получить текст PDF. Прикрепите файл повторно.") }
+                    text += "\n[Текст старого PDF недоступен]"
+                }
             }
             let content: Any = images.isEmpty ? (text as Any) : ([AnyModelRequestPolicy.textPart(text)] + images) as Any
             rows.append(["role": message.role == .user ? "user" : "assistant", "content": content])

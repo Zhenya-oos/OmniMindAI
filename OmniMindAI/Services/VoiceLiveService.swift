@@ -37,6 +37,8 @@ final class VoiceLiveService: NSObject, ObservableObject, AVSpeechSynthesizerDel
     private var hasInputTap = false
     private var lastLevelUpdate = Date.distantPast
     private var activeUtterance: AVSpeechUtterance?
+    private var remainingSpeech = ArraySlice<String>()
+    private var speechLanguage = "ru-RU"
     
     private override init() {
         super.init()
@@ -212,10 +214,7 @@ final class VoiceLiveService: NSObject, ObservableObject, AVSpeechSynthesizerDel
         silenceTimerTask?.cancel()
         silenceTimerTask = nil
         
-        if synthesizer.isSpeaking {
-            synthesizer.stopSpeaking(at: .immediate)
-        }
-        
+        stopSpeaking()
         let spokenText = Self.cleanMarkdownForSpeech(rawText)
         guard !spokenText.isEmpty else {
             phase = .idle
@@ -233,22 +232,29 @@ final class VoiceLiveService: NSObject, ObservableObject, AVSpeechSynthesizerDel
             // Продолжаем даже если система не дала сменить категорию
         }
         
-        let detectedLocale = Self.detectSpeechLocale(for: spokenText, fallback: localeIdentifier)
-        let utterance = AVSpeechUtterance(string: spokenText)
-        utterance.voice = AVSpeechSynthesisVoice(language: detectedLocale)
+        speechLanguage = Self.detectSpeechLocale(for: spokenText, fallback: localeIdentifier)
+        remainingSpeech = SpeechChunks.split(spokenText)[...]
+        isSpeaking = true
+        phase = .speaking
+        startSpeakingPulse()
+        speakNextChunk()
+    }
+
+    private func speakNextChunk() {
+        guard let text = remainingSpeech.popFirst() else { return }
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = AVSpeechSynthesisVoice(language: speechLanguage)
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 1.04
         utterance.pitchMultiplier = 1.0
         utterance.preUtteranceDelay = 0.08
         
-        isSpeaking = true
-        phase = .speaking
-        startSpeakingPulse()
         activeUtterance = utterance
         synthesizer.speak(utterance)
     }
     
     func stopSpeaking() {
         activeUtterance = nil
+        remainingSpeech = []
         speechFinishedHandler = nil
         speakingPulseTask?.cancel()
         speakingPulseTask = nil
@@ -270,6 +276,7 @@ final class VoiceLiveService: NSObject, ObservableObject, AVSpeechSynthesizerDel
         speakingPulseTask = nil
         autoSubmitHandler = nil
         activeUtterance = nil
+        remainingSpeech = []
         speechFinishedHandler = nil
         autoSubmitEnabled = false
         
@@ -290,13 +297,17 @@ final class VoiceLiveService: NSObject, ObservableObject, AVSpeechSynthesizerDel
         Task { @MainActor [weak self] in
             guard let self, self.activeUtterance === utterance else { return }
             self.activeUtterance = nil
+            if !self.remainingSpeech.isEmpty {
+                self.speakNextChunk()
+                return
+            }
+            self.remainingSpeech = []
             self.speakingPulseTask?.cancel()
             self.speakingPulseTask = nil
             self.isSpeaking = false
             self.resetWaveLevels()
-            if self.phase == .speaking {
-                self.phase = .idle
-            }
+            if self.phase == .speaking { self.phase = .idle }
+            self.deactivateAudioSessionIfIdle()
             let callback = self.speechFinishedHandler
             self.speechFinishedHandler = nil
             callback?()
@@ -307,6 +318,7 @@ final class VoiceLiveService: NSObject, ObservableObject, AVSpeechSynthesizerDel
         Task { @MainActor [weak self] in
             guard let self, self.activeUtterance === utterance else { return }
             self.activeUtterance = nil
+            self.remainingSpeech = []
             self.speakingPulseTask?.cancel()
             self.speakingPulseTask = nil
             self.isSpeaking = false
@@ -443,6 +455,6 @@ final class VoiceLiveService: NSObject, ObservableObject, AVSpeechSynthesizerDel
         }
         text = text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return String(trimmed.prefix(1200))
+        return trimmed
     }
 }

@@ -37,6 +37,9 @@ enum MathMarkup {
                 var j = start
                 while j < chars.count {
                     if !display && chars[j].isNewline { break }
+                    // A second dollar starting a formula cannot close a price.
+                    if open == "$", chars[j] == "$", !escaped(j), j > start,
+                       chars[start].isNumber && chars[j-1].isWhitespace { j = chars.count; break }
                     if matches(close, at: j), !escaped(j), j > start,
                        (close != "$" || (!chars[j-1].isWhitespace && !matches("$$", at: j) && (j+1 == chars.count || !chars[j+1].isNumber))) { break }
                     j += 1
@@ -54,6 +57,12 @@ enum MathMarkup {
             }
             plain.append(chars[i]); i += 1
         }
-        flush(); return result
+        flush()
+        for i in result.indices where i > 0 {
+            if case .formula(_, false) = result[i-1], case .text(let tail) = result[i] {
+                result[i] = .text(tail.replacingOccurrences(of: #"^[ \t\u00a0]+(?=[,.;:!?)])"#, with: "", options: .regularExpression))
+            }
+        }
+        return result
     }
 }

@@ -52,14 +52,23 @@ final class DocumentExportService {
     // Собираем базовый URI программно, чтобы при копировании кода редакторы никогда не превращали его в Markdown-ссылки
     private static let openXMLRoot = "http" + "://" + "schemas.openxmlformats.org"
     
+    static func hasExportContent(_ reply: String) -> Bool {
+        let t = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, !t.hasPrefix("⚠️"), t != "…", t != "...", t != "Модель вернула пустой ответ." else { return false }
+        if t.count <= 220, !t.contains("\n") {
+            if t.range(of: #"(?i)^(?:готово|done|готов)[.! ]*$|^(?:(?:готово|done)[!. ]+\s*)?(?:файл|документ|file|document)\b.*(?:создан|готов|скачива|created|ready)"#,options:.regularExpression) != nil { return false }
+        }
+        return true
+    }
+
     static func detectRequestedFormat(in prompt: String) -> ExportFileFormat? {
         let lower = prompt.lowercased()
         if ChatToolPolicy.explanationOrNegative(lower) { return nil }
         let actionTriggers = [
             "создай", "сделай", "сгенерируй", "подготовь", "собери", "оформи",
             "перенеси", "перенести", "переноси", "сохранить", "преобразуй", "convert", "put this", "экспорт", "выгрузи", "сохрани", "запиши", "сформируй", "в виде файла",
-            "в формате", "файл", "документ", "таблицу", "отчёт", "отчет",
-            "create", "generate", "export", "make a", "save as", "build a", "презентаци", "presentation"
+            "в формате", "выведи в", "запакуй", "хочу получить файл",
+            "create", "generate", "export", "make a", "save as", "build a", "convert to"
         ]
         guard actionTriggers.contains(where: { lower.contains($0) }) || ChatToolPolicy.previousAnswerExport(lower) else { return nil }
         
@@ -347,6 +356,11 @@ final class DocumentExportService {
         }.joined()
     }
     private func stripProseMarkdown(_ text: String) -> String {
+        if text.contains("\u{60}") {
+            return text.components(separatedBy: "\u{60}").enumerated().map { index, piece in
+                index.isMultiple(of: 2) ? stripProseMarkdown(piece) : piece
+            }.joined()
+        }
         var result = text
         result = result.replacingOccurrences(of: "**", with: "")
         result = result.replacingOccurrences(of: "__", with: "")
@@ -1064,8 +1078,9 @@ final class DocumentExportService {
         var slides: [(String, [String])] = []
         var heading = title
         var lines: [String] = []
+        var headingPending = false
         func flush() {
-            if !lines.isEmpty { slides.append((heading, lines)); lines = [] }
+            if !lines.isEmpty { headingPending = false; slides.append((heading, lines)); lines = [] }
         }
         func add(_ text: String) {
             for line in text.components(separatedBy: .newlines) where !line.isEmpty {
@@ -1081,7 +1096,11 @@ final class DocumentExportService {
         }
         for block in blocks {
             switch block {
-            case .heading(_, let text): flush(); heading = text
+            case .heading(_, let text):
+                if headingPending && lines.isEmpty { slides.append((heading, [])) }
+                flush()
+                heading = text
+                headingPending = true
             case .paragraph(let text): add(text)
             case .bullet(let text): add("• " + text)
             case .code(_, let text): add(text)
@@ -1092,6 +1111,7 @@ final class DocumentExportService {
             }
         }
         flush()
+        if headingPending { slides.append((heading, [])) }
         if slides.isEmpty { slides = [(heading, [title])] }
         var entries: [(path: String, data: Data)] = PptxTemplate.parts.compactMap { name, encoded in
             Data(base64Encoded: encoded).map { (path: name, data: $0) }

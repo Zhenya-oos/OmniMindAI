@@ -26,13 +26,14 @@ final class GoogleLiveService: ObservableObject {
     private var pendingBuffers = 0
     private var playbackID = UUID()
     private var sessionID = UUID()
-    private var resetOnNextInput = false
+    private var transcript = LiveTranscriptBuffer()
+    private var transcriptTimer: Task<Void, Never>?
     private var previewOnly = false
     private var previewCompleted = false
     private let outputFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24000, channels: 1, interleaved: false)!
 
     func start(engine: LiveEngineChoice, key: String, targetLanguage: String, voice: String = "Default", context: String = "", allowInterruption: Bool = true, preview: Bool = false) async {
-        stop(); error = nil; inputText = ""; outputText = ""; resetOnNextInput = false
+        stop(); error = nil; inputText = ""; outputText = ""; transcript = LiveTranscriptBuffer()
         previewOnly = preview; previewCompleted = false; if preview { muted = false }
         guard engine != .classic else { return }
         let apiKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -96,19 +97,27 @@ final class GoogleLiveService: ObservableObject {
             } else { startMicrophone(ws: ws, id: id) }
         }
         if event.interrupted { flushPlayback() }
-        if resetOnNextInput && (!event.input.isEmpty || !event.output.isEmpty) { inputText = ""; outputText = ""; resetOnNextInput = false }
-        if !event.input.isEmpty {
-            inputText = String((inputText + event.input).suffix(12000))
+        if let pair = transcript.accept(input: event.input, output: event.output, ended: event.turnComplete,
+                                        interrupted: event.interrupted, now: ProcessInfo.processInfo.systemUptime),
+           !previewOnly {
+            onTurn?(pair.0, pair.1)
         }
-        if !event.output.isEmpty { outputText = String((outputText + event.output).suffix(12000)) }
+        inputText = transcript.input
+        outputText = transcript.output
+        if !event.input.isEmpty || !event.output.isEmpty || event.interrupted || event.turnComplete {
+            transcriptTimer?.cancel()
+            if !previewOnly && transcript.readyForLateCommit {
+                transcriptTimer = Task { [weak self] in
+                    do { try await Task.sleep(nanoseconds: 850_000_000) } catch { return }
+                    guard let self, self.sessionID == id, let pair = self.transcript.commit() else { return }
+                    self.onTurn?(pair.0, pair.1)
+                }
+            }
+        }
         if !muted && !event.interrupted { for data in event.audio { play(data) } }
         if event.turnComplete && previewOnly {
             previewCompleted = true
             if pendingBuffers == 0 { stop() }; return
-        }
-        if event.turnComplete && !resetOnNextInput {
-            if !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !outputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { onTurn?(inputText, outputText) }
-            resetOnNextInput = true
         }
     }
     private func configureAudio() throws {
@@ -197,6 +206,10 @@ final class GoogleLiveService: ObservableObject {
     private func flushPlayback() { playbackID = UUID(); player?.stop(); pendingBuffers = 0; isPlaying = false }
     private func fail(_ message: String) { stop(); error = message; status = "Соединение прервано" }
     func stop() {
+        transcriptTimer?.cancel()
+        transcriptTimer = nil
+        if !previewOnly, let pair = transcript.commit() { onTurn?(pair.0, pair.1) }
+        transcript = LiveTranscriptBuffer()
         sessionID = UUID(); timeout?.cancel(); timeout = nil; reader?.cancel(); reader = nil; writer?.cancel(); writer = nil
         removeTap(); socket?.cancel(with: .normalClosure, reason: nil); socket = nil
         flushPlayback(); audioEngine?.stop(); audioEngine = nil; player = nil
