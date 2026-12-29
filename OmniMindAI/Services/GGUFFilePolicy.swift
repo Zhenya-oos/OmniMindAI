@@ -3,14 +3,20 @@ import Foundation
 enum GGUFFilePolicy {
     static func isProjector(_ name: String) -> Bool {
         let lower = name.lowercased()
-        return lower.contains("mmproj") || lower.contains("projector")
+        return ["mmproj", "projector", "vision-encoder", "vision_encoder", "clip-model"].contains { lower.contains($0) }
     }
-    static func isGemma3Vision(_ name: String, architecture: String? = nil) -> Bool {
-        let n = name.lowercased().replacingOccurrences(of: "_", with: "-")
-        let gemma3 = architecture?.lowercased() == "gemma3" || n.contains("gemma-3-") || n.contains("gemma3-")
-        // Gemma 3 1B is text-only; 4B is the first tested target. Avoid
-        // 12B/27B on iPhones until the memory path is device-verified.
-        return gemma3 && n.range(of: #"(?:^|[-.])4b(?:[-.]|$)"#, options: .regularExpression) != nil
+    static func isTextCandidate(_ name: String, size: Int64 = 0) -> Bool {
+        name.lowercased().hasSuffix(".gguf") && !isProjector(name)
+            && component(name, size: size) == nil && unsupportedReason(name) == nil
+    }
+    static func isVisionCandidate(_ name: String) -> Bool {
+        guard isProjector(name), name.lowercased().hasSuffix(".gguf") else { return false }
+        let lower = name.lowercased()
+        return !lower.contains("audio") && !lower.contains("speech") && lower.range(of: #"-\d{5}-of-\d{5}\.gguf$"#, options: .regularExpression) == nil
+    }
+    static func visionMemory(model: Int64, projector: Int64, physical: UInt64) -> (required: Double, budget: Double) {
+        let weights = Double(max(0, model)) + Double(max(0, projector))
+        return (weights * 1.15 + 850_000_000, Double(physical) * 0.75)
     }
     static func bonsai2(_ name: String) -> Bool {
         name.lowercased().range(of: #"bonsai[-_ ]?2(?:[-_. ]|$)"#, options: .regularExpression) != nil

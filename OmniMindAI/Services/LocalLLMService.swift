@@ -186,7 +186,10 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
     var visionRuntimeAvailable: Bool { OmniLocalVisionBridge.available() }
     @Published private(set) var projectorRevision = 0
 
-    func projectorFiles() -> [String] { listDownloadedModels().filter { GGUFFilePolicy.isProjector($0) } }
+    func runnableFiles() -> [String] {
+        listDownloadedModels().filter { GGUFFilePolicy.isTextCandidate($0, size: fileSizeBytes(for: $0) ?? 0) }
+    }
+    func projectorFiles() -> [String] { listDownloadedModels().filter(GGUFFilePolicy.isVisionCandidate) }
     func assignedProjector(for model: String) -> String? {
         let mapping = UserDefaults.standard.dictionary(forKey: projectorDefaultsKey) as? [String: String] ?? [:]
         guard let file = mapping[model], isModelDownloaded(file), GGUFFilePolicy.isProjector(file) else { return nil }
@@ -196,6 +199,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         guard !isGenerating, file == nil || (file.map { GGUFFilePolicy.isProjector($0) && isModelDownloaded($0) } == true) else { return }
         var mapping = UserDefaults.standard.dictionary(forKey: projectorDefaultsKey) as? [String: String] ?? [:]
         mapping[model] = file
+        projectorStatus = nil
         UserDefaults.standard.set(mapping, forKey: projectorDefaultsKey)
         projectorRevision += 1
     }
@@ -210,29 +214,56 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         return String(prefix.prefix(100)) + "--" + file.fileName
     }
     @Published private(set) var projectorStatus: String?
+    @Published private(set) var projectorChoices: [HFGGUFFile] = []
+    @Published private(set) var findingProjector = false
+    private var lookupID = UUID()
+
+    private func clearVisionLookup() {
+        lookupID = UUID()
+        findingProjector = false
+        projectorChoices = []
+        projectorStatus = nil
+    }
+
     func autoProjector(for model: String) async {
-        guard downloadPhase == .idle, isModelDownloaded(model), GGUFFilePolicy.isGemma3Vision(model), assignedProjector(for: model) == nil, let repo = repo(for: model) else { return }
-        do {
-            let files = try await HuggingFaceCatalogService.shared.fetchGGUFFiles(repoId: repo).filter { GGUFFilePolicy.isProjector($0.fileName) }
-            guard downloadPhase == .idle, isModelDownloaded(model), assignedProjector(for: model) == nil else { return }
-            guard files.count == 1, let file = files.first else { projectorStatus = "mmproj: выберите совместимый файл вручную (вариантов: \(files.count))."; return }
-            projectorStatus = "mmproj: автоматическое подключение из того же репозитория."
-            downloadProjector(file)
-        } catch { projectorStatus = "mmproj: не удалось получить каталог. Можно подключить вручную." }
-    }
-    func visionMemoryEstimate(model: String, projector: String) -> (required: Double, budget: Double) {
-        let weights = Double((fileSizeBytes(for: model) ?? 0) + (fileSizeBytes(for: projector) ?? 0))
-        return (weights * 1.15 + 850_000_000, Double(ProcessInfo.processInfo.physicalMemory) * 0.75)
-    }
-    private var pendingProjector: (file: String, models: [String])?
-    func downloadProjector(_ file: HFGGUFFile) {
-        guard GGUFFilePolicy.isProjector(file.fileName), downloadPhase == .idle else { return }
-        let name = projectorFilename(for: file)
-        let matches = listDownloadedModels().filter { repo(for: $0) == file.repoId && GGUFFilePolicy.isGemma3Vision($0) }
-        if isModelDownloaded(name) {
-            for model in matches { assignProjector(name, to: model) }; return
+        guard !findingProjector, downloadPhase == .idle, model == loadedModelName, isModelDownloaded(model) else { return }
+        clearVisionLookup()
+        guard let repo = repo(for: model) else {
+            projectorStatus = "Источник модели неизвестен. Скачайте проектор из её репозитория в каталоге Hugging Face или импортируйте его из Файлов и выберите выше."
+            return
         }
-        pendingProjector = (name, matches)
+        let request = lookupID
+        findingProjector = true
+        defer { if request == lookupID { findingProjector = false } }
+        do {
+            let files = try await HuggingFaceCatalogService.shared.fetchGGUFFiles(repoId: repo)
+            guard request == lookupID, loadedModelName == model, repo == self.repo(for: model),
+                  !Task.isCancelled, isModelDownloaded(model), assignedProjector(for: model) == nil else { return }
+            projectorChoices = files.filter { $0.repoId == repo && GGUFFilePolicy.isVisionCandidate($0.fileName) }
+            projectorStatus = projectorChoices.isEmpty
+                ? "В репозитории \(repo) не найдены файлы mmproj. Проверьте страницу модели или импортируйте проектор вручную."
+                : "Варианты из \(repo). Выберите проектор для этой модели. Движок проверит его при первом фото."
+        } catch {
+            if request == lookupID { projectorStatus = "Не удалось открыть каталог Hugging Face. Повторите поиск или импортируйте mmproj вручную." }
+        }
+    }
+
+    func visionMemoryEstimate(model: String, projector: String) -> (required: Double, budget: Double) {
+        GGUFFilePolicy.visionMemory(model: fileSizeBytes(for: model) ?? 0, projector: fileSizeBytes(for: projector) ?? 0,
+                                    physical: ProcessInfo.processInfo.physicalMemory)
+    }
+    private var pendingProjector: (file: String, model: String?, repo: String, bytes: Int64)?
+    func downloadProjector(_ file: HFGGUFFile, for selected: String? = nil) {
+        guard GGUFFilePolicy.isVisionCandidate(file.fileName), downloadPhase == .idle else { return }
+        let name = projectorFilename(for: file)
+        let model = selected ?? loadedModelName
+        let target = model.flatMap { repo(for: $0) == file.repoId && isModelDownloaded($0) ? $0 : nil }
+        if selected != nil && (target == nil || selected != loadedModelName) { return }
+        if isModelDownloaded(name), file.sizeBytes <= 0 || fileSizeBytes(for: name) == file.sizeBytes {
+            if let target { assignProjector(name, to: target) }
+            return
+        }
+        pendingProjector = (name, target, file.repoId, file.sizeBytes)
         downloadModel(fileName: name, downloadURL: file.downloadURL, expectedSizeBytes: file.sizeBytes)
         if downloadPhase == .idle { pendingProjector = nil }
     }
@@ -462,6 +493,12 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
                 return
             }
             
+            if let pending = self.pendingProjector, pending.bytes > 0,
+               (try? FileManager.default.attributesOfItem(atPath: tempCopy.path)[.size] as? NSNumber)?.int64Value != pending.bytes {
+                try? FileManager.default.removeItem(at: tempCopy)
+                self.downloadError = "Размер mmproj не совпадает с каталогом. Повторите загрузку."
+                return
+            }
             guard Self.isValidGGUFFile(at: tempCopy) else {
                 try? FileManager.default.removeItem(at: tempCopy)
                 self.downloadError = "Скачанный файл повреждён или не является моделью GGUF (возможно, репозиторий закрыт или ссылка устарела)."
@@ -474,12 +511,11 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
                 } else {
                     try FileManager.default.moveItem(at: tempCopy, to: destination)
                 }
-                let downloaded = destination.lastPathComponent
-                if self.pendingProjector == nil && GGUFFilePolicy.isGemma3Vision(downloaded) {
-                    Task { @MainActor in await self.autoProjector(for: downloaded) }
-                }
                 if let pending = self.pendingProjector, pending.file == destination.lastPathComponent {
-                    for model in pending.models { self.assignProjector(pending.file, to: model) }
+                    if let model = pending.model, self.isModelDownloaded(model), self.repo(for: model) == pending.repo,
+                       self.assignedProjector(for: model) == nil, !self.isGenerating {
+                        self.assignProjector(pending.file, to: model)
+                    }
                     self.projectorRevision += 1
                 }
             } catch {
@@ -679,7 +715,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
     func autoLoadLastModelIfNeeded() async {
         guard !isModelLoaded, llm == nil, !isLoadingModel, !isGenerating else { return }
         if let saved = UserDefaults.standard.string(forKey: lastModelDefaultsKey),
-           isModelDownloaded(saved) {
+           isModelDownloaded(saved), GGUFFilePolicy.isTextCandidate(saved) {
             try? await loadModel(fileName: saved)
         } else if let firstAvailable = listDownloadedModels().first(where: { GGUFFilePolicy.unsupportedReason($0) == nil && GGUFFilePolicy.component($0, size: fileSizeBytes(for: $0) ?? 0) == nil }) {
             try? await loadModel(fileName: firstAvailable)
@@ -690,6 +726,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         guard !isGenerating else { return }
         llm = nil
         loadedModelName = nil
+        clearVisionLookup()
         loadedModelArchitecture = nil
         activeSystemSignature = nil
         hasRunInferenceInCurrentContext = false
@@ -737,24 +774,24 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         let reference = currentPhotos.last ?? (imageFollowUp ? recentPhotos.first : nil)
         if let reference {
             guard currentPhotos.count <= 1 else { return "Локальный визуальный режим пока принимает одну фотографию за запрос. Отправьте их по очереди." }
-            guard GGUFFilePolicy.isGemma3Vision(activeFileName, architecture: loadedModelArchitecture) else {
-                return "Выбранная модель не поддерживается локальным визуальным движком этой версии. Для фото выберите Gemma 3 4B IT с её mmproj или облачную модель."
-            }
             guard visionRuntimeAvailable else {
                 return "В этой сборке llama.xcframework не содержит libmtmd. Локальный анализ фото недоступен. Изображение не отправлено в облако."
             }
             guard let projector = assignedProjector(for: activeFileName) else {
-                return "Для локального зрения скачайте совместимый mmproj из того же репозитория и привяжите его к Gemma 3 4B в разделе локальных моделей. Изображение не отправлено в облако."
+                return "⚠️ Для этой модели не выбран проектор. Откройте «Локальные модели» → «Локальное зрение / mmproj» → «Найти mmproj». Выберите файл для своей модели и отправьте фото ещё раз."
             }
             guard let encoded = reference.base64Data, let pixels = Data(base64Encoded: encoded), !pixels.isEmpty else {
                 return "Не удалось прочитать данные изображения. Прикрепите его заново."
             }
-            let weights = (fileSizeBytes(for: activeFileName) ?? 0) + (fileSizeBytes(for: projector) ?? 0)
+            guard let weights = fileSizeBytes(for: activeFileName), weights > 0,
+                  let projectorBytes = fileSizeBytes(for: projector), projectorBytes > 0 else {
+                return "⚠️ Не удалось прочитать модель или проектор. Проверьте наличие обоих GGUF."
+            }
             let estimate = visionMemoryEstimate(model: activeFileName, projector: projector)
-            guard weights > 0, estimate.required < estimate.budget else {
+            guard estimate.required < estimate.budget else {
                 return "Недостаточно безопасного запаса ОЗУ для модели и визуального проектора. Выберите более компактную квантизацию."
             }
-            let history = recent.map { "\($0.role == .user ? "Пользователь" : "Омни"): \(String($0.content.prefix(500)))" }.joined(separator: "\n")
+            let history = recent.filter { !$0.content.hasPrefix("⚠️") && !$0.content.hasPrefix("Выбранная модель не поддерживается локальным") }.map { "\($0.role == .user ? "Пользователь" : "Омни"): \(String($0.content.prefix(500)))" }.joined(separator: "\n")
             let prompt = "Ты — Омни в OmniMind AI. Отвечай на языке пользователя. Анализируй переданное изображение, не выдумывай детали.\n\(searchInstruction)\nВопрос: \(lastUserMessage)\n\(String((webContext ?? "").prefix(1800)))\nКонтекст диалога:\n\(String(history.suffix(1600)))"
             return try await generateVision(model: activeFileName, projector: projector, pixels: pixels, prompt: String(prompt.prefix(5000)), onUpdate: onUpdate)
         }
