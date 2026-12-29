@@ -266,6 +266,10 @@ struct ChatView: View {
                 .zIndex(25)
             }
         }
+        .sheet(item: $appState.pendingAnswerExport) { request in
+            AnswerExportPicker(request: request)
+                .environmentObject(appState)
+        }
         // Шторки разделов меню
         .sheet(item: $activeDestination) { dest in
             Group {
@@ -2204,5 +2208,44 @@ struct CodeBlockCardView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .stroke(OmniTheme.subtleBorder, lineWidth: 1)
         )
+    }
+}
+
+
+private struct AnswerExportPicker: View {
+    @EnvironmentObject private var appState: AppViewModel
+    let request: AnswerExport
+    @State private var query = ""
+
+    var body: some View {
+        let allowed = Set(request.candidates)
+        let answers = appState.currentMessages.filter { allowed.contains($0.id) }
+        return NavigationStack {
+            List {
+                ForEach(Array(answers.enumerated()), id: \.element.id) { index, message in
+                    if query.isEmpty || message.content.localizedCaseInsensitiveContains(query) {
+                        Button {
+                            Task { await appState.selectAnswerForExport(request, messageID: message.id) }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Ответ №\(index + 1)  ·  \(message.timestamp.formatted(date: .abbreviated, time: .shortened))")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                Text(String(message.content.prefix(300))).lineLimit(4)
+                                    .multilineTextAlignment(.leading).foregroundStyle(.primary)
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                }
+            }
+            .searchable(text: $query, prompt: "Поиск по тексту ответа")
+            .navigationTitle("Выбрать ответ для \(request.format.shortBadge)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Отмена") { appState.pendingAnswerExport = nil }
+                }
+            }
+        }
     }
 }

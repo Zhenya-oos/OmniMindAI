@@ -243,7 +243,7 @@ struct LocalModelsView: View {
                                     .disabled(isLoadingModel)
                                 }
                                 
-                                if assessment.level == .impossibleRAM, let warn = assessment.warningMessage {
+                                if assessment.level == .impossibleRAM || assessment.level == .unsupported, let warn = assessment.warningMessage {
                                     Text(warn)
                                         .font(.caption2)
                                         .foregroundColor(.red)
@@ -492,7 +492,7 @@ struct LocalModelsView: View {
     }
     
     private func requestDownload(fileName: String, url: String, sizeBytes: Int64, assessment: HardwareFitAssessment) {
-        if assessment.level == .impossibleDisk || assessment.level == .component {
+        if assessment.level == .impossibleDisk || assessment.level == .unsupported || assessment.level == .component {
             statusAlertMessage = assessment.warningMessage
             return
         }
@@ -1119,7 +1119,7 @@ struct HuggingFaceCatalogSheet: View {
             llmService.downloadProjector(file); dismiss(); return
         }
         let assessment = hardware.assess(modelSizeBytes: file.sizeBytes, fileName: file.fileName, checkDisk: true)
-        if assessment.level == .impossibleDisk || assessment.level == .component {
+        if assessment.level == .impossibleDisk || assessment.level == .unsupported || assessment.level == .component {
             alertMessage = assessment.warningMessage
             return
         }
@@ -1173,10 +1173,10 @@ private struct HFFileRow: View {
                     } label: {
                         Image(systemName: "arrow.down.circle.fill")
                             .font(.title3)
-                            .foregroundColor(assessment.level == .impossibleDisk || (assessment.level == .component && !GGUFFilePolicy.isProjector(file.fileName)) || isAnyDownloading ? .gray : OmniTheme.neonCyan)
+                            .foregroundColor(assessment.level == .impossibleDisk || assessment.level == .unsupported || (assessment.level == .component && !GGUFFilePolicy.isProjector(file.fileName)) || isAnyDownloading ? .gray : OmniTheme.neonCyan)
                     }
                     .buttonStyle(.plain)
-                    .disabled(isAnyDownloading || assessment.level == .impossibleDisk || (assessment.level == .component && !GGUFFilePolicy.isProjector(file.fileName)))
+                    .disabled(isAnyDownloading || assessment.level == .impossibleDisk || assessment.level == .unsupported || (assessment.level == .component && !GGUFFilePolicy.isProjector(file.fileName)))
                 }
             }
             
