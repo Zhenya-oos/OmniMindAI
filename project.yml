@@ -7,8 +7,7 @@ options:
 
 packages:
   LLM:
-    url: https://github.com/eastriverlee/LLM.swift.git
-    branch: main
+    path: Vendor/LLM
   SwiftMath:
     url: https://github.com/mgriebling/SwiftMath.git
     exactVersion: 1.8.1
@@ -34,7 +33,7 @@ targets:
         CLANG_CXX_LANGUAGE_STANDARD: "c++17"
         CLANG_ENABLE_OBJC_ARC: YES
         MARKETING_VERSION: "3.9.0"
-        CURRENT_PROJECT_VERSION: "19"
+        CURRENT_PROJECT_VERSION: "20"
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: OmniMindAI/Resources/Info.plist
         CODE_SIGN_IDENTITY: ""
