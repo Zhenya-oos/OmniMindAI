@@ -35,6 +35,8 @@ workflows:
           bash Tests/Update39RC3/run.sh
           bash Tests/Update39RC4/run.sh
           bash Tests/Update39RC5/run.sh
+          bash Tests/CloudSync/run.sh
+          bash Tests/Update39RC7/run.sh
 
       - name: Generate project.yml & Xcode Project
         script: |
@@ -71,7 +73,7 @@ workflows:
                   CLANG_CXX_LANGUAGE_STANDARD: "c++17"
                   CLANG_ENABLE_OBJC_ARC: YES
                   MARKETING_VERSION: "3.9.0"
-                  CURRENT_PROJECT_VERSION: "21"
+                  CURRENT_PROJECT_VERSION: "22"
                   INFOPLIST_FILE: OmniMindAI/Resources/Info.plist
                   GENERATE_INFOPLIST_FILE: NO
                   ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
