@@ -8,7 +8,34 @@ final class AppViewModel: ObservableObject {
     // MARK: - Чаты и история диалогов
     @Published var sessions: [ChatSession] = []
     @Published var currentSessionID: UUID = UUID() {
-        didSet { if oldValue != currentSessionID { pendingAnswerExport = nil } }
+        didSet {
+            guard oldValue != currentSessionID else { return }
+            pendingAnswerExport = nil
+            if sessions.contains(where: { $0.id == oldValue }), !inputText.isEmpty || !pendingAttachments.isEmpty {
+                drafts[oldValue] = (inputText, pendingAttachments)
+            } else { drafts[oldValue] = nil }
+            let draft = drafts.removeValue(forKey: currentSessionID)
+            inputText = draft?.0 ?? ""
+            pendingAttachments = draft?.1 ?? []
+            resolveImageRequest(false)
+        }
+    }
+    private var drafts: [UUID: (String, [ChatAttachment])] = [:]
+    private var blockedHistory: URL?
+    @Published var imageRequestSummary: String?
+    private var imageDecision: CheckedContinuation<Bool,Never>?
+    func resolveImageRequest(_ approved: Bool) {
+        let continuation = imageDecision
+        imageDecision = nil
+        imageRequestSummary = nil
+        continuation?.resume(returning: approved)
+    }
+    private func confirmImage(_ label: String) async -> Bool {
+        guard !Task.isCancelled, imageDecision == nil else { return false }
+        return await withCheckedContinuation { decision in
+            imageDecision = decision
+            imageRequestSummary = label
+        }
     }
     @Published var pendingAnswerExport: AnswerExport?
     
@@ -72,12 +99,14 @@ final class AppViewModel: ObservableObject {
 
     func cancelGeneration() {
         sendTask?.cancel()
+        resolveImageRequest(false)
         currentSearchTask?.cancel()
         LocalLLMService.shared.stopGeneration()
     }
     @Published var sendingElapsedSeconds: Int = 0
     @Published var councilStatusText: String? = nil
     @Published var pendingAttachments: [ChatAttachment] = []
+    @Published private(set) var importingFiles = 0
     @Published var chatAlertMessage: String? = nil
     // In-memory diagnostics only: no prompt, API key, URL, or raw provider response.
     @Published private(set) var lastAPIDiagnostic: String? = nil
@@ -627,56 +656,91 @@ final class AppViewModel: ObservableObject {
 
     // MARK: - Управление историей чатов
     func loadSessions() {
-        let fileExists = FileManager.default.fileExists(atPath: sessionsFileURL.path)
-        if fileExists, let data = try? Data(contentsOf: sessionsFileURL) {
-            if let decoded = try? JSONDecoder().decode([ChatSession].self, from: data), !decoded.isEmpty {
-                sessions = decoded.sorted(by: { $0.updatedAt > $1.updatedAt })
-                currentSessionID = sessions[0].id
+        let url = sessionsFileURL
+        blockedHistory = nil
+        do {
+            let bytes = try Data(contentsOf: url)
+            let chats = try JSONDecoder().decode([ChatSession].self, from: bytes)
+            if let newest = chats.max(by: { $0.updatedAt < $1.updatedAt }) {
+                sessions = chats.sorted(by: { $0.updatedAt > $1.updatedAt })
+                currentSessionID = newest.id
                 return
-            } else if !data.isEmpty {
-                let backupName = "omnimind_sessions_backup_\(Int(Date().timeIntervalSince1970)).json"
-                let backupURL = sessionsFileURL.deletingLastPathComponent().appendingPathComponent(backupName)
-                try? FileManager.default.copyItem(at: sessionsFileURL, to: backupURL)
+            }
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            // First launch or a new account.
+        } catch {
+            blockedHistory = url
+            let backup = url.appendingPathExtension("backup")
+            if !FileManager.default.fileExists(atPath: backup.path) {
+                try? FileManager.default.copyItem(at: url, to: backup)
+            }
+            recoverySuffix = "recovery"
+            let recovery = url.appendingPathExtension(recoverySuffix)
+            chatAlertMessage = "Не удалось открыть историю. Исходный файл сохранён. Новые чаты хранятся отдельно, синхронизация приостановлена."
+            if FileManager.default.fileExists(atPath: recovery.path) {
+                do {
+                    let recovered = try JSONDecoder().decode([ChatSession].self, from: Data(contentsOf: recovery))
+                    if let newest = recovered.max(by: { $0.updatedAt < $1.updatedAt }) {
+                        sessions = recovered.sorted(by: { $0.updatedAt > $1.updatedAt })
+                        currentSessionID = newest.id
+                        return
+                    }
+                } catch {
+                    // Preserve both damaged files before starting a fresh recovery history.
+                    do {
+                        try FileManager.default.moveItem(at: recovery, to: recovery.appendingPathExtension("backup-" + UUID().uuidString))
+                    } catch {
+                        recoverySuffix = "recovery-" + UUID().uuidString
+                        chatAlertMessage = "Оба файла истории недоступны. Новые сообщения сохраняются в отдельный файл. Проверьте доступ к памяти устройства."
+                    }
+                }
             }
         }
-        
         let initial = ChatSession(title: "Новый диалог")
         sessions = [initial]
         currentSessionID = initial.id
-        saveSessions()
+        if blockedHistory == nil { saveSessions() }
     }
-    
+
+    private var recoverySuffix = "recovery"
     private let sessionWriteQueue = DispatchQueue(label: "omnimind.sessions.write", qos: .utility)
 
     func saveSessions() {
         cloudGeneration += 1
         let snapshot = sessions
-        let targetURL = sessionsFileURL
-        sessionWriteQueue.async {
-            if let data = try? JSONEncoder().encode(snapshot) {
-                try? data.write(to: targetURL, options: .atomic)
+        let original = sessionsFileURL
+        let targetURL = blockedHistory == original ? original.appendingPathExtension(recoverySuffix) : original
+        sessionWriteQueue.async { [weak self] in
+            do {
+                let data = try JSONEncoder().encode(snapshot)
+                try data.write(to: targetURL, options: .atomic)
+            } catch {
+                Task { @MainActor [weak self] in
+                    guard let self, self.sessionsFileURL == original else { return }
+                    self.chatAlertMessage = "Не удалось записать историю. Проверьте свободное место перед закрытием приложения."
+                }
             }
         }
     }
-    
+
     func createNewChat() {
-        if let current = sessions.first(where: { $0.id == currentSessionID }), current.messages.isEmpty {
-            pendingAttachments.removeAll()
+        if let current = sessions.first(where: { $0.id == currentSessionID }), current.messages.isEmpty,
+           pendingAttachments.isEmpty && inputText.isEmpty {
             return
         }
         let newSession = ChatSession(title: "Новый диалог")
         sessions.insert(newSession, at: 0)
         currentSessionID = newSession.id
-        pendingAttachments.removeAll()
         saveSessions()
     }
     
     func selectChat(_ session: ChatSession) {
         currentSessionID = session.id
-        pendingAttachments.removeAll()
     }
     
     func deleteChat(_ session: ChatSession) {
+        if streamingSessionID == session.id { cancelGeneration() }
+        drafts[session.id] = nil
         deletedChats[session.id] = Date()
         saveCloudMetadata()
         sessions.removeAll { $0.id == session.id }
@@ -739,6 +803,10 @@ final class AppViewModel: ObservableObject {
         saveCloudMetadata()
         sessionWriteQueue.sync {} // finish writing previous account before changing its path
         pendingAnswerExport = nil
+        drafts.removeAll()
+        inputText = ""
+        pendingAttachments.removeAll()
+        blockedHistory = nil
         activeAccountID = next
         generatedImage = nil; generatedVideoURL = nil; studioHistorySelection = nil; studioPrompt = ""; studioError = nil; studioResultInfo = nil
         studioHistory = studioStore.load(); recentSearch = nil; lastAPIDiagnostic = nil
@@ -776,6 +844,10 @@ final class AppViewModel: ObservableObject {
     }
     private func startCloudLoop() {
         cloudLoop?.cancel()
+        guard blockedHistory == nil else {
+            cloudStatus = "Синхронизация приостановлена до восстановления истории"
+            return
+        }
         guard cloudEnabled else { cloudStatus = activeAccountID == nil ? "Гостевой режим" : "Ожидается смена пароля"; return }
         cloudStatus = "Ожидание синхронизации"
         cloudLoop = Task { [weak self] in
@@ -786,7 +858,7 @@ final class AppViewModel: ObservableObject {
         }
     }
     func syncCloudNow() async {
-        guard cloudEnabled, !cloudSyncRunning, !isSending, let owner = activeAccountID else { return }
+        guard blockedHistory == nil, cloudEnabled, !cloudSyncRunning, !isSending, let owner = activeAccountID else { return }
         cloudSyncRunning = true
         cloudStatus = "Синхронизация…"
         defer { cloudSyncRunning = false }
@@ -815,6 +887,7 @@ final class AppViewModel: ObservableObject {
                 var nextSessions = merged.sessions + empty
                 if nextSessions.isEmpty { nextSessions = [ChatSession(title: "Новый диалог")] }
                 if nextSessions != sessions {
+                    drafts = drafts.filter { id, _ in nextSessions.contains { $0.id == id } }
                     sessions = nextSessions
                     if !sessions.contains(where: { $0.id == currentSessionID }) { currentSessionID = sessions[0].id }
                     saveSessions()
@@ -953,51 +1026,54 @@ final class AppViewModel: ObservableObject {
         }
     }
     
-    func addFileAttachment(url: URL) {
-        let secured = url.startAccessingSecurityScopedResource()
-        defer {
-            if secured { url.stopAccessingSecurityScopedResource() }
-        }
-        
-        if let attrs = try? url.resourceValues(forKeys: [.fileSizeKey]),
-           let fileSize = attrs.fileSize, fileSize > 15 * 1024 * 1024 {
-            chatAlertMessage = "Файл «\(url.lastPathComponent)» слишком большой для чата (лимит 15 МБ)."
+    func addFileAttachment(url: URL) async {
+        let origin = currentSessionID
+        importingFiles += 1
+        defer { importingFiles -= 1 }
+        let data: Data
+        do {
+            data = try await Task.detached(priority: .userInitiated) { () throws -> Data in
+                let secured = url.startAccessingSecurityScopedResource()
+                defer { if secured { url.stopAccessingSecurityScopedResource() } }
+                let limit = 15 * 1024 * 1024
+                let handle = try FileHandle(forReadingFrom: url)
+                defer { try? handle.close() }
+                var bytes = Data()
+                while let chunk = try handle.read(upToCount: min(262144, limit + 1 - bytes.count)), !chunk.isEmpty {
+                    bytes.append(chunk)
+                    if bytes.count > limit { throw DocumentInput.problem("Размер файла превышает 15 МБ.") }
+                }
+                return bytes
+            }.value
+        } catch {
+            if origin == currentSessionID { chatAlertMessage = "«\(url.lastPathComponent)». " + error.localizedDescription }
             return
         }
-        
-        guard let data = try? Data(contentsOf: url) else {
-            chatAlertMessage = "Не удалось прочитать файл «\(url.lastPathComponent)»."
-            return
-        }
-        
+        guard origin == currentSessionID else { return }
         let fileName = url.lastPathComponent
         let ext = url.pathExtension.lowercased()
         
-        if ext == "pdf" {
-            let attachment = ChatAttachment(
-                fileName: fileName,
-                mimeType: "application/pdf",
-                base64Data: data.base64EncodedString(),
-                textContent: nil
-            )
-            pendingAttachments.append(attachment)
-            HapticSoundService.shared.select()
-        } else if ["jpg", "jpeg", "png", "webp", "heic"].contains(ext) {
+        if ["jpg", "jpeg", "png", "webp", "heic"].contains(ext) {
             addImageAttachment(data: data)
-        } else {
-            let text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
-            let trimmedText = String(text.prefix(120_000))
-            let attachment = ChatAttachment(
-                fileName: fileName,
-                mimeType: "text/plain",
-                base64Data: nil,
-                textContent: trimmedText
-            )
-            pendingAttachments.append(attachment)
+            return
+        }
+        do {
+            let item = try await Task.detached(priority: .userInitiated) { () throws -> ChatAttachment in
+                if ext == "pdf" {
+                    return ChatAttachment(fileName: fileName, mimeType: "application/pdf",
+                                          base64Data: data.base64EncodedString(), textContent: DocumentInput.pdfText(data))
+                }
+                let text = try DocumentInput.text(data, ext: ext)
+                return ChatAttachment(fileName: fileName, mimeType: "text/plain", base64Data: nil, textContent: text)
+            }.value
+            guard origin == currentSessionID else { return }
+            pendingAttachments.append(item)
             HapticSoundService.shared.select()
+        } catch {
+            if origin == currentSessionID { chatAlertMessage = "«\(fileName)». " + error.localizedDescription }
         }
     }
-    
+
     func removeAttachment(_ attachment: ChatAttachment) {
         pendingAttachments.removeAll { $0.id == attachment.id }
     }
@@ -1032,7 +1108,7 @@ final class AppViewModel: ObservableObject {
             return (nil, nil, "Не задан ключ Tavily в настройках.")
         }
         let contextualQuery = buildContextualSearchQuery(currentQuery: query, history: history)
-        let session = currentSessionID
+        let session = streamingSessionID ?? currentSessionID
         let cacheQuery = SearchQueryPolicy.dated(contextualQuery)
         if let cached = recentSearch, cached.session == session, cached.query == cacheQuery, cached.depth == depth, Date().timeIntervalSince(cached.time) < 60, !query.lowercased().contains("заново"), !query.lowercased().contains("again"), !query.lowercased().contains("проверь"), !query.lowercased().contains("перепроверь") {
             return (cached.context, cached.sources, nil)
@@ -1085,6 +1161,7 @@ final class AppViewModel: ObservableObject {
         roleInstruction: String,
         onUpdate: (@MainActor (String) -> Void)? = nil
     ) async throws -> (text: String, actualModelUsed: String) {
+        try Task.checkCancellation()
         guard ModelCatalogPolicy.isChat(openRouterModel) else {
             throw NSError(domain: "HTTP", code: 400, userInfo: [NSLocalizedDescriptionKey: "В консилиуме выберите разговорную модель."])
         }
@@ -1157,7 +1234,11 @@ final class AppViewModel: ObservableObject {
     
     private func buildRequestedDocumentsIfNeeded(from reply: String, requestedFormat: ExportFileFormat?) async -> [GeneratedDocument]? {
         guard let format = requestedFormat else { return nil }
-        guard let doc = try? await DocumentExportService.shared.exportAsync(markdown: reply, format: format, suggestedTitle: nil) else {
+        guard DocumentExportService.hasExportContent(reply) else {
+            chatAlertMessage = "Модель не вернула содержимое документа. Файл не создан."
+            return nil
+        }
+        guard let doc = try? await DocumentExportService.shared.exportAsync(markdown: reply, format: format, suggestedTitle: nil), doc.fileExists, doc.sizeBytes > 0 else {
             chatAlertMessage = "Не удалось создать файл \(format.shortBadge). Текст ответа сохранён."
             return nil
         }
@@ -1199,10 +1280,18 @@ final class AppViewModel: ObservableObject {
         let rawInput = overrideText ?? inputText
         let text = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachmentsToSend = overrideText == nil ? pendingAttachments : []
+        guard overrideText != nil || importingFiles == 0 else { return nil }
         guard !text.isEmpty || !attachmentsToSend.isEmpty else { return nil }
         guard !isSending, !cloudBusy else { return nil }
         
         let targetSessionID = currentSessionID
+        let requestedMode = selectedMode
+        let route = selectedTextModel
+        let nativePDF = requestedMode == .cloud && !isRouterModel(route) && !AnyModelCatalog.isTextRoute(route)
+        if !nativePDF, let unreadable = attachmentsToSend.first(where: { $0.isPDF && ($0.textContent ?? "").isEmpty }) {
+            chatAlertMessage = "Не удалось извлечь текст из «\(unreadable.fileName)». Выберите Gemini с поддержкой PDF или распознайте текст скана."
+            return nil
+        }
         let requestedDocFormat = DocumentExportService.detectRequestedFormat(in: text)
         
         if overrideText == nil {
@@ -1291,7 +1380,7 @@ final class AppViewModel: ObservableObject {
         let pendingImagePrompt = ChatMediaCommand.pendingPrompt(imageTurns)
         let previousImage = previousTurns.last?.imageGenerationPrompt ?? ChatMediaCommand.recentSuccessfulPrompt(imageTurns)
         var resolvedImagePrompt = wantsEdit ? text : (ChatMediaCommand.contextualVariation(text, previous: pendingImagePrompt ?? previousImage) ?? ChatMediaCommand.imagePrompt(text, pending: pendingImagePrompt ?? previousImage))
-        if resolvedImagePrompt == nil, requestedDocFormat == nil, attachmentsToSend.isEmpty, selectedMode != .local,
+        if resolvedImagePrompt == nil, requestedDocFormat == nil, attachmentsToSend.isEmpty, requestedMode != .local,
            ChatMediaCommand.shouldClassify(text, previous: previousImage ?? pendingImagePrompt) {
             // No hidden paid classifier requests; only an explicitly free route may resolve ambiguity.
             let context = previousImage ?? pendingImagePrompt
@@ -1316,8 +1405,20 @@ final class AppViewModel: ObservableObject {
         if Task.isCancelled { return nil }
         if let prompt = resolvedImagePrompt, (attachmentsToSend.isEmpty || wantsEdit), requestedDocFormat == nil {
             let imageModel = selectedImageModel
+            guard requestedMode != .local, overrideText == nil, currentSessionID == targetSessionID else {
+                let hint = "Для создания или редактирования изображения отправьте запрос в облачном текстовом чате."
+                appendMessage(ChatMessage(id: answerID, role: .assistant, content: "⚠️ " + hint), to: targetSessionID)
+                return hint
+            }
+            let title = AnyModelCatalog.title(imageModel) ?? imageModel
+            let action = wantsEdit ? "Редактировать изображение" : "Создать изображение"
+            guard await confirmImage("\(action) · \(title)\n\(String(prompt.prefix(180)))\nВозможна оплата по тарифу модели."),
+                  !Task.isCancelled, currentSessionID == targetSessionID, selectedImageModel == imageModel else {
+                if !Task.isCancelled { appendMessage(ChatMessage(id: answerID, role: .assistant, content: "⚠️ Генерация изображения отменена до отправки."), to: targetSessionID) }
+                return nil
+            }
             do {
-                guard selectedMode != .local else { throw NSError(domain: "Media", code: 1, userInfo: [NSLocalizedDescriptionKey: "Для облачной генерации изображений переключитесь в облачный режим."]) }
+                guard requestedMode != .local else { throw NSError(domain: "Media", code: 1, userInfo: [NSLocalizedDescriptionKey: "Для облачной генерации изображений переключитесь в облачный режим."]) }
                 guard !isGeneratingMedia else { throw NSError(domain: "Media", code: 2, userInfo: [NSLocalizedDescriptionKey: "Дождитесь завершения генерации в медиастудии."]) }
                 isGeneratingMedia = true
                 defer { isGeneratingMedia = false; studioStatus = "" }
@@ -1338,7 +1439,8 @@ final class AppViewModel: ObservableObject {
                 return nil
             }
         }
-        let historyForContext = (sessions.first(where: { $0.id == targetSessionID })?.messages ?? currentMessages).compactMap { message -> ChatMessage? in
+        guard !Task.isCancelled, let targetHistory = sessions.first(where: { $0.id == targetSessionID })?.messages else { return nil }
+        let historyForContext = targetHistory.compactMap { message -> ChatMessage? in
             guard message.role == .assistant else { return message }
             guard let content = ModelCatalogPolicy.contextText(message.content) else { return nil }
             var copy = message
@@ -1354,7 +1456,7 @@ final class AppViewModel: ObservableObject {
             && !text.isEmpty
             && !TavilyService.shared.shouldSkipSearch(for: buildContextualSearchQuery(currentQuery: text, history: historyForContext))
         
-        switch selectedMode {
+        switch requestedMode {
         case .local:
             do {
                 if shouldSearchNow {
@@ -1371,34 +1473,22 @@ final class AppViewModel: ObservableObject {
                     councilStatusText = requestedDocFormat != nil ? "📄 Подготовка документа локально..." : "🧠 Локальная модель генерирует ответ..."
                 }
                 
-                var combinedWebAndFilesContext = search.context ?? ""
-                let textAttachments = attachmentsToSend.compactMap { att -> String? in
-                    guard let txt = att.textContent, !txt.isEmpty else { return nil }
-                    return "Содержимое файла «\(att.fileName)»:\n\(String(txt.prefix(1500)))"
+                let documents = attachmentsToSend.compactMap { attachment -> String? in
+                    guard let text = attachment.textContent else { return nil }
+                    return "Файл «\(attachment.fileName)»\n\(text)"
                 }
-                if !textAttachments.isEmpty {
-                    let filesBlock = textAttachments.joined(separator: "\n\n")
-                    combinedWebAndFilesContext = combinedWebAndFilesContext.isEmpty
-                        ? filesBlock
-                        : "\(combinedWebAndFilesContext)\n\n\(filesBlock)"
-                }
-                if let format = requestedDocFormat {
-                    let hint = DocumentExportService.systemPromptHint(for: format)
-                    combinedWebAndFilesContext = combinedWebAndFilesContext.isEmpty
-                        ? hint
-                        : "\(combinedWebAndFilesContext)\n\n\(hint)"
-                }
-                
                 let reply = try await LocalLLMService.shared.generateResponse(
                     messages: historyForContext,
                     userProfile: userProfile,
-                    webContext: combinedWebAndFilesContext.isEmpty ? nil : combinedWebAndFilesContext,
+                    webContext: search.context,
+                    documents: documents, documentHint: docHint,
                     searchInstruction: AssistantContext.searchStatus(hasResults: search.context != nil, attempted: shouldSearchNow),
                     onUpdate: onUpdate
                 )
                 try Task.checkCancellation()
                 let activeLocalModel = LocalLLMService.shared.loadedModelName ?? "Локальный ИИ"
                 let generatedDocs = await buildRequestedDocumentsIfNeeded(from: reply, requestedFormat: requestedDocFormat)
+                try Task.checkCancellation()
                 
                 appendMessage(ChatMessage(
                     id: answerID, role: .assistant,
@@ -1424,7 +1514,7 @@ final class AppViewModel: ObservableObject {
             }
             
         case .cloud:
-            let chosenModel = selectedTextModel
+            let chosenModel = route
             do {
                 guard isChatModelAvailable(chosenModel) else {
                     throw NSError(domain: "HTTP", code: 404, userInfo: [NSLocalizedDescriptionKey: "Модель недоступна. Выберите другую."])
@@ -1474,31 +1564,34 @@ final class AppViewModel: ObservableObject {
                 try Task.checkCancellation()
                 // Собираем офисные файлы, если модель вызвала Function Calling (create_office_file)
                 var generatedDocs: [GeneratedDocument] = []
+                var failures: [String] = []
                 for req in geminiResult.fileRequests {
-                    if let doc = try? await DocumentExportService.shared.exportAsync(
-                        markdown: req.markdownContent,
-                        format: req.format,
-                        suggestedTitle: req.title
-                    ) {
+                    try Task.checkCancellation()
+                    do {
+                        let doc = try await DocumentExportService.shared.exportAsync(markdown: req.markdownContent,
+                            format: req.format, suggestedTitle: req.title)
+                        guard doc.fileExists && doc.sizeBytes > 0 else { throw CocoaError(.fileWriteUnknown) }
                         generatedDocs.append(doc)
+                    } catch {
+                        failures.append("Не удалось сохранить «\(req.title)». Содержимое документа сохранено ниже.\n\n\(req.markdownContent)")
                     }
                 }
-                
-                // Фолбэк: если модель не вызвала tool, но пользователь просил файл — компилируем из ответа
-                if generatedDocs.isEmpty,
+                if geminiResult.fileRequests.isEmpty,
                    let fallbackDocs = await buildRequestedDocumentsIfNeeded(from: geminiResult.text, requestedFormat: requestedDocFormat) {
                     generatedDocs = fallbackDocs
                 }
-                
+                try Task.checkCancellation()
+                let resultText = failures.isEmpty ? geminiResult.text :
+                    "Успешно создано файлов: \(generatedDocs.count) из \(geminiResult.fileRequests.count).\n\n" + failures.joined(separator: "\n\n")
                 appendMessage(ChatMessage(
                     id: answerID, role: .assistant,
-                    content: geminiResult.text + searchNotice(search.failedReason),
+                    content: resultText + searchNotice(search.failedReason),
                     agentName: actualModel,
                     sources: citedSources(search.sources, in: geminiResult.text),
                     generatedDocuments: generatedDocs.isEmpty ? nil : generatedDocs
                 ), to: targetSessionID)
                 HapticSoundService.shared.receiveMessage()
-                return geminiResult.text
+                return resultText
             } catch is CancellationError {
                 if !latestStreamingSnapshot.isEmpty { appendMessage(ChatMessage(id: answerID, role: .assistant, content: latestStreamingSnapshot + "\n\n⚠️ Генерация остановлена."), to: targetSessionID) }
                 return nil
@@ -1536,10 +1629,10 @@ final class AppViewModel: ObservableObject {
                         searchContextBlock = "\n\nАктуальные результаты поиска в интернете (используй только если релевантны):\n\(ctx)"
                         let count = search.sources?.count ?? 0
                         councilStatusText = "📨 Найдено \(count) источн. → Передача данных Архитектору..."
-                        try? await Task.sleep(nanoseconds: 350_000_000)
+                        try Task.checkCancellation()
                     } else if search.failedReason != nil {
                         councilStatusText = "⚠️ Поиск Tavily недоступен → Передача задачи Архитектору..."
-                        try? await Task.sleep(nanoseconds: 350_000_000)
+                        try Task.checkCancellation()
                     }
                 }
                 
