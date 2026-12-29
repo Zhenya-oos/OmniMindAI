@@ -9,7 +9,7 @@ assert 'Для фото выберите визуальный маршрут' no
 assert 'currentHasImage ||' in anyservice
 assert 'visionCandidates' not in (r/'Services/AnyModelCatalog.swift').read_text()
 assert '"перенеси", "перенести"' in (r/'Services/DocumentExportService.swift').read_text()
-assert vm.index('ChatToolPolicy.previousAnswerExport(text)') < vm.index('let historyForContext =')
+assert vm.index('AnswerExport.format(for: text, explicit: requestedDocFormat') < vm.index('let historyForContext =')
 assert 'exportAsync(markdown: source.content, format: format)' in vm
 assert 'reference: editReference' in vm and '"images/edits"' in anyservice
 assert 'MediaGenerationPolicy.editBody' in anyservice
@@ -20,6 +20,6 @@ assert 'restoreParsedSpaces(attributed, source: processedLines)' in chat
 assert 'isPrimaryCandidate' in (r/'Services/TavilyService.swift').read_text()
 assert 'videoEnabled = false' in (r/'Services/MediaGenerationPolicy.swift').read_text()
 for file in ['project.yml','.github/workflows/build-ipa.yml','codemagic.yaml']:
-    assert 'CURRENT_PROJECT_VERSION: "19"' in Path(file).read_text()
-assert '<key>CFBundleVersion</key>\n\t<string>19</string>' in (r/'Resources/Info.plist').read_text()
+    assert 'CURRENT_PROJECT_VERSION: "20"' in Path(file).read_text()
+assert '<key>CFBundleVersion</key>\n\t<string>20</string>' in (r/'Resources/Info.plist').read_text()
 print('RC4 integration: 16 static checks passed')
