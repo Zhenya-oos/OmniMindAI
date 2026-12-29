@@ -20,8 +20,8 @@ assert 'restoreParsedSpaces(attributed, source: processedLines)' in chat
 assert 'isPrimaryCandidate' in (r/'Services/TavilyService.swift').read_text()
 assert 'videoEnabled = false' in (r/'Services/MediaGenerationPolicy.swift').read_text()
 for file in ['project.yml','.github/workflows/build-ipa.yml','codemagic.yaml']:
-    assert 'CURRENT_PROJECT_VERSION: "21"' in Path(file).read_text()
-assert '<key>CFBundleVersion</key>\n\t<string>21</string>' in (r/'Resources/Info.plist').read_text()
+    assert 'CURRENT_PROJECT_VERSION: "22"' in Path(file).read_text()
+assert '<key>CFBundleVersion</key>\n\t<string>22</string>' in (r/'Resources/Info.plist').read_text()
 print('RC4 integration: 16 static checks passed')
 
 vision = (r/'Native/LocalVisionBridge.mm').read_text()
