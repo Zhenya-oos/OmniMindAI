@@ -1009,10 +1009,10 @@ private struct ModelSelectorOverlay: View {
             .transition(.scale(scale: 0.94).combined(with: .opacity))
         }
         .onAppear {
-            if appState.selectedMode == .local { localFiles = llmService.listDownloadedModels() }
+            if appState.selectedMode == .local { localFiles = llmService.runnableFiles() }
         }
         .onChange(of: appState.selectedMode) { _, mode in
-            if mode == .local { localFiles = llmService.listDownloadedModels() }
+            if mode == .local { localFiles = llmService.runnableFiles() }
         }
     }
     

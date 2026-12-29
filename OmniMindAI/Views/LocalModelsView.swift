@@ -70,9 +70,9 @@ struct LocalModelsView: View {
                 .listRowBackground(OmniTheme.graphiteCard)
                 
                 Section {
-                    Text(llmService.visionRuntimeAvailable ? "Встроенный libmtmd: пробная поддержка Gemma 3 4B IT." : "В этой сборке libmtmd недоступен. Локальное зрение требует совместимой llama.xcframework.")
+                    Text(llmService.visionRuntimeAvailable ? "Для анализа фото нужны мультимодальная модель, её шаблон чата и совместимый проектор." : "В этой сборке libmtmd недоступен. Локальное зрение требует совместимой llama.xcframework.")
                         .font(.caption).foregroundColor(.secondary)
-                    if let model = llmService.loadedModelName, GGUFFilePolicy.isGemma3Vision(model, architecture: llmService.loadedModelArchitecture) {
+                    if let model = llmService.loadedModelName {
                         Picker("Визуальный проектор", selection: Binding<String>(get: { llmService.assignedProjector(for: model) ?? "" }, set: { llmService.assignProjector($0.isEmpty ? nil : $0, to: model) })) {
                             Text("Не выбран").tag("")
                             ForEach(visionProjectors, id: \.self) { Text($0).tag($0) }
@@ -81,7 +81,7 @@ struct LocalModelsView: View {
                             let estimate = llmService.visionMemoryEstimate(model: model, projector: projector)
                             Text(String(format: "Оценка ОЗУ: %.2f / %.2f ГБ (безопасный бюджет)", estimate.required / 1e9, estimate.budget / 1e9)).font(.caption).foregroundStyle(estimate.required < estimate.budget ? Color.secondary : Color.orange)
                         } else {
-                            Button("Найти mmproj автоматически") { Task { await llmService.autoProjector(for: model) } }.disabled(llmService.isDownloading || llmService.isGenerating)
+                            ProjectorDownloadOptions(model: model)
                         }
                         if let status = llmService.projectorStatus { Text(status).font(.caption2).foregroundStyle(.secondary) }
                         Text("Выбирайте только mmproj для этой же модели из того же репозитория. Совместимость проверяется при запуске. Импорт из Файлов также поддерживается.")
@@ -203,7 +203,7 @@ struct LocalModelsView: View {
                                     
                                     Spacer()
                                     
-                                    if llmService.loadedModelName == fileName {
+                                    if llmService.isModelLoaded && llmService.loadedModelName == fileName {
                                         Text("Активна")
                                             .font(.caption.weight(.semibold))
                                             .padding(.horizontal, 10)
@@ -389,6 +389,7 @@ struct LocalModelsView: View {
                 refreshFilesList()
                 hardware = DeviceHardwareInfo.current()
             }
+            .onChange(of: llmService.projectorRevision) { _, _ in refreshFilesList() }
             .onChange(of: llmService.downloadPhase) { _, phase in
                 if phase == .idle {
                     refreshFilesList()
@@ -1194,5 +1195,39 @@ private struct HFFileRow: View {
         }
         .padding(10)
         .oledCard(cornerRadius: 12, elevated: true)
+    }
+}
+
+
+private struct ProjectorDownloadOptions: View {
+    let model: String
+    @ObservedObject private var engine = LocalLLMService.shared
+
+    var body: some View {
+        Group {
+            Button(engine.findingProjector ? "Поиск…" : "Найти mmproj") {
+                Task { await engine.autoProjector(for: model) }
+            }
+            ForEach(engine.projectorChoices) { file in
+                let saved = engine.isModelDownloaded(engine.projectorFilename(for: file))
+                let estimate = GGUFFilePolicy.visionMemory(model: engine.fileSizeBytes(for: model) ?? 0,
+                    projector: file.sizeBytes, physical: ProcessInfo.processInfo.physicalMemory)
+                Button {
+                    engine.downloadProjector(file, for: model)
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(saved ? "Подключить" : "Скачать и подключить · \(file.formattedSize)",
+                              systemImage: saved ? "link" : "arrow.down.circle")
+                        Text(file.path).font(.caption).foregroundStyle(.secondary)
+                        if file.sizeBytes > 0 {
+                            Text(String(format: "Модель и проектор · около %.2f ГБ ОЗУ", estimate.required / 1e9))
+                                .font(.caption2).foregroundColor(estimate.required < estimate.budget ? .secondary : .orange)
+                        }
+                    }
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+        .disabled(engine.isDownloading || engine.isGenerating || engine.findingProjector)
     }
 }
