@@ -24,7 +24,7 @@ private enum FormulaImageCache {
         guard label.error == nil else { return nil }
         let natural = label.intrinsicContentSize
         guard natural.width.isFinite, natural.height.isFinite, natural.width > 0, natural.height > 0, natural.width < 2200, natural.height < 500 else { return nil }
-        let dimensions = CGSize(width: ceil(natural.width)+4, height: ceil(natural.height)+4)
+        let dimensions = CGSize(width: ceil(natural.width)+(display ? 4 : 0), height: ceil(natural.height)+4)
         label.frame = CGRect(origin: .zero, size: dimensions)
         label.layoutIfNeeded()
         let format = UIGraphicsImageRendererFormat(); format.scale = 2; format.opaque = false

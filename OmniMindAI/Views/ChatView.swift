@@ -171,6 +171,18 @@ struct ChatView: View {
                     }
                 }
                 
+                if appState.isSending, let id = appState.streamingSessionID, id != appState.currentSessionID {
+                    HStack {
+                        Button("К активному чату") {
+                            if let active = appState.sessions.first(where: { $0.id == id }) { appState.selectChat(active) }
+                        }
+                        Spacer()
+                        Button("Остановить ответ") { appState.cancelGeneration() }
+                    }.font(.caption).padding(.horizontal)
+                }
+                if appState.importingFiles > 0 {
+                    ProgressView("Чтение вложений…").font(.caption).controlSize(.small)
+                }
                 // Превью прикреплённых файлов над капсулой
                 if !appState.pendingAttachments.isEmpty {
                     pendingAttachmentsStrip
@@ -181,8 +193,8 @@ struct ChatView: View {
                     text: $appState.inputText,
                     isFocused: $isInputFocused,
                     isWebSearchEnabled: appState.isWebSearchEnabled,
-                    isSending: appState.isSending,
-                    canSend: canSend,
+                    isSending: appState.isSending && appState.streamingSessionID == appState.currentSessionID,
+                    canSend: canSend && !appState.isSending && appState.importingFiles == 0,
                     voiceLevels: Array(repeating: 0.14, count: 5),
                     isVoiceActive: false,
                     onPlusTap: {
@@ -365,6 +377,12 @@ struct ChatView: View {
             )
             .environment(\.locale, appState.appLanguage.locale)
         }
+        .alert("Подтвердить действие с изображением?", isPresented: Binding(
+            get: { appState.imageRequestSummary != nil }, set: { _ in }
+        )) {
+            Button("Продолжить") { appState.resolveImageRequest(true) }
+            Button("Отмена", role: .cancel) { appState.resolveImageRequest(false) }
+        } message: { Text(appState.imageRequestSummary ?? "") }
         .alert("OmniMind AI", isPresented: Binding(
             get: { appState.chatAlertMessage != nil },
             set: { if !$0 { appState.chatAlertMessage = nil } }
@@ -452,14 +470,18 @@ struct ChatView: View {
         case .photoLibrary:
             isShowingPhotoPicker = true
         case .files:
+            let origin = appState.currentSessionID
             NativeDocumentPicker.present(
                 contentTypes: [.pdf, .plainText, .sourceCode, .json, .xml, .commaSeparatedText, .data],
                 asCopy: true,
                 allowsMultipleSelection: true,
                 delaySeconds: 0.12
             ) { urls in
-                for url in urls {
-                    appState.addFileAttachment(url: url)
+                Task { @MainActor in
+                    for url in urls {
+                        guard origin == appState.currentSessionID else { return }
+                        await appState.addFileAttachment(url: url)
+                    }
                 }
             }
         case .scanText:
@@ -2075,7 +2097,17 @@ struct MarkdownMessageBodyView: View {
             if let last = processedLines.last, last.isWhitespace, attributed.characters.last?.isWhitespace != true {
                 attributed += AttributedString(String(processedLines.reversed().prefix(while: { $0.isWhitespace }).reversed()))
             }
-            return MarkdownTextPolicy.restoreParsedSpaces(attributed, source: processedLines)
+            var result = MarkdownTextPolicy.restoreParsedSpaces(attributed, source: processedLines)
+            let links = result.runs.compactMap { run -> Range<AttributedString.Index>? in
+                guard run.link != nil else { return nil }
+                let label = String(result.characters[run.range])
+                return label.count <= 2 && Int(label) != nil ? run.range : nil
+            }
+            for range in links.reversed() {
+                result[range].swiftUI.font = Font.caption2.bold()
+                result[range].swiftUI.baselineOffset = 5
+            }
+            return result
         }
         return AttributedString(processedLines)
     }

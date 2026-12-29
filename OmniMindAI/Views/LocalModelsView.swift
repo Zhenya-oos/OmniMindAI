@@ -21,6 +21,21 @@ struct LocalModelsView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section("Режим и замеры") {
+                    Toggle("Экономный режим", isOn: $llmService.economy)
+                        .disabled(llmService.isGenerating)
+                    Text("Сокращает контекст и разрешение фото. При сильном нагреве включается автоматически. Мелкие детали могут потеряться.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if let seconds = llmService.lastLoadSeconds {
+                        Text(String(format: "Загрузка текстовой модели · %.2f с", seconds))
+                            .font(.footnote)
+                    }
+                    if let summary = llmService.lastPerformance {
+                        Text(summary).font(.footnote).monospacedDigit()
+                        Text("Последний запрос. Память измеряется периодически, короткие пики могут быть выше. Нагрев по данным iOS.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 // MARK: - 1. Статус движка и детектор железа iPhone
                 Section {
                     if llmService.isModelLoaded, let activeName = llmService.loadedModelName {
