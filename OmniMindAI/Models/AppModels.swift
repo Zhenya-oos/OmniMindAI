@@ -383,7 +383,7 @@ struct ChatSession: Identifiable, Codable, Hashable {
         let updated = (try? container.decode(Date.self, forKey: .updatedAt)) ?? Date()
         self.updatedAt = updated
         self.createdAt = (try? container.decode(Date.self, forKey: .createdAt)) ?? updated
-        self.messages = (try? container.decode([ChatMessage].self, forKey: .messages)) ?? []
+        self.messages = try container.decodeIfPresent([ChatMessage].self, forKey: .messages) ?? []
     }
 }
 
