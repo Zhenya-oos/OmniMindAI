@@ -7,14 +7,16 @@ enum HardwareFitLevel: Hashable {
     case impossibleDisk
     case impossibleRAM
     case component
+    case unsupported
     
     var badgeTitle: String {
         switch self {
-        case .comfortable: return "Полетит"
+        case .comfortable: return "Хватает ОЗУ"
         case .tight: return "Впритык"
         case .impossibleDisk: return "Нет места"
         case .impossibleRAM: return "Не влезет в ОЗУ"
-        case .component: return "Не самостоятельная модель"
+        case .component: return "Компонент"
+        case .unsupported: return "Несовместимо"
         }
     }
     
@@ -25,6 +27,7 @@ enum HardwareFitLevel: Hashable {
         case .impossibleDisk: return "externaldrive.badge.xmark"
         case .impossibleRAM: return "flame.fill"
         case .component: return "puzzlepiece.extension"
+        case .unsupported: return "exclamationmark.octagon.fill"
         }
     }
     
@@ -32,7 +35,7 @@ enum HardwareFitLevel: Hashable {
         switch self {
         case .comfortable: return .green
         case .tight: return .orange
-        case .impossibleDisk, .impossibleRAM, .component: return .red
+        case .impossibleDisk, .impossibleRAM, .component, .unsupported: return .red
         }
     }
     
@@ -109,6 +112,9 @@ struct DeviceHardwareInfo {
         let sizeGB = Double(max(modelSizeBytes, 0)) / 1_073_741_824.0
         let requiredRAM = sizeGB * 1.25 + 0.35
         let requiredDisk = Int64(Double(max(0, modelSizeBytes)) * 1.15) + 300_000_000
+        if let fileName, let reason = GGUFFilePolicy.unsupportedReason(fileName) {
+            return HardwareFitAssessment(level: .unsupported, requiredRAMGB: requiredRAM, modelSizeGB: sizeGB, warningMessage: reason)
+        }
         if let fileName, let kind = GGUFFilePolicy.component(fileName, size: modelSizeBytes) {
             return HardwareFitAssessment(level: .component, requiredRAMGB: requiredRAM, modelSizeGB: sizeGB, warningMessage: kind + ". Этот файл нельзя запустить отдельно.")
         }

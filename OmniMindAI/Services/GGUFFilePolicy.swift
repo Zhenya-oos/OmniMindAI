@@ -12,6 +12,20 @@ enum GGUFFilePolicy {
         // 12B/27B on iPhones until the memory path is device-verified.
         return gemma3 && n.range(of: #"(?:^|[-.])4b(?:[-.]|$)"#, options: .regularExpression) != nil
     }
+    static func bonsai2(_ name: String) -> Bool {
+        name.lowercased().range(of: #"bonsai[-_ ]?2(?:[-_. ]|$)"#, options: .regularExpression) != nil
+    }
+
+    static func unsupportedReason(_ name: String) -> String? {
+        guard bonsai2(name), !isProjector(name) else { return nil }
+        let n = name.lowercased()
+        if n.contains("dflash") { return "DFlash — вспомогательная модель. Её нельзя запускать отдельно." }
+        if n.contains("pq2_0") || n.contains("ptq1_0") {
+            return "Для этой упаковки нужен движок PrismML. Для Bonsai 2 9B выберите файл Q2_0 без префикса P."
+        }
+        return nil
+    }
+
     static func component(_ name: String, size: Int64 = 0) -> String? {
         let lower = name.lowercased()
         if lower.range(of: #"-\d{5}-of-\d{5}\.gguf$"#, options: .regularExpression) != nil { return "Часть многотомной модели" }
@@ -23,6 +37,8 @@ enum GGUFFilePolicy {
     }
     static func quant(_ name: String) -> String? {
         let upper = name.uppercased()
+        if upper.contains("PTQ1_0") { return "PTQ1_0" }
+        if upper.contains("PQ2_0") { return "PQ2_0" }
         let regex = #"(?:UD-)?(?:IQ[1-4]_[A-Z0-9]+|Q[2-8]_(?:K(?:_[A-Z0-9]+)?|[01])|BF16|F16|F32|MXFP4)(?:_XL)?"#
         return upper.range(of: regex, options: .regularExpression).map { String(upper[$0]) }
     }

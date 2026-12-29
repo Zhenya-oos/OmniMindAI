@@ -54,20 +54,20 @@ final class DocumentExportService {
     
     static func detectRequestedFormat(in prompt: String) -> ExportFileFormat? {
         let lower = prompt.lowercased()
-        if ["в чате", "прямо здесь", "без файла", "без файлов", "не нужно делать", "не создавай", "no file", "in chat", "do not create", "don't create"].contains(where: { lower.contains($0) }) { return nil }
+        if ChatToolPolicy.explanationOrNegative(lower) { return nil }
         let actionTriggers = [
             "создай", "сделай", "сгенерируй", "подготовь", "собери", "оформи",
-            "перенеси", "перенести", "преобразуй", "convert", "put this", "экспорт", "выгрузи", "сохрани", "запиши", "сформируй", "в виде файла",
+            "перенеси", "перенести", "переноси", "сохранить", "преобразуй", "convert", "put this", "экспорт", "выгрузи", "сохрани", "запиши", "сформируй", "в виде файла",
             "в формате", "файл", "документ", "таблицу", "отчёт", "отчет",
             "create", "generate", "export", "make a", "save as", "build a", "презентаци", "presentation"
         ]
-        guard actionTriggers.contains(where: { lower.contains($0) }) else { return nil }
+        guard actionTriggers.contains(where: { lower.contains($0) }) || ChatToolPolicy.previousAnswerExport(lower) else { return nil }
         
         if lower.contains("pptx") || lower.contains("powerpoint") || lower.contains("презентаци") || lower.contains("presentation") { return .pptx }
         if lower.contains(".xlsx") || lower.contains("xlsx") || lower.contains("excel") || lower.contains("эксел") || lower.contains("эксель") {
             return .xlsx
         }
-        if lower.contains(".docx") || lower.contains("docx") || lower.contains("word") || lower.contains("ворд") {
+        if lower.contains(".docx") || lower.contains("docx") || lower.range(of: #"\bword\b"#, options: .regularExpression) != nil || lower.contains("ворд") {
             return .docx
         }
         if lower.contains(".pdf") || lower.contains("pdf") || lower.contains("пдф") {
@@ -893,49 +893,26 @@ final class DocumentExportService {
     private func buildXLSXData(title: String, blocks: [DocBlock]) -> Data {
         var sheetRows: [(cells: [String], isHeader: Bool)] = []
         
-        let tables = blocks.compactMap { block -> (headers: [String], rows: [[String]])? in
-            if case .table(let h, let r) = block { return (h, r) }
-            return nil
-        }
-        
-        if !tables.isEmpty {
-            for (tIdx, tbl) in tables.enumerated() {
-                if tIdx > 0 {
-                    sheetRows.append(([], false))
+        // A table in a mixed answer must not discard the surrounding derivation.
+        if blocks.isEmpty { sheetRows.append(([title], true)) }
+        for block in blocks {
+            switch block {
+            case .heading(_, let text):
+                sheetRows.append(([text], true))
+            case .paragraph(let text), .code(_, let text):
+                for line in text.components(separatedBy: "\n") {
+                    sheetRows.append(([line], false))
                 }
-                sheetRows.append((tbl.headers, true))
-                for row in tbl.rows {
-                    sheetRows.append((row, false))
-                }
-            }
-        } else {
-            sheetRows.append(([title], true))
-            for block in blocks {
-                switch block {
-                case .heading(_, let text):
-                    sheetRows.append(([text], true))
-                case .paragraph(let text):
-                    for line in text.components(separatedBy: "\n") where !line.isEmpty {
-                        if let colon = line.firstIndex(of: ":"), line.distance(from: line.startIndex, to: colon) < 40 {
-                            let left = String(line[..<colon]).trimmingCharacters(in: .whitespaces)
-                            let right = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
-                            if !right.isEmpty {
-                                sheetRows.append(([left, right], false))
-                                continue
-                            }
-                        }
-                        sheetRows.append(([line], false))
-                    }
-                case .bullet(let text):
-                    sheetRows.append(([text], false))
-                case .code(_, let text):
-                    sheetRows.append(([text], false))
-                case .table, .divider:
-                    break
-                }
+            case .bullet(let text):
+                sheetRows.append(([text], false))
+            case .table(let headers, let rows):
+                sheetRows.append((headers, true))
+                for row in rows { sheetRows.append((row, false)) }
+            case .divider:
+                sheetRows.append(([], false))
             }
         }
-        
+
         let maxCols = max(sheetRows.map { $0.cells.count }.max() ?? 1, 1)
         var colWidths = Array(repeating: 14.0, count: maxCols)
         for row in sheetRows {
@@ -961,7 +938,8 @@ final class DocumentExportService {
                 if !row.isHeader,
                    !trimmedNum.isEmpty,
                    !trimmedNum.hasPrefix("0") || trimmedNum == "0" || trimmedNum.hasPrefix("0."),
-                   Double(trimmedNum) != nil,
+                   trimmedNum.filter({ $0.isNumber }).count <= 15,
+                   Double(trimmedNum)?.isFinite == true,
                    trimmedNum.range(of: #"^-?\d+(\.\d+)?$"#, options: .regularExpression) != nil {
                     rowsXML += "<c r=\"\(cellRef)\" s=\"\(styleIdx)\"><v>\(trimmedNum)</v></c>"
                 } else {

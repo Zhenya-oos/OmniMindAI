@@ -2,10 +2,17 @@ import Foundation
 
 /// Explicit commands only: do not convert explanations into billable actions.
 enum ChatToolPolicy {
+    static func explanationOrNegative(_ text: String) -> Bool {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return t.range(of: #"^(?:а\s+)?(?:как|почему|объясни|расскажи|подскажи|научи|how|why|explain|tell me how)\b|\b(?:не\s+(?:нужно|надо|хочу|создавай|делай|переноси|перенести|сохраняй|экспортируй|выгружай)|без файл\w*|в чате|прямо здесь|no files?|in chat|do not|don['’]t)\b"#, options: .regularExpression) != nil
+    }
     static func previousAnswerExport(_ text: String) -> Bool {
         let t = text.lowercased()
-        guard t.range(of: #"^(?:как|почему|объясни|не\s|how|why|explain|don't|do not)\b"#, options: .regularExpression) == nil else { return false }
-        return t.range(of: #"(?:перенеси|перенести|экспорт|сохрани|сохранить|выгрузи|оформи|преобразуй|convert|export|save|put|turn)"#, options: .regularExpression) != nil && t.range(of: #"(?:ответ|выше|предыдущ|этот текст|\bэто\b|response|answer|above|previous|this text)"#, options: .regularExpression) != nil && t.range(of: #"(?i)\b(?:первый|второй|третий|first|second|third)\b"#, options: .regularExpression) == nil
+        guard !explanationOrNegative(t) else { return false }
+        let action = t.range(of: #"\b(?:перенеси|перенести|переноси|экспорт\w*|сохрани|сохранить|выгрузи|оформи|преобразуй|запиши|собери|сделай|создай|convert|export|save|put|turn|make)\b"#, options: .regularExpression) != nil
+        let reference = t.range(of: #"\b(?:ответ\w*|сообщени\w*|выше|предыдущ\w*|предпоследн\w*|этот текст|это|response|answer|above|previous|this text)\b"#, options: .regularExpression) != nil
+        let transfer = t.range(of: #"\b(?:перенеси|перенести|переноси|экспортируй|сохрани|выгрузи|convert|export|save)\b"#, options: .regularExpression) != nil
+        return action && (reference || (transfer && t.range(of: #"\b(?:разбор\w*|решени\w*|таблиц\w*|solution|table)\b"#, options: .regularExpression) != nil))
     }
     static func isImageEdit(_ text: String, hasReference: Bool) -> Bool {
         guard hasReference else { return false }

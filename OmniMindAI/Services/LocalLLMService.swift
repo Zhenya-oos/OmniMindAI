@@ -336,6 +336,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
     
     func downloadModel(fileName: String, downloadURL: String, expectedSizeBytes: Int64? = nil) {
         guard downloadPhase == .idle else { return }
+        if let reason = GGUFFilePolicy.unsupportedReason(fileName) { downloadError = reason; return }
         guard let url = URL(string: downloadURL) else {
             downloadError = "Некорректная ссылка на модель."
             return
@@ -605,6 +606,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
     private nonisolated static func samplingParams(for fileName: String, architecture: String?) -> (topK: Int32, topP: Float, temp: Float) {
         let lowerName = fileName.lowercased()
         let lowerArch = (architecture ?? "").lowercased()
+        if GGUFFilePolicy.bonsai2(fileName) { return (20, 0.8, 0.7) }
         if lowerArch.contains("mistral3") || lowerName.contains("ministral") || lowerName.contains("mistral-3") {
             return (30, 0.85, 0.20)
         }
@@ -621,6 +623,9 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
             throw NSError(domain: "LocalLLM", code: 404, userInfo: [NSLocalizedDescriptionKey: "Файл модели не найден на диске."])
         }
         
+        if let reason = GGUFFilePolicy.unsupportedReason(fileName) {
+            throw NSError(domain: "LocalLLM", code: 400, userInfo: [NSLocalizedDescriptionKey: reason])
+        }
         if let kind = GGUFFilePolicy.component(fileName, size: fileSizeBytes(for: fileName) ?? 0) {
             throw NSError(domain: "LocalLLM", code: 400, userInfo: [NSLocalizedDescriptionKey: kind + ". Требуется самостоятельная текстовая модель."])
         }
@@ -642,7 +647,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         
         let loadResult: (instance: LLM?, logs: String) = await Task.detached(priority: .userInitiated) {
             let captured = StderrLogCapture.run {
-                LLM(from: url, template: template, topK: sampling.topK, topP: sampling.topP, temp: sampling.temp)
+                LLM(from: url, template: template, topK: sampling.topK, topP: sampling.topP, temp: sampling.temp, repeatPenalty: GGUFFilePolicy.bonsai2(fileName) ? 1.05 : 1.2, maxTokenCount: GGUFFilePolicy.bonsai2(fileName) ? 4096 : 2048)
             }
             return (captured.result, captured.logs)
         }.value
@@ -676,7 +681,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         if let saved = UserDefaults.standard.string(forKey: lastModelDefaultsKey),
            isModelDownloaded(saved) {
             try? await loadModel(fileName: saved)
-        } else if let firstAvailable = listDownloadedModels().first(where: { GGUFFilePolicy.component($0, size: fileSizeBytes(for: $0) ?? 0) == nil }) {
+        } else if let firstAvailable = listDownloadedModels().first(where: { GGUFFilePolicy.unsupportedReason($0) == nil && GGUFFilePolicy.component($0, size: fileSizeBytes(for: $0) ?? 0) == nil }) {
             try? await loadModel(fileName: firstAvailable)
         }
     }
@@ -760,7 +765,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         let currentDateString = formatter.string(from: Date())
         
         var systemText = """
-        \(AssistantContext.instruction(model: activeFileName, mode: "Локальный / текстовый GGUF"))
+        \(AssistantContext.localInstruction(model: activeFileName))
         Справочно: сегодня \(currentDateString) (упоминай дату только если пользователь сам о ней спрашивает).
         \(searchInstruction)
         """
@@ -789,20 +794,39 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
             return Chat(role: msg.role == .user ? .user : .bot, content: trimmed)
         }
         
-        let needsFreshContext = (llm == nil)
-            || hasRunInferenceInCurrentContext
-            || (activeSystemSignature != systemText)
-            || !cleanHistory.isEmpty
-        if needsFreshContext {
+        // A vision turn releases the text weights. Otherwise keep a single model
+        // and clear its native cache before installing the current chat history.
+        if let model = llm {
+            if hasRunInferenceInCurrentContext { model.reset() }
+            if activeSystemSignature != systemText {
+                model.template = Self.detectTemplate(for: activeFileName, architecture: loadedModelArchitecture, systemPrompt: systemText)
+                activeSystemSignature = systemText
+            }
+        } else {
             try await rebuildInstanceForCleanKVCache(fileName: activeFileName, systemPrompt: systemText)
         }
-        
+
         guard let activeLLM = self.llm else {
             throw NSError(domain: "LocalLLM", code: 500, userInfo: [NSLocalizedDescriptionKey: "Не удалось подготовить контекст локальной модели."])
         }
         
         try Task.checkCancellation()
-        activeLLM.history = cleanHistory
+        // Keep the entire current question. Drop old turns first when the chat no longer fits.
+        let mode: ThinkingMode = GGUFFilePolicy.bonsai2(activeFileName) ? .suppressed : .none
+        let capacity = activeLLM.core.maxTokenCount
+        var fitted = cleanHistory
+        while true {
+            let prompt = activeLLM.preprocess(lastUserMessage, fitted, mode)
+            let used = await activeLLM.core.encode(prompt).count
+            try Task.checkCancellation()
+            if used > 0 && used <= capacity - 128 { break }
+            guard !fitted.isEmpty else {
+                throw NSError(domain: "LocalLLM", code: 413, userInfo: [NSLocalizedDescriptionKey: "Контекст модели переполнен. Сократите запрос, вложение или объём поиска."])
+            }
+            fitted.removeFirst()
+            if fitted.first?.role == .bot { fitted.removeFirst() }
+        }
+        activeLLM.history = fitted
         hasRunInferenceInCurrentContext = true
         let firstAttempt = await runRespond(llm: activeLLM, prompt: lastUserMessage, onUpdate: onUpdate)
         let cleanedFirst = Self.cleanOutput(firstAttempt)
@@ -812,19 +836,16 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
             return cleanedFirst
         }
         
-        try await rebuildInstanceForCleanKVCache(fileName: activeFileName, systemPrompt: systemText)
+        activeLLM.reset()
+        activeLLM.history = Array(fitted.suffix(2))
         try Task.checkCancellation()
-        if let retryLLM = self.llm {
-            retryLLM.history = Array(cleanHistory.suffix(2))
-            hasRunInferenceInCurrentContext = true
-            let secondAttempt = await runRespond(llm: retryLLM, prompt: lastUserMessage, onUpdate: onUpdate)
-            let cleanedSecond = Self.cleanOutput(secondAttempt)
-            try Task.checkCancellation()
-            if !Self.isEmptyOrPlaceholder(cleanedSecond) {
-                return cleanedSecond
-            }
+        let secondAttempt = await runRespond(llm: activeLLM, prompt: lastUserMessage, onUpdate: onUpdate)
+        let cleanedSecond = Self.cleanOutput(secondAttempt)
+        try Task.checkCancellation()
+        if !Self.isEmptyOrPlaceholder(cleanedSecond) {
+            return cleanedSecond
         }
-        
+
         throw NSError(domain: "LocalLLM", code: 502, userInfo: [
             NSLocalizedDescriptionKey: "Локальная модель завершила генерацию с пустым буфером (вероятно, ранний EOS или переполнение контекста). Попробуйте переформулировать запрос или начать новый диалог."
         ])
@@ -841,7 +862,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         
         let rebuilt: (instance: LLM?, logs: String) = await Task.detached(priority: .userInitiated) {
             let captured = StderrLogCapture.run {
-                LLM(from: url, template: template, topK: sampling.topK, topP: sampling.topP, temp: sampling.temp)
+                LLM(from: url, template: template, topK: sampling.topK, topP: sampling.topP, temp: sampling.temp, repeatPenalty: GGUFFilePolicy.bonsai2(fileName) ? 1.05 : 1.2, maxTokenCount: GGUFFilePolicy.bonsai2(fileName) ? 4096 : 2048)
             }
             return (captured.result, captured.logs)
         }.value
@@ -897,9 +918,22 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
                 Task { @MainActor in onUpdate?(Self.cleanOutput(value)) }
             }
         defer { subscription.cancel() }
-        await llm.respond(to: prompt)
-        onUpdate?(Self.cleanOutput(llm.output))
-        return llm.output
+        let mode: ThinkingMode = GGUFFilePolicy.bonsai2(loadedModelName ?? "") ? .suppressed : .none
+        await llm.respond(to: prompt, thinking: mode)
+        subscription.cancel()
+        let result = Self.cleanOutput(llm.output)
+        if !Task.isCancelled, let limit = await llm.core.generationLimit {
+            let reason: String
+            switch limit {
+            case .time: reason = "Достигнут лимит времени локальной генерации."
+            case .length: reason = "Достигнут лимит контекста или длины ответа."
+            case .repetition: reason = "Локальная модель зациклилась. Повторы остановлены."
+            }
+            let partial = Self.isEmptyOrPlaceholder(result) ? "" : result + "\n\n"
+            return partial + "⚠️ " + reason
+        }
+        onUpdate?(result)
+        return result
     }
     
     private static func isEmptyOrPlaceholder(_ text: String) -> Bool {
