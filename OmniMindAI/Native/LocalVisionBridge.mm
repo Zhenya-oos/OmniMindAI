@@ -1,6 +1,9 @@
 #import "LocalVisionBridge.h"
 #import <ImageIO/ImageIO.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <mach/mach.h>
+#import <os/proc.h>
+#include <chrono>
 #include <vector>
 #include <memory>
 #include <string>
@@ -74,12 +77,12 @@ static bool visionAddSpecial(const llama_model *model, const std::string &text) 
 template<typename T> static auto setTextLength(T &v, size_t n, int) -> decltype(v.text_len = n, void()) { v.text_len = n; }
 template<typename T> static void setTextLength(T &, size_t, long) {}
 
-static mtmd_bitmap *bitmapFromData(NSData *data) {
+static mtmd_bitmap *bitmapFromData(NSData *data, BOOL economy) {
     CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)data, nullptr);
     if (!src) return nullptr;
     NSDictionary *options = @{(__bridge id)kCGImageSourceCreateThumbnailFromImageAlways:@YES,
                               (__bridge id)kCGImageSourceCreateThumbnailWithTransform:@YES,
-                              (__bridge id)kCGImageSourceThumbnailMaxPixelSize:@768};
+                              (__bridge id)kCGImageSourceThumbnailMaxPixelSize:@(economy ? 512 : 768)};
     CGImageRef image = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)options);
     CFRelease(src);
     if (!image) return nullptr;
@@ -100,14 +103,23 @@ static mtmd_bitmap *bitmapFromData(NSData *data) {
 #endif
 
 @implementation OmniLocalVisionBridge
++ (uint64_t)memoryFootprint {
+    task_vm_info_data_t info = {};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS) return 0;
+    return info.phys_footprint;
+}
++ (uint64_t)memoryAvailable { return os_proc_available_memory(); }
 + (BOOL)isAvailable { return OMNI_HAS_MTMD != 0; }
-+ (NSString *)runWithModel:(NSString *)modelPath projector:(NSString *)projector image:(NSData *)image prompt:(NSString *)prompt update:(BOOL (^)(NSString *))update cancelled:(BOOL (^)(void))cancelled {
++ (NSString *)runWithModel:(NSString *)modelPath projector:(NSString *)projector image:(NSData *)image prompt:(NSString *)prompt economy:(BOOL)economy metrics:(void (^)(double, double, int32_t))metrics update:(BOOL (^)(NSString *))update cancelled:(BOOL (^)(void))cancelled {
 #if OMNI_HAS_MTMD
     @autoreleasepool {
         try {
             // LLM.swift has already initialized the shared llama backend when
             // the text model was activated. Do not free its global backend here.
             if (cancelled()) return @"ERROR: Остановлено";
+            using Clock = std::chrono::steady_clock;
+            const auto start = Clock::now();
             auto mp = llama_model_default_params(); mp.n_gpu_layers = 99;
             std::unique_ptr<llama_model, decltype(&llama_model_free)> model(llama_model_load_from_file(modelPath.fileSystemRepresentation, mp), llama_model_free);
             if (!model) return @"ERROR: Не удалось открыть GGUF";
@@ -115,11 +127,12 @@ static mtmd_bitmap *bitmapFromData(NSData *data) {
             auto cp = llama_context_default_params(); cp.n_ctx = 4096; cp.n_batch = 256; cp.n_ubatch = 256; cp.n_threads = 4; cp.n_threads_batch = 4;
             std::unique_ptr<llama_context, decltype(&llama_free)> context(llama_init_from_model(model.get(), cp), llama_free);
             if (!context) return @"ERROR: Не удалось выделить контекст";
-            auto vp = mtmd_context_params_default(); vp.use_gpu = true; vp.n_threads = 4; vp.print_timings = false; vp.image_max_tokens = 1024;
+            auto vp = mtmd_context_params_default(); vp.use_gpu = true; vp.n_threads = 4; vp.print_timings = false; vp.warmup = false; vp.image_max_tokens = economy ? 512 : 1024;
             std::unique_ptr<mtmd_context, decltype(&mtmd_free)> vision(mtmd_init_from_file(projector.fileSystemRepresentation, model.get(), vp), mtmd_free);
             if (!vision || !mtmd_support_vision(vision.get())) return @"ERROR: Проектор несовместим с моделью или не поддерживает зрение";
             if (cancelled()) return @"ERROR: Остановлено";
-            std::unique_ptr<mtmd_bitmap, decltype(&mtmd_bitmap_free)> bitmap(bitmapFromData(image), mtmd_bitmap_free);
+            const auto loaded = Clock::now();
+            std::unique_ptr<mtmd_bitmap, decltype(&mtmd_bitmap_free)> bitmap(bitmapFromData(image, economy), mtmd_bitmap_free);
             if (!bitmap) return @"ERROR: Не удалось декодировать пиксели";
             const char *question = prompt.UTF8String;
             if (!question) return @"ERROR: Не удалось прочитать вопрос.";
@@ -141,18 +154,28 @@ static mtmd_bitmap *bitmapFromData(NSData *data) {
             llama_pos past = 0;
             if (mtmd_helper_eval_chunks(vision.get(), context.get(), chunks.get(), 0, 0, 256, true, &past) != 0) return @"ERROR: Не удалось вычислить визуальные эмбеддинги";
             if (cancelled()) return @"ERROR: Остановлено";
+            const auto evaluated = Clock::now();
+            double loading = std::chrono::duration<double>(loaded-start).count();
+            double processing = std::chrono::duration<double>(evaluated-loaded).count();
+            metrics(loading, processing, 0);
+            const bool mrope = mtmd_decode_use_mrope(vision.get());
+            chunks.reset();
+            bitmap.reset();
+            vision.reset();
             const llama_vocab *vocab = llama_model_get_vocab(model.get());
             std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)> sampler(llama_sampler_chain_init(llama_sampler_chain_default_params()), llama_sampler_free);
             if (!sampler) return @"ERROR: Не удалось подготовить генерацию";
             llama_sampler_chain_add(sampler.get(), llama_sampler_init_top_k(40));
             llama_sampler_chain_add(sampler.get(), llama_sampler_init_top_p(0.9f,1));
-            llama_sampler_chain_add(sampler.get(), llama_sampler_init_temp(0.4f));
+            llama_sampler_chain_add(sampler.get(), llama_sampler_init_temp(0.2f));
             llama_sampler_chain_add(sampler.get(), llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
             std::string result;
+            int32_t produced = 0;
             NSString *last = @"";
             for (int i=0; i<768 && past+i<4095 && !cancelled(); i++) {
                 llama_token token = llama_sampler_sample(sampler.get(), context.get(), -1);
                 if (llama_vocab_is_eog(vocab, token)) break;
+                ++produced;
                 char piece[256]; int n = llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, false);
                 if (n < 0) {
                     std::vector<char> big(-n);
@@ -165,9 +188,10 @@ static mtmd_bitmap *bitmapFromData(NSData *data) {
                 if (valid) { last = valid; if (!update(valid)) break; }
                 auto batch = llama_batch_get_one(&token, 1);
                 llama_pos positions[4] = {past+i, past+i, past+i, past+i};
-                if (mtmd_decode_use_mrope(vision.get())) batch.pos = positions;
+                if (mrope) batch.pos = positions;
                 if (llama_decode(context.get(), batch) != 0) return @"ERROR: Сбой локальной генерации";
             }
+            metrics(loading, processing, produced);
             return last.length ? last : @"ERROR: Модель не вернула текст";
         } catch (...) { return @"ERROR: Ошибка локального мультимодального движка"; }
     }
