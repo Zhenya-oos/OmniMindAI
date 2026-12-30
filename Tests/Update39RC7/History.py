@@ -15,6 +15,7 @@ Path(sys.argv[1],'Sessions.swift').write_text('''import Foundation
     var deletedChats: [UUID:Date] = [:]
     var streamingSessionID: UUID?
     var cancelled = false
+    func clearSuggestions(for id: UUID) {}
     func saveCloudMetadata() {}
     func cancelGeneration() { cancelled = true; resolveImageRequest(false) }
     func drain() { sessionWriteQueue.sync {} }
