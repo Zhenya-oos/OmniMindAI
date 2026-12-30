@@ -10,6 +10,12 @@ final class LocalPerformance: @unchecked Sendable {
     private var first: Double?
     private var count = 0
     private var loading = 0.0, processing = 0.0
+    private var cache = ""
+    func cacheStatus(_ value: String) {
+        lock.lock(); defer { lock.unlock() }
+        cache = value
+    }
+    private var residentPeak: UInt64 = 0
     private var peak: UInt64 = 0
     private var available = UInt64.max
     private var vision = false
@@ -17,6 +23,9 @@ final class LocalPerformance: @unchecked Sendable {
         let used = OmniLocalVisionBridge.footprint()
         let free = OmniLocalVisionBridge.availableBytes()
         lock.lock(); defer { lock.unlock() }
+        #if os(iOS)
+        residentPeak = max(residentPeak, OmniLocalVisionBridge.resident())
+        #endif
         peak = max(peak, used)
         available = min(available, free)
     }
@@ -45,6 +54,7 @@ final class LocalPerformance: @unchecked Sendable {
         if !vision {
             if loading > 0 { rows.append(String(format:"Загрузка в запросе · %.2f с",loading)) }
             rows.append(String(format:"Подготовка контекста · %.2f с",processing))
+            if !cache.isEmpty { rows.append("KV-кэш · " + cache) }
             rows.append("Вход · \(prompt) ток., повторно использовано \(reused)")
         }
         rows.append(String(format:"Генерация · %d ток. за %.2f с",count, seconds))
@@ -52,8 +62,9 @@ final class LocalPerformance: @unchecked Sendable {
         if count > 1 && seconds > 0.15 {
             rows.append(String(format:"Скорость · %.1f ток./с",Double(count-1)/seconds))
         }
-        if peak > 0 { rows.append(String(format:"ОЗУ приложения · до %.2f ГБ",Double(peak)/1e9)) }
-        if available < UInt64.max { rows.append(String(format:"Запас памяти · от %.2f ГБ",Double(available)/1e9)) }
+        if peak > 0 { rows.append(String(format:"Footprint · до %.2f ГБ",Double(peak)/1e9)) }
+        if residentPeak > 0 { rows.append(String(format:"Резидентная память · до %.2f ГБ",Double(residentPeak)/1e9)) }
+        if available < UInt64.max { rows.append(String(format:"Запас процесса · от %.2f ГБ",Double(available)/1e9)) }
         #if !os(Linux)
         let state: String
         switch ProcessInfo.processInfo.thermalState {

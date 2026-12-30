@@ -70,7 +70,7 @@ final class GoogleLiveService: ObservableObject {
                     let event = GoogleLiveProtocol.parse(obj)
                     try self.handle(event, id: id, ws: ws)
                     if event.ready && self.previewOnly && self.isConnected {
-                        try await self.send(["realtimeInput": ["text": "Произнеси только: Привет! Это голосовой помощник Омни. Рад нашему знакомству."]], via: ws)
+                        try await self.send(["realtimeInput": ["text": "Произнеси только: Привет! Так звучит мой голос. Рад нашему знакомству."]], via: ws)
                     }
                 }
             } catch {
