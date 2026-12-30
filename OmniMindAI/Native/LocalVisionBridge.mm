@@ -109,6 +109,12 @@ static mtmd_bitmap *bitmapFromData(NSData *data, BOOL economy) {
     if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS) return 0;
     return info.phys_footprint;
 }
++ (uint64_t)memoryResident {
+    task_vm_info_data_t info = {};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS) return 0;
+    return info.resident_size;
+}
 + (uint64_t)memoryAvailable { return os_proc_available_memory(); }
 + (BOOL)isAvailable { return OMNI_HAS_MTMD != 0; }
 + (NSString *)runWithModel:(NSString *)modelPath projector:(NSString *)projector image:(NSData *)image prompt:(NSString *)prompt economy:(BOOL)economy metrics:(void (^)(double, double, int32_t, double))metrics update:(BOOL (^)(NSString *))update cancelled:(BOOL (^)(void))cancelled {
