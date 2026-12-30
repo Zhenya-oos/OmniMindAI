@@ -267,6 +267,7 @@ public actor LLMCore {
     public struct GenerationStats: Sendable {
         public fileprivate(set) var prompt = 0
         public fileprivate(set) var reused = 0
+        public fileprivate(set) var rewindRejected = false
         public fileprivate(set) var prefill = 0.0
         public fileprivate(set) var tokens = 0
         public fileprivate(set) var first = 0.0
@@ -299,6 +300,7 @@ public actor LLMCore {
             // Recurrent models can reject a partial rewind. Never append to an invalid state.
             if reusableCount == 0 || !llama_memory_seq_rm(llama_get_memory(context), 0, Int32(reusableCount), -1) {
                 resetContext()
+                generationStats.rewindRejected = reusableCount > 0
                 reusableCount = 0
             } else {
                 contextTokens.removeSubrange(reusableCount..<contextTokens.count)
@@ -1597,7 +1599,13 @@ public struct Template: Sendable {
                 if chat.role == .user {
                     processed += "\(user.prefix)\(chat.content)\(user.suffix)"
                 } else {
-                    processed += "\(bot.prefix)\(chat.content)\(bot.suffix)"
+                    processed += bot.prefix
+                    // Match the exact prefix used to generate a suppressed assistant turn.
+                    // Without these delimiters a recurrent model may require a full replay.
+                    if thinking == .suppressed, let start = thinkingStart?.stringValue, let end = thinkingEnd?.stringValue {
+                        processed += start + end
+                    }
+                    processed += chat.content + bot.suffix
                 }
             }
             processed += "\(user.prefix)\(input)\(user.suffix)"
