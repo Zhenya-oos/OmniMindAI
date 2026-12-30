@@ -33,10 +33,33 @@ with zipfile.ZipFile(out/'sample.docx','w',zipfile.ZIP_DEFLATED) as z:
 with zipfile.ZipFile(out/'sample.pptx','w',zipfile.ZIP_DEFLATED) as z:
  for k in (10,2):
   z.writestr('ppt/slides/slide%d.xml'%k,'<p:sld xmlns:p="urn:p" xmlns:a="urn:a"><a:t>Слайд %d</a:t></p:sld>'%k)
+with zipfile.ZipFile(out/'source.zip','w',zipfile.ZIP_DEFLATED) as z:
+ z.writestr('Проект/main.swift','let value = 1\n')
+ z.writestr('Проект/logo.bin',bytes(range(256)))
+ z.writestr('Проект/empty/',b'')
+ z.writestr('Проект/.env','hidden')
+ z.writestr('Проект/blank.txt',b'',compress_type=zipfile.ZIP_STORED)
+ info=zipfile.ZipInfo('Проект/run.sh')
+ info.external_attr=0o100755 << 16
+ z.writestr(info,'echo OK')
 PY
 python3 Tests/Update39RC7/History.py "$work"
+python3 Tests/Update39RC7/Engine.py "$work"
 if [[ "$(uname -s)" == Linux ]]; then
  echo 'module CZlib [system] { header "/usr/include/zlib.h" link "z" export * }' > "$work/module.modulemap"
 fi
-swiftc -swift-version 5 -I "$work" OmniMindAI/Services/{DocumentInput,LocalTurnPolicy,SearchIntentPolicy,ChatToolPolicy,ChatMediaCommand,MarkdownTextPolicy,MathMarkup,GGUFFilePolicy,MediaHistoryStore,CitationMarkup,PptxTemplate,VoiceTurnPolicy}.swift "$work"/*.swift Tests/Update39RC7/Test.swift -o "$work/test"
+swiftc -swift-version 5 -I "$work" OmniMindAI/Services/{LocalPerformance,ReleaseCatalog,DocumentInput,ProjectArchive,LocalTurnPolicy,SearchIntentPolicy,ChatToolPolicy,ChatMediaCommand,MarkdownTextPolicy,MathMarkup,GGUFFilePolicy,MediaHistoryStore,CitationMarkup,PptxTemplate,VoiceTurnPolicy}.swift "$work"/*.swift Tests/Update39RC7/Test.swift -o "$work/test"
 "$work/test" "$work"
+python3 - "$work" <<'PY'
+from pathlib import Path
+import sys,zipfile
+root=Path(sys.argv[1])
+with zipfile.ZipFile(root/'source.zip') as before, zipfile.ZipFile(root/'edited.zip') as after:
+ assert after.testzip() is None
+ assert set(after.namelist()) == set(before.namelist())|{'Проект/new.swift'}
+ assert after.read('Проект/main.swift') == b'let value = 2\n'
+ assert after.read('Проект/new.swift') == b'let result = value'
+ assert (after.getinfo('Проект/run.sh').external_attr >> 16) & 0o111
+ for name in before.namelist():
+  if name != 'Проект/main.swift': assert before.read(name)==after.read(name)
+PY

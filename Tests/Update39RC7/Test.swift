@@ -2,6 +2,54 @@ import Foundation
 @main struct Regression {
     @MainActor static func main() async throws {
         let root = URL(fileURLWithPath: CommandLine.arguments[1])
+        let catalog = try ReleaseCatalog.fromServer(Data(#"[{"configuration":{"revision":2,"labels":{"m":"Model"},"priceNotes":{},"showPriceNotes":false,"galleryPreviewSize":66}}]"#.utf8))
+        let testDefaults = UserDefaults(suiteName:UUID().uuidString)!
+        catalog.save("test",defaults:testDefaults)
+        precondition(ReleaseCatalog.load("test",defaults:testDefaults) == catalog)
+        testDefaults.set(Data([0]),forKey:"test")
+        precondition(ReleaseCatalog.load("test",defaults:testDefaults) == .builtIn)
+        let perf = LocalPerformance(start:ProcessInfo.processInfo.systemUptime-11)
+        let referenceTime = ProcessInfo.processInfo.systemUptime
+        perf.output(at:referenceTime-7)
+        perf.output(at:referenceTime-2)
+        perf.textTokens(31,elapsed:2,input:100,cached:40,prefill:1,load:0)
+        let summary = perf.summary().replacingOccurrences(of:",",with:".")
+        precondition(summary.contains("4.00 с") && summary.contains("15.0 ток./с") && summary.contains("использовано 40"),summary)
+        let engine = TestEngine()
+        precondition(engine.prepareContext(for:"ABCDE"))
+        precondition(engine.prepareContext(for:"ABCDXY") && engine.generationStats.reused == 4 && engine.tokensRead == 7)
+        engine.canRewind = false
+        precondition(engine.prepareContext(for:"ABCDZZ") && engine.generationStats.reused == 0)
+        engine.failDecode = true
+        precondition(!engine.prepareContext(for:"ABCDZZ123"))
+        engine.failDecode = false
+        precondition(engine.prepareContext(for:"ABCDZZ123") && engine.generationStats.reused == 0)
+        if let location = ProcessInfo.processInfo.environment["OMNI_ZIP_FIXTURE"] {
+            let bytes = try Data(contentsOf:URL(fileURLWithPath:location))
+            let actual = try ProjectArchive(bytes:bytes,query:"Измени project.yml",limit:120000)
+            precondition(actual.context.contains("MARKETING_VERSION") && actual.partial)
+            let instruction = #"{"summary":"Тест","changes":[{"path":"project.yml","old":"name: OmniMindAI","new":"name: TestProject"}]}"#
+            let (changed,_) = try actual.apply(instruction)
+            let reread = try ProjectArchive(bytes:changed,query:"project.yml",limit:120000)
+            precondition(reread.context.contains("name: TestProject"))
+            try changed.write(to:URL(fileURLWithPath:location+".roundtrip"))
+            print("4.0: exported real source tree and read it again")
+        }
+        let sourceZIP = try Data(contentsOf: root.appendingPathComponent("source.zip"))
+        let archive = try ProjectArchive(bytes: sourceZIP, query: "Исправь main.swift", limit: 9000)
+        precondition(archive.context.contains("let value = 1") && !archive.context.contains("hidden"))
+        let plan = #"{"summary":"OK","changes":[{"path":"Проект/main.swift","old":"value = 1","new":"value = 2"},{"path":"Проект/new.swift","new":"let result = value"}]}"#
+        let (output,_) = try archive.apply(plan)
+        try output.write(to: root.appendingPathComponent("edited.zip"))
+        precondition((try? archive.apply(plan.replacingOccurrences(of:"new.swift",with:"../new.swift"))) == nil)
+        precondition((try? archive.apply(plan.replacingOccurrences(of:"value = 1",with:"missing"))) == nil)
+        precondition((try? archive.apply(String(plan.dropLast()))) == nil)
+        precondition(ProjectArchive.wantsEdits("Поправь код и пришли ZIP"))
+        precondition(!ProjectArchive.wantsEdits("Только проверь проект, не меняй код"))
+        for path in ["../bad.swift","/outside.txt","a/../b.txt","C:/data.txt"] {
+            let unsafe = MinimalZipWriter.buildArchive(entries:[(path,Data([1]))])
+            precondition((try? ProjectArchive(bytes:unsafe,query:"",limit:9000)) == nil)
+        }
         for q in ["Теперь его массу посчитай", "Добавь пример", "Добавь ссылку на источник"] {
             precondition(!ChatToolPolicy.isImageEdit(q,hasReference:true))
             precondition(ChatMediaCommand.contextualVariation(q,previous:"Сатурн") == nil)
@@ -81,6 +129,12 @@ import Foundation
         precondition(send("Новый","Три",end:true)?.0 == "Новый")
         let store = MediaHistoryStore(root:root,owner:nil)
         let saved = try store.add(model:"A",image:Data([1]))
+        try store.toggle(saved.id)
+        precondition(store.load().first?.favorite == true)
+        try store.toggle(saved.id)
+        precondition(store.load().first?.favorite == false)
+        precondition(!SearchIntentPolicy.needsSearch("Я твой разработчик, меня зовут Евгений, я тестирую API сейчас"))
+        precondition(ChatMediaCommand.imagePrompt("Создай научную визуализацию Солнечной системы в 16:9") != nil)
         let index = store.root.appendingPathComponent("index.json")
         try Data("broken".utf8).write(to:index)
         precondition(store.load().first?.id == saved.id)
