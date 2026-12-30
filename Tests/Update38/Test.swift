@@ -51,6 +51,32 @@ import Foundation
         check(MarkdownTextPolicy.normalizeInlineMarkup("Факт[1](https://example.com)") == "Факт [1](https://example.com)", "citation gap")
         check(MarkdownTextPolicy.normalizeInlineMarkup("[Дата](https://example.com/21Dec2026)") == "[Дата](https://example.com/21Dec2026)", "link destination preserved")
         check(!AnyModelCatalog.text.contains("am/riva-translate-4b-instruct-v2"), "specialized AnyModel route removed")
+        typealias Policy = MediaGenerationPolicy
+        let photo = Policy.chatImageSettings("Нарисуй космос 16:9 в высоком качестве", previous: "9:16", model: Policy.gptImage, ratio: "1:1", quality: "auto")
+        check(photo.ratio == "16:9" && photo.quality == "high", "chat overrides studio")
+        func clip(_ prompt: String) -> [String: Any]? {
+            Policy.videoRequestBody(model: Policy.kling, prompt: prompt, ratio: "16:9", duration: 5, resolution: "720p", audio: true)
+        }
+        let video = clip("Видео 9:16 на 10 секунд, 1080p без звука")
+        check(video?["aspect_ratio"] as? String == "9:16", "vertical clip")
+        check(video?["duration"] as? Int == 10, "duration")
+        check(video?["resolution"] as? String == "1080p", "resolution")
+        check(video?["generate_audio"] as? Bool == false, "silent clip")
+        check(clip("4K без звука")?["generate_audio"] as? Bool == false, "4K silent")
+        check(clip("21:9 на 7 секунд")?["aspect_ratio"] as? String == "21:9", "custom ratio")
+        check(clip("8K на 7 секунд")?["resolution"] as? String == "8k", "custom resolution")
+        for model in Policy.videos {
+            for ratio in Policy.ratios(model: model, video: true) {
+                for resolution in Policy.resolutions(model) {
+                    let body = Policy.videoBody(model: model, prompt: "test", ratio: ratio, duration: 7, resolution: resolution, audio: false)
+                    check(body["resolution"] as? String == resolution.lowercased(), "resolution preserved")
+                    check(body["aspect_ratio"] as? String == ratio, "ratio preserved")
+                    check(body["duration"] as? Int == 7, "duration preserved")
+                    check(body["generate_audio"] as? Bool == false, "audio preserved")
+                }
+            }
+        }
+        check(clip("Звёзды")?["duration"] as? Int == 5, "default duration")
         check(!MediaGenerationPolicy.videoEnabled, "video off")
         check(AssistantContext.instruction(model: "test", mode: "cloud").contains("Генерация видео отключена"), "tool manifest")
         print("Update 3.8: \(n) policy checks passed")
