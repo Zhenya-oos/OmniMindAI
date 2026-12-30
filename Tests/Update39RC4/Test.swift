@@ -15,7 +15,7 @@ import Foundation
   let old = try JSONDecoder().decode(AnyModelRoute.self, from: Data(#"{"raw":"old/text"}"#.utf8))
   check(old.modalities == nil && old.scales == nil,"old cache compatibility")
   let seed = rows[3].id
-  check(MediaGenerationPolicy.ratios(model: seed, video: false).count == 6,"dynamic aspect ratios")
+  check(MediaGenerationPolicy.ratios(model: seed, video: false).count == 7,"dynamic aspect ratios")
   check(MediaGenerationPolicy.qualities(model: seed) == ["auto","low","medium","high"],"dynamic quality")
   let body = MediaGenerationPolicy.imageBody(model: seed,prompt:"Earth",ratio:"3:2",quality:"high")
   check(body["size"] as? String == "1536x1024" && body["quality"] as? String == "high","actual wire options")
@@ -53,10 +53,17 @@ import Foundation
   check(fixed.runs.contains { $0.link != nil },"link attribute preserved")
   check(String(MarkdownTextPolicy.restoreParsedSpaces(fixed,source:"вышла **21 декабря**").characters) == "вышла 21 декабря","no duplicate spaces")
   check(MarkdownTextPolicy.normalizeInlineMarkup("`a**b**c`") == "`a**b**c`","code unchanged")
+  for model in MediaGenerationPolicy.images {
+      let settings = MediaGenerationPolicy.chatImageSettings("Создай визуализацию 16:9 в высоком разрешении",previous:nil,model:model,ratio:"1:1",quality:"auto")
+      check(settings.ratio == "16:9" && settings.quality == "high","explicit chat settings")
+      let original = "Солнце, без линий орбит, восемь планет"
+      let payload = MediaGenerationPolicy.imageBody(model:model,prompt:original,ratio:settings.ratio,quality:settings.quality)
+      check(payload["prompt"] as? String == original && payload["size"] as? String == "1536x864","prompt and aspect preserved")
+  }
   let edit = MediaGenerationPolicy.editBody(model: seed,prompt:"Add Moon",ratio:"1:1",quality:"auto",mime:"image/png",base64:"AAE=")
   check((edit["images"] as? [[String:String]])?.first?["image_url"] == "data:image/png;base64,AAE=","edits use actual image data URL")
   check(edit["prompt"] as? String == "Add Moon","edit prompt retained")
-  check(MediaGenerationPolicy.ratios(model: AnyModelCatalog.flux, video:false).count == 6,"common settings for old and new models")
+  check(MediaGenerationPolicy.ratios(model: AnyModelCatalog.flux, video:false).count == 7,"common settings for old and new models")
   let imperfect = try AnyModelRoute.decode(Data(#"{"data":[{"id":"new/imperfect","capabilities":["text"],"billing":{"unit":"token","coefficient":{"input":0,"output":0},"scales":{"unexpected":"value"}}}]}"#.utf8))
   check(imperfect.first?.free == true && imperfect.first?.modalities == nil,"optional metadata tolerant")
   check(!MediaGenerationPolicy.videoEnabled,"video disabled")
