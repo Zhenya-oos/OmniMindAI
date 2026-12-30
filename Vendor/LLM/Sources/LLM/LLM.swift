@@ -264,7 +264,21 @@ public actor LLMCore {
     }
     
     
+    public struct GenerationStats: Sendable {
+        public fileprivate(set) var prompt = 0
+        public fileprivate(set) var reused = 0
+        public fileprivate(set) var prefill = 0.0
+        public fileprivate(set) var tokens = 0
+        public fileprivate(set) var first = 0.0
+        public fileprivate(set) var last = 0.0
+    }
+    public private(set) var generationStats = GenerationStats()
+    private var preparedSuccessfully = false
+
     func prepareContext(for input: String) -> Bool {
+        generationStats = GenerationStats()
+        if !preparedSuccessfully { resetContext() }
+        preparedSuccessfully = false
         guard !input.isEmpty else { return false }
 
         tokenBuffer.removeAll()
@@ -282,8 +296,13 @@ public actor LLMCore {
         }
         if reusableCount == tokens.count { reusableCount -= 1 }
         if reusableCount < contextTokens.count {
-            llama_memory_seq_rm(llama_get_memory(context), 0, Int32(reusableCount), -1)
-            contextTokens.removeSubrange(reusableCount..<contextTokens.count)
+            // Recurrent models can reject a partial rewind. Never append to an invalid state.
+            if reusableCount == 0 || !llama_memory_seq_rm(llama_get_memory(context), 0, Int32(reusableCount), -1) {
+                resetContext()
+                reusableCount = 0
+            } else {
+                contextTokens.removeSubrange(reusableCount..<contextTokens.count)
+            }
         }
 
         // A single large llama_decode can delay manual cancellation. Keep the
@@ -301,6 +320,10 @@ public actor LLMCore {
             }
             guard llama_decode(context, batch) == 0 else { return false }
         }
+        generationStats.prompt = tokens.count
+        generationStats.reused = reusableCount
+        generationStats.prefill = ProcessInfo.processInfo.systemUptime - generationStarted
+        preparedSuccessfully = true
         // Slow prompt evaluation should not consume the entire reply budget.
         generationStarted = ProcessInfo.processInfo.systemUptime
         contextTokens = tokens
@@ -352,8 +375,6 @@ public actor LLMCore {
             shouldContinuePredicting = false
             return endToken
         }
-        contextTokens.append(token)
-        
         if let stopTokens = stopSequenceTokens, stopTokens.count <= tokenBuffer.count {
             let startIdx = tokenBuffer.count - stopTokens.count
             let bufferSlice = tokenBuffer[startIdx..<tokenBuffer.count]
@@ -367,10 +388,15 @@ public actor LLMCore {
         addToBatch(token: token, pos: currentTokenCount)
         
         if llama_decode(context, batch) != 0 {
+            preparedSuccessfully = false
             shouldContinuePredicting = false
             return endToken
         }
-        
+        contextTokens.append(token)
+        let now = ProcessInfo.processInfo.systemUptime
+        generationStats.tokens += 1
+        if generationStats.tokens == 1 { generationStats.first = now }
+        generationStats.last = now
         currentTokenCount += 1
         return token
     }
@@ -383,6 +409,7 @@ public actor LLMCore {
             clearBatch()
             addToBatch(token: token, pos: currentTokenCount)
             guard llama_decode(context, batch) == 0 else {
+                preparedSuccessfully = false
                 shouldContinuePredicting = false
                 return false
             }
