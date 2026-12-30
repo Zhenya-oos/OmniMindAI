@@ -50,9 +50,12 @@ struct SettingsView: View {
                     }.disabled(appState.catalogBusy)
                 }
                 Section("Личное") {
+                    NavigationLink { OmniDashboard() } label: {
+                        Label("Мой агент", systemImage: appState.agent.options.avatar)
+                    }
                     settingsLink("Аккаунт и синхронизация", subtitle: "Google, email, облако", icon: "person.crop.circle.badge.checkmark", color: .cyan) { CloudAccountView(account: appState.cloudAccount) }
                     settingsLink("Персонализация", subtitle: "Имя, язык, отклик", icon: "person.crop.circle", color: .cyan) { personalSection }
-                    settingsLink("Память", subtitle: "Контекст о пользователе", icon: "brain.head.profile", color: .purple) { memorySection }
+                    settingsLink("Ручной профиль", subtitle: "Постоянные сведения", icon: "brain.head.profile", color: .purple) { memorySection }
                 }
                 Section("Искусственный интеллект") {
                     settingsLink("Модели ИИ", subtitle: "Чат и изображения", icon: "sparkles", color: .blue) { modelsSection }
@@ -198,24 +201,22 @@ struct SettingsView: View {
                             .scrollContentBackground(.hidden)
                             .frame(minHeight: 110)
                             .focused($focusedField, equals: .userProfile)
-                            .onChange(of: appState.userProfile) { _, newValue in
-                                UserDefaults.standard.set(newValue, forKey: "omnimind_user_profile")
-                            }
+
                     }
                     
                     if !appState.userProfile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         Button(role: .destructive) {
                             appState.userProfile = ""
-                            UserDefaults.standard.set("", forKey: "omnimind_user_profile")
+
                         } label: {
-                            Label("Очистить память о пользователе", systemImage: "trash")
+                            Label("Очистить ручной профиль", systemImage: "trash")
                                 .font(.caption)
                         }
                     }
                 } header: {
                     Label("О пользователе (Долгосрочная память)", systemImage: "brain.head.profile")
                 } footer: {
-                    Text("Эта информация передаётся в каждый диалог (включая облачные модели и Консилиум) и сохраняется при создании нового чата.")
+                    Text("При включённой персонализации профиль передаётся моделям, включая облако и консилиум. Синхронизируется с настройками аккаунта отдельно от автоматической памяти.")
                 }
                 .listRowBackground(OmniTheme.graphiteCard)
                 

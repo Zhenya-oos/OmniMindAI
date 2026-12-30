@@ -25,6 +25,7 @@ struct ChatView: View {
     
     enum MenuDestination: Identifiable {
         case history
+        case agent
         case localModels
         case mediaStudio
         case settings
@@ -73,13 +74,16 @@ struct ChatView: View {
                     }
                 )
                 
+                if let item = appState.agent.notices.first(where: { $0.unread }) {
+                    OmniInboxBanner(item: item)
+                }
                 // Лента сообщений или пустой OLED-экран с дышащим логотипом
                 ScrollViewReader { proxy in
                     ZStack(alignment: .bottomTrailing) {
                         ScrollView {
                             if appState.currentMessages.isEmpty {
                                 ChatEmptyStateView(
-                                    userName: appState.userDisplayName,
+                                    userName: appState.agent.options.personal ? appState.userDisplayName : "",
                                     selectedMode: appState.selectedMode,
                                     loadedLocalModelName: llmService.loadedModelName,
                                     selectedCloudModel: appState.selectedTextModel,
@@ -230,13 +234,15 @@ struct ChatView: View {
             if isShowingQuickMenu {
                 CompactMainMenuOverlay(
                     sessionsCount: appState.sessions.count,
+                    unread: appState.unreadAgentCount,
                     isLocalModelLoaded: llmService.isModelLoaded,
                     onSelect: { destination in
                         withAnimation(.easeOut(duration: 0.2)) {
                             isShowingQuickMenu = false
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
-                            activeDestination = destination
+                            if destination == .agent { appState.showActivity = true }
+                            else { activeDestination = destination }
                         }
                     },
                     onDismiss: {
@@ -278,6 +284,11 @@ struct ChatView: View {
                 .zIndex(25)
             }
         }
+        .onChange(of: appState.agentVisit) { _, _ in activeDestination = nil }
+        .sheet(isPresented: $appState.showActivity) { OmniHubSheet() }
+        .sheet(item: $appState.pendingReminder) { item in
+            OmniReminderEditor(draft: item, fromChat: true, remote: item.online == true)
+        }
         .sheet(item: $appState.pendingAnswerExport) { request in
             AnswerExportPicker(request: request)
                 .environmentObject(appState)
@@ -286,6 +297,8 @@ struct ChatView: View {
         .sheet(item: $activeDestination) { dest in
             Group {
                 switch dest {
+                case .agent:
+                    OmniHubSheet()
                 case .history:
                     ChatHistorySheet(appState: appState) {
                         activeDestination = nil
@@ -364,6 +377,7 @@ struct ChatView: View {
                 activeModelTitle: activeModelPillTitle,
                 localeIdentifier: appState.appLanguage.speechLocaleIdentifier,
                 apiKey: appState.geminiApiKey,
+                identity: appState.agent.options.identity,
                 chatContext: appState.liveContextSnapshot(),
                 onSendTranscript: { transcript in
                     await appState.sendVoiceMessage(transcript)
@@ -501,6 +515,7 @@ struct ChatView: View {
             }
             return "Локальный ИИ"
         case .cloud:
+            if appState.agent.options.automatic { return appState.agent.options.display + " · Авто" }
             return ModelBrandFormatter.format(appState.selectedTextModel).shortModelName
         case .council:
             return "Консилиум"
@@ -606,6 +621,7 @@ private struct ChatTopBarView: View {
 
 // MARK: - Пустой OLED-экран с дышащим логотипом и приветствием
 private struct ChatEmptyStateView: View {
+    @EnvironmentObject private var vm: AppViewModel
     let userName: String
     let selectedMode: AIMode
     let loadedLocalModelName: String?
@@ -618,7 +634,10 @@ private struct ChatEmptyStateView: View {
     
     var body: some View {
         VStack(spacing: 18) {
-            OmniMindNeonLogoView(size: 106)
+            if vm.agent.options.personal && vm.agent.options.symbol != "sparkles" {
+                OmniAvatar(symbol: vm.agent.options.symbol, size: 96)
+            } else { OmniMindNeonLogoView(size: 106) }
+            Text(vm.agent.options.display).font(.headline).foregroundStyle(OmniTheme.neonGradient)
             
             VStack(spacing: 8) {
                 if cleanName.isEmpty {
@@ -667,6 +686,7 @@ private struct ChatEmptyStateView: View {
             }
             return "Локальный режим • Загрузите модель в меню"
         case .cloud:
+            if vm.agent.options.automatic { return "Автовыбор модели" }
             let modelName = ModelBrandFormatter.format(selectedCloudModel).shortModelName
             return isWebSearchEnabled
                 ? "\(modelName) • Онлайн-поиск Tavily активен"
@@ -810,6 +830,7 @@ private struct ChatFloatingInputCapsule: View {
 // MARK: - Компактная карточка-меню из кнопки-гамбургера
 private struct CompactMainMenuOverlay: View {
     let sessionsCount: Int
+    let unread: Int
     let isLocalModelLoaded: Bool
     let onSelect: (ChatView.MenuDestination) -> Void
     let onDismiss: () -> Void
@@ -832,6 +853,9 @@ private struct CompactMainMenuOverlay: View {
                 
                 Divider().background(OmniTheme.subtleBorder)
                 
+                menuRow(title: "Мой агент", icon: "sparkles", tint: OmniTheme.neonCyan,
+                        badge: unread > 0 ? String(unread) : nil) { onSelect(.agent) }
+                Divider().background(OmniTheme.subtleBorder)
                 menuRow(
                     title: "Локальные модели",
                     icon: "cpu.fill",
@@ -1190,10 +1214,11 @@ private struct ModelSelectorOverlay: View {
     }
 
     private func cloudModelRow(_ model: String) -> some View {
-        let isSelected = appState.selectedTextModel == model
+        let isSelected = !appState.agent.options.automatic && appState.selectedTextModel == model
         let brand = ModelBrandFormatter.format(model)
         return Button {
             HapticSoundService.shared.select()
+            appState.agent.options.automatic = false
             appState.selectedTextModel = model
             appState.saveSettings()
             onDismiss()
@@ -1701,7 +1726,13 @@ struct MessageBubbleView: View {
         VStack(alignment: .leading, spacing: 10) {
             if let agent = message.agentName {
                 let hasThoughts = !(message.consiliumThoughts?.isEmpty ?? true)
-                ModelBrandBadgeView(rawModelIdentifier: agent, isCouncilFinal: hasThoughts)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 7) {
+                        OmniAvatar(symbol: appState.agent.options.avatar, size: 22)
+                        Text(appState.agent.options.display).font(.subheadline.bold()).lineLimit(1)
+                    }
+                    ModelBrandBadgeView(rawModelIdentifier: agent, isCouncilFinal: hasThoughts)
+                }
             }
             
             if let attachments = message.attachments, !attachments.isEmpty {

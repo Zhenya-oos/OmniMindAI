@@ -54,8 +54,16 @@ struct CloudAccountView: View {
             .listRowBackground(OmniTheme.graphiteCard)
         }
         .disabled(appState.cloudBusy || appState.isSending)
-        .confirmationDialog("Локальная копия данных аккаунта останется на этом устройстве. Выйти?", isPresented: $confirmSignOut, titleVisibility: .visible) {
-            Button("Выйти", role: .destructive) { run { await account.signOut(); password = "" } }
+        .confirmationDialog("Локальные данные останутся на устройстве. Серверные подборки продолжат работу до приостановки в центре активности. Выйти?", isPresented: $confirmSignOut, titleVisibility: .visible) {
+            Button("Выйти", role: .destructive) { run {
+                if appState.agent.options.push {
+                    while appState.remoteBusy { try await Task.sleep(nanoseconds: 150_000_000) }
+                    _ = await appState.remoteCommand("device")
+                    appState.agent.options.push = false
+                    UIApplication.shared.unregisterForRemoteNotifications()
+                }
+                await account.signOut(); password = ""
+            } }
         }
     }
     private var trimmedEmail: String { email.trimmingCharacters(in: .whitespacesAndNewlines) }

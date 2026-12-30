@@ -12,6 +12,7 @@ struct ContentView: View {
                 OmniMindSplashView {
                     withAnimation(.easeOut(duration: 0.2)) {
                         showLaunchSplash = false
+                        if appState.agent.options.startInHub { appState.showActivity = true }
                     }
                 }
                 .zIndex(100)

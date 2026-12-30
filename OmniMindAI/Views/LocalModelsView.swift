@@ -1268,7 +1268,7 @@ private struct PerformanceLab: View {
             if let failure { Text(failure).foregroundStyle(.red) }
             if let result = service.lastPerformance {
                 Text(result).monospacedDigit().textSelection(.enabled)
-                Text("Первый текст отсчитывается до передачи видимого фрагмента в чат. Скорость измеряется между первым и последним токенами. Пики ОЗУ между замерами могут быть выше.").font(.caption).foregroundStyle(.secondary)
+                Text("Первый текст отсчитывается до передачи видимого фрагмента в чат. Скорость измеряется между первым и последним токенами. Footprint и резидентная память — разные оценки процесса, их нельзя складывать. Замеры могут пропустить пики.").font(.caption).foregroundStyle(.secondary)
             }
             if !service.measurements.isEmpty {
                 DisclosureGroup("История замеров на устройстве") {

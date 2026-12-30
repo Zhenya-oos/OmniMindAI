@@ -6,6 +6,7 @@ struct LiveEngineSelectorView: View {
     let activeModelTitle: String
     let localeIdentifier: String
     let apiKey: String
+    let identity: String
     let chatContext: String
     @AppStorage("omni_live_voice_34") private var voice = "Default"
     @AppStorage("omni_live_context_34") private var shareContext = false
@@ -79,7 +80,7 @@ struct LiveEngineSelectorView: View {
                             muted = false; live.setMuted(false)
                             let engine = selection
                             live.onTurn = { input, output in if !engine.isTranslation { onSaveGoogleTurn(input, output, engine.rawValue) } }
-                            Task { await live.start(engine: engine, key: apiKey, targetLanguage: target, voice: voice, context: shareContext && !engine.isTranslation ? chatContext : "", allowInterruption: allowInterruption) }
+                            Task { await live.start(engine: engine, key: apiKey, targetLanguage: target, voice: voice, context: engine.isTranslation ? "" : identity + "\n" + (shareContext ? chatContext : ""), allowInterruption: allowInterruption) }
                         }
                     } label: {
                         Label(live.isConnecting ? "Отменить" : (live.error == nil ? "Начать" : "Подключиться снова"), systemImage: live.isConnecting ? "stop.fill" : "mic.fill")
