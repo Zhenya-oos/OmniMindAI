@@ -21,21 +21,7 @@ struct LocalModelsView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Режим и замеры") {
-                    Toggle("Экономный режим", isOn: $llmService.economy)
-                        .disabled(llmService.isGenerating)
-                    Text("Сокращает контекст и разрешение фото. При сильном нагреве включается автоматически. Мелкие детали могут потеряться.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    if let seconds = llmService.lastLoadSeconds {
-                        Text(String(format: "Загрузка текстовой модели · %.2f с", seconds))
-                            .font(.footnote)
-                    }
-                    if let summary = llmService.lastPerformance {
-                        Text(summary).font(.footnote).monospacedDigit()
-                        Text("Последний запрос. Память измеряется периодически, короткие пики могут быть выше. Нагрев по данным iOS.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }
+                PerformanceLab(service: llmService)
                 // MARK: - 1. Статус движка и детектор железа iPhone
                 Section {
                     if llmService.isModelLoaded, let activeName = llmService.loadedModelName {
@@ -1244,5 +1230,55 @@ private struct ProjectorDownloadOptions: View {
             }
         }
         .disabled(engine.isDownloading || engine.isGenerating || engine.findingProjector)
+    }
+}
+
+private struct PerformanceLab: View {
+    @ObservedObject var service: LocalLLMService
+    @State private var test: Task<Void, Never>?
+    @State private var failure: String?
+    var body: some View {
+        Section("Производительность") {
+            Picker("Профиль", selection: Binding<Int>(
+                get: { service.economy ? 0 : (service.extendedHistory ? 2 : 1) },
+                set: { service.economy = $0 == 0; service.extendedHistory = $0 == 2 }
+            )) {
+                Text("Экономный").tag(0)
+                Text("Баланс").tag(1)
+                Text("Длинный контекст").tag(2)
+            }.disabled(service.isGenerating)
+            Text("Профили сохраняют до 4, 6 или 12 последних сообщений в текстовом запросе. При нагреве или энергосбережении приложение сокращает контекст и разрешение фото.")
+                .font(.caption).foregroundStyle(.secondary)
+            if let seconds = service.lastLoadSeconds {
+                Text(String(format: "Последняя загрузка модели · %.2f с", seconds))
+            }
+            if let test {
+                Button("Остановить тест", role: .cancel) { test.cancel(); service.stopGeneration() }
+            } else {
+                Button("Запустить тест на устройстве") {
+                    failure = nil
+                    test = Task { @MainActor in
+                        defer { test = nil }
+                        do { try await service.benchmark() }
+                        catch { if !Task.isCancelled { failure = error.localizedDescription } }
+                    }
+                }.disabled(!service.isModelLoaded || service.isGenerating)
+            }
+            Text("Одинаковый вопрос о восьми планетах в чистом контексте. Без сети, профиля и записи в чат.").font(.caption)
+            if let failure { Text(failure).foregroundStyle(.red) }
+            if let result = service.lastPerformance {
+                Text(result).monospacedDigit().textSelection(.enabled)
+                Text("Первый текст отсчитывается до передачи видимого фрагмента в чат. Скорость измеряется между первым и последним токенами. Пики ОЗУ между замерами могут быть выше.").font(.caption).foregroundStyle(.secondary)
+            }
+            if !service.measurements.isEmpty {
+                DisclosureGroup("История замеров на устройстве") {
+                    ForEach(Array(service.measurements.enumerated()), id: \.offset) { row in
+                        Text(row.element).monospacedDigit().textSelection(.enabled)
+                    }
+                    Button("Очистить замеры", role: .destructive) { service.clearMeasurements() }
+                }
+            }
+        }.font(.footnote)
+        .onDisappear { if let test { test.cancel(); service.stopGeneration() } }
     }
 }

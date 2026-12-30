@@ -38,6 +38,17 @@ struct SettingsView: View {
                         }
                     }.padding(.vertical, 8)
                 }.listRowBackground(OmniTheme.graphiteCard)
+                Section("Каталог интерфейса") {
+                    DisclosureGroup("Параметры · версия \(appState.releaseCatalog.revision)") {
+                        Toggle("Обновлять при запуске",isOn:$appState.automaticCatalog)
+                        Text("Загружает подписи, сведения о тарифах и размер миниатюр из Supabase. Доступ и оплату определяет провайдер.").font(.caption).foregroundStyle(.secondary)
+                        Button("Проверить обновления") { Task { await appState.syncReleaseCatalog() } }
+                        if appState.releaseCatalog.revision > 0 {
+                            Button("Откатить каталог") { appState.restoreCatalog() }
+                        }
+                        if !appState.catalogNotice.isEmpty { Text(appState.catalogNotice).font(.footnote) }
+                    }.disabled(appState.catalogBusy)
+                }
                 Section("Личное") {
                     settingsLink("Аккаунт и синхронизация", subtitle: "Google, email, облако", icon: "person.crop.circle.badge.checkmark", color: .cyan) { CloudAccountView(account: appState.cloudAccount) }
                     settingsLink("Персонализация", subtitle: "Имя, язык, отклик", icon: "person.crop.circle", color: .cyan) { personalSection }
@@ -381,6 +392,13 @@ struct SettingsView: View {
                     Text("Ранее разрешённые модели сохраняются. Новые маршруты с неизвестным тарифом не запускаются.").font(.caption2).foregroundStyle(.secondary)
                     Text("Запросы выбранных моделей передаются AnyModel. Ключ хранится на этом устройстве. Бесплатность и квоты зависят от провайдера.").font(.caption).foregroundStyle(.secondary)
                     Text("Tavily").font(.subheadline.weight(.semibold))
+                    if !appState.lastWebQueries.isEmpty {
+                        DisclosureGroup("Последние запросы к поиску") {
+                            ForEach(appState.lastWebQueries, id: \.self) { query in
+                                Text(query).font(.footnote).textSelection(.enabled)
+                            }
+                        }
+                    }
                     SecureField("API-ключ Tavily", text: $appState.tavilyApiKey)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()

@@ -406,7 +406,7 @@ struct ChatView: View {
                 .animation(.easeInOut(duration: 0.2), value: loadingStatusLabel)
             Spacer()
             if appState.sendingElapsedSeconds > 0 {
-                Text("\(appState.sendingElapsedSeconds) с")
+                Text((appState.streamingDraft.isEmpty ? "" : "Старт · ") + "\(appState.sendingElapsedSeconds) с")
                     .font(.caption2.monospacedDigit())
                     .foregroundColor(OmniTheme.neonCyan)
                     .padding(.horizontal, 8)
@@ -424,7 +424,7 @@ struct ChatView: View {
             HStack(spacing: 8) {
                 ForEach(appState.pendingAttachments) { attachment in
                     HStack(spacing: 6) {
-                        Image(systemName: attachment.isImage ? "photo" : (attachment.isPDF ? "doc.richtext" : "doc.text"))
+                        Image(systemName: attachment.mimeType == "application/zip" ? "doc.zipper" : attachment.isImage ? "photo" : (attachment.isPDF ? "doc.richtext" : "doc.text"))
                             .foregroundColor(OmniTheme.neonCyan)
                         Text(attachment.fileName)
                             .font(.caption)
@@ -472,7 +472,7 @@ struct ChatView: View {
         case .files:
             let origin = appState.currentSessionID
             NativeDocumentPicker.present(
-                contentTypes: [.pdf, .plainText, .sourceCode, .json, .xml, .commaSeparatedText, .data],
+                contentTypes: [.zip, .pdf, .plainText, .sourceCode, .json, .xml, .commaSeparatedText, .data],
                 asCopy: true,
                 allowsMultipleSelection: true,
                 delaySeconds: 0.12
@@ -1201,7 +1201,10 @@ private struct ModelSelectorOverlay: View {
             HStack(spacing: 10) {
                 ModelBrandIcon(model: model, size: 30)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(brand.shortModelName).font(.caption.weight(.semibold)).foregroundColor(.white).lineLimit(2)
+                    Text(appState.releaseCatalog.labels[model] ?? brand.shortModelName).font(.caption.weight(.semibold)).foregroundColor(.white).lineLimit(2)
+                    if appState.releaseCatalog.showPriceNotes, let info = appState.releaseCatalog.priceNotes[model] {
+                        Text("Справочно · " + info).font(.caption2).foregroundStyle(.secondary)
+                    }
                     Text(appState.modelProvider(model) + " · " + appState.modelCapabilitiesLabel(model)).font(.caption2).foregroundStyle(.secondary)
                     Text(AnyModelCatalog.rawID(model)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }.frame(maxWidth: .infinity, alignment: .leading)
@@ -1407,43 +1410,103 @@ struct ChatHistorySheet: View {
     @ObservedObject var appState: AppViewModel
     let onClose: () -> Void
     
+    @State private var keyword = ""
+    @State private var archived = false
+    @State private var folder = ""
+    @State private var editedFolder = ""
+    @State private var moving: UUID?
+    @State private var metadata = [String:String]()
+    private var storageKey: String { appState.organizationKey }
+    private func key(_ id: UUID, _ property: String) -> String { id.uuidString + property }
+    private func value(_ id: UUID, _ property: String) -> String { metadata[key(id,property)] ?? "" }
+    private func set(_ id: UUID, _ property: String, _ newValue: String) {
+        metadata[key(id,property)] = newValue.isEmpty ? nil : newValue
+        UserDefaults.standard.set(metadata, forKey:storageKey)
+    }
+    private var folders: [String] {
+        Array(Set(appState.sessions.map { value($0.id,"folder") }.filter { !$0.isEmpty })).sorted()
+    }
+    private var groups: [(name:String, chats:[ChatSession])] {
+        let q = keyword.trimmingCharacters(in:.whitespacesAndNewlines)
+        let rows = appState.sessions.filter { session in
+            (archived == (value(session.id,"archive") == "1")) &&
+            (folder.isEmpty || folder == value(session.id,"folder")) &&
+            (q.isEmpty || session.title.localizedCaseInsensitiveContains(q) ||
+             session.messages.contains { $0.content.localizedCaseInsensitiveContains(q) })
+        }.sorted { $0.updatedAt > $1.updatedAt }
+        let cal = Calendar.current
+        let grouped = Dictionary(grouping: rows) { session -> Int in
+            if value(session.id,"pin") == "1" { return 0 }
+            if cal.isDateInToday(session.updatedAt) { return 1 }
+            if cal.isDateInYesterday(session.updatedAt) { return 2 }
+            return 3
+        }
+        let titles = ["Закреплённые","Сегодня","Вчера","Ранее"]
+        return titles.indices.compactMap { i in grouped[i].map { (titles[i],$0) } }
+    }
+    private func row(_ session: ChatSession) -> some View {
+        let pinned = value(session.id,"pin") == "1"
+        return Button {
+            HapticSoundService.shared.select()
+            appState.selectChat(session)
+            onClose()
+        } label: {
+            HStack {
+                VStack(alignment:.leading,spacing:4) {
+                    Text(session.title).font(.headline).foregroundStyle(.white).lineLimit(1)
+                    let group = value(session.id,"folder")
+                    Text((group.isEmpty ? "" : group + " · ") + "\(session.messages.count) сообщ. · " + session.updatedAt.formatted(date:.abbreviated,time:.shortened))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if session.id == appState.currentSessionID {
+                    Image(systemName:"checkmark.circle.fill").foregroundStyle(OmniTheme.neonCyan)
+                }
+            }
+        }
+        .listRowBackground(OmniTheme.graphiteCard)
+        .contextMenu {
+            Button(pinned ? "Открепить" : "Закрепить") { set(session.id,"pin",pinned ? "" : "1") }
+            Button("Переместить в папку…") { editedFolder = value(session.id,"folder"); moving = session.id }
+            Button(archived ? "Вернуть из архива" : "В архив") { set(session.id,"archive",archived ? "" : "1") }
+        }
+        .swipeActions(allowsFullSwipe:false) {
+            Button("Удалить",role:.destructive) {
+                for property in ["pin","archive","folder"] { set(session.id, property, "") }
+                appState.deleteChat(session)
+            }
+            Button(archived ? "Вернуть" : "В архив") { set(session.id,"archive",archived ? "" : "1") }.tint(.indigo)
+        }
+    }
     var body: some View {
         NavigationStack {
             List {
-                ForEach(appState.sessions) { session in
-                    Button {
-                        HapticSoundService.shared.select()
-                        appState.selectChat(session)
-                        onClose()
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(session.title)
-                                    .font(.headline)
-                                    .foregroundColor(.white)
-                                    .lineLimit(1)
-                                
-                                Text("\(session.messages.count) сообщ. • \(session.updatedAt.formatted(date: .abbreviated, time: .shortened))")
-                                    .font(.caption)
-                                    .foregroundColor(.white.opacity(0.55))
-                            }
-                            Spacer()
-                            if session.id == appState.currentSessionID {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .foregroundColor(OmniTheme.neonCyan)
-                            }
-                        }
-                    }
-                    .listRowBackground(OmniTheme.graphiteCard)
-                }
-                .onDelete { indexSet in
-                    let sessionsToDelete = indexSet.compactMap { idx in
-                        appState.sessions.indices.contains(idx) ? appState.sessions[idx] : nil
-                    }
-                    for session in sessionsToDelete {
-                        appState.deleteChat(session)
+                Picker("Диалоги",selection:$archived) {
+                    Text("Чаты").tag(false)
+                    Text("Архив").tag(true)
+                }.pickerStyle(.segmented)
+                if !folders.isEmpty || !folder.isEmpty {
+                    Picker("Папка",selection:$folder) {
+                        Text("Все").tag("")
+                        ForEach(folders,id:\.self) { Text($0).tag($0) }
                     }
                 }
+                ForEach(groups,id:\.name) { group in
+                    Section(group.name) { ForEach(group.chats) { session in row(session) } }
+                }
+            }
+            .searchable(text:$keyword,prompt:"Название или текст сообщения")
+            .onChange(of:storageKey,initial:true) { _, key in
+                metadata = UserDefaults.standard.dictionary(forKey:key) as? [String:String] ?? [:]
+                moving = nil; folder = ""; keyword = ""
+            }
+            .alert("Папка на устройстве",isPresented:Binding(get:{ moving != nil },set:{ if !$0 { moving = nil } })) {
+                TextField("Оставь пустым для удаления из папки",text:$editedFolder)
+                Button("Сохранить") {
+                    if let id = moving { set(id,"folder",String(editedFolder.trimmingCharacters(in:.whitespacesAndNewlines).prefix(60))) }
+                    moving = nil; folder = ""
+                }
+                Button("Отмена",role:.cancel) { moving = nil }
             }
             .scrollContentBackground(.hidden)
             .background(OmniTheme.oledBlack.ignoresSafeArea())
@@ -1566,6 +1629,8 @@ struct MessageBubbleView: View {
     @ObservedObject private var voiceService = VoiceLiveService.shared
     let message: ChatMessage
     
+    @State private var showFragment = false
+    @State private var fragment = ""
     @State private var isShowingThoughts = false
     @State private var isCopied = false
     @State private var isSpeakingThis = false
@@ -1579,6 +1644,25 @@ struct MessageBubbleView: View {
             userMessageView
         } else {
             assistantMessageView
+                .sheet(isPresented:$showFragment) {
+                    NavigationStack {
+                        TextSelectionView(text:message.content,selection:$fragment)
+                            .padding().navigationTitle("Выдели фрагмент").navigationBarTitleDisplayMode(.inline)
+                            .toolbar {
+                                ToolbarItem(placement:.cancellationAction) { Button("Закрыть") { showFragment = false } }
+                                ToolbarItem(placement:.confirmationAction) {
+                                    Menu("Экспорт") {
+                                        ForEach(ExportFileFormat.allCases.filter { $0 != .zip }) { format in
+                                            Button(format.displayName) {
+                                                showFragment = false
+                                                exportAndShare(format:format, excerpt:fragment)
+                                            }
+                                        }
+                                    }.disabled(fragment.isEmpty)
+                                }
+                            }
+                    }
+                }
         }
     }
     
@@ -1644,7 +1728,7 @@ struct MessageBubbleView: View {
             }
             
             // Аккуратная строка действий под ответом ИИ
-            HStack(spacing: 16) {
+            HStack(spacing: 12) {
                 Button {
                     HapticSoundService.shared.tap()
                     UIPasteboard.general.string = message.content
@@ -1663,11 +1747,24 @@ struct MessageBubbleView: View {
                 .buttonStyle(.plain)
                 
                 Menu {
-                    ForEach(ExportFileFormat.allCases) { format in
+                    ForEach(ExportFileFormat.allCases.filter { $0 != .zip }) { format in
                         Button {
                             exportAndShare(format: format)
                         } label: {
                             Label(format.displayName, systemImage: format.iconSystemName)
+                        }
+                    }
+                    Divider()
+                    Button("Выделить фрагмент…") { fragment = ""; showFragment = true }
+                    Menu("Весь чат · только текст") {
+                        ForEach(ExportFileFormat.allCases.filter { $0 == .docx || $0 == .pdf }) { f in
+                            Button(f.displayName) {
+                                let transcript = appState.currentMessages.map { turn in
+                                    let name = turn.role == .user ? "Вы" : (turn.agentName ?? "Омни")
+                                    return "## " + name + "\n\n" + turn.content
+                                }.joined(separator:"\n\n")
+                                exportAndShare(format:f,excerpt: "# " + appState.currentSessionTitle + "\n\n" + transcript)
+                            }
                         }
                     }
                 } label: {
@@ -1699,6 +1796,18 @@ struct MessageBubbleView: View {
                     .foregroundColor(isSpeakingThis && voiceService.isSpeaking ? OmniTheme.neonCyan : .white.opacity(0.5))
                 }
                 .buttonStyle(.plain)
+                Menu {
+                    Button("Подготовить повтор вопроса") { appState.repeatQuestion(before:message) }
+                    Menu("Подготовить для другой модели") {
+                        ForEach(appState.chatTextModels,id:\.self) { id in
+                            Button(ModelBrandFormatter.format(id).shortModelName + " · " + appState.modelTariffLabel(id)) {
+                                appState.repeatQuestion(before:message,model:id)
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName:"ellipsis.circle").foregroundStyle(.secondary)
+                }.disabled(appState.isSending).accessibilityLabel("Повторить вопрос")
             }
             .padding(.top, 2)
         }
@@ -1811,9 +1920,9 @@ struct MessageBubbleView: View {
         }
     }
 
-    private func exportAndShare(format: ExportFileFormat) {
+    private func exportAndShare(format: ExportFileFormat, excerpt: String? = nil) {
         Task {
-            guard let doc = await appState.exportMessage(message, format: format) else { return }
+            guard let doc = await appState.exportMessage(message, format: format, excerpt: excerpt) else { return }
             NativeShareSheet.present(url: doc.fileURL, delaySeconds: 0.25)
         }
     }
@@ -2280,4 +2389,26 @@ private struct AnswerExportPicker: View {
             }
         }
     }
+}
+
+private struct TextSelectionView: UIViewRepresentable {
+    let text: String
+    @Binding var selection: String
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var selection: Binding<String>
+        init(_ value: Binding<String>) { selection = value }
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            guard let range = textView.selectedTextRange else { selection.wrappedValue = ""; return }
+            selection.wrappedValue = textView.text(in:range) ?? ""
+        }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator($selection) }
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.isEditable = false; view.isSelectable = true
+        view.font = .preferredFont(forTextStyle:.body); view.adjustsFontForContentSizeCategory = true
+        view.text = text; view.delegate = context.coordinator
+        return view
+    }
+    func updateUIView(_ uiView:UITextView, context:Context) {}
 }

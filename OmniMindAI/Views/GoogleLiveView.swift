@@ -52,6 +52,9 @@ struct LiveEngineSelectorView: View {
                 Text(live.status).font(.headline).foregroundStyle(OmniTheme.neonHorizontalGradient)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
+                        if live.isConnected, let time = live.connectionTime {
+                            Text(String(format:"Соединение · %.2f с", time)).font(.caption).monospacedDigit()
+                        }
                         if let error = live.error { Text(error).foregroundStyle(.red).font(.footnote) }
                         if !live.inputText.isEmpty { Text(live.inputText).foregroundStyle(.white.opacity(0.75)) }
                         if !live.outputText.isEmpty { Text(live.outputText).foregroundStyle(.white) }
@@ -79,7 +82,7 @@ struct LiveEngineSelectorView: View {
                             Task { await live.start(engine: engine, key: apiKey, targetLanguage: target, voice: voice, context: shareContext && !engine.isTranslation ? chatContext : "", allowInterruption: allowInterruption) }
                         }
                     } label: {
-                        Label(live.isConnecting ? "Отменить" : "Начать", systemImage: live.isConnecting ? "stop.fill" : "mic.fill")
+                        Label(live.isConnecting ? "Отменить" : (live.error == nil ? "Начать" : "Подключиться снова"), systemImage: live.isConnecting ? "stop.fill" : "mic.fill")
                             .font(.headline).padding(18).frame(maxWidth: .infinity).background(OmniTheme.neonGradient, in: Capsule()).foregroundStyle(.white)
                     }
                 }

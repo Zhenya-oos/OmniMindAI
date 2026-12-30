@@ -1,6 +1,7 @@
 import SwiftUI
 import AVKit
 import Photos
+import ImageIO
 
 struct MediaStudioView: View {
     @EnvironmentObject var appState: AppViewModel
@@ -12,7 +13,7 @@ struct MediaStudioView: View {
     @State private var videoFullscreen = false
     
     private var model: String { appState.selectedImageModel }
-    private var ratios: [String] { MediaGenerationPolicy.ratios(model: model, video: false) }
+    private var ratios: [String] { MediaGenerationPolicy.merged(MediaGenerationPolicy.ratios(model:model,video:false),with:[appState.studioAspectRatio]) }
     private var ratioBinding: Binding<String> {
         Binding(get: { MediaGenerationPolicy.chosen(appState.studioAspectRatio, from: ratios) }, set: { appState.studioAspectRatio = $0 })
     }
@@ -51,6 +52,11 @@ struct MediaStudioView: View {
                         }
                     }.pickerStyle(.menu).tint(OmniTheme.neonCyan).padding(14).oledCard(cornerRadius: 14).disabled(appState.isGeneratingMedia)
 
+                    Menu("Добавить стиль к описанию") {
+                        ForEach(["Документальная съёмка","Кинематографический свет","Научная иллюстрация","Акварель","Минимализм"],id:\.self) { style in
+                            Button(style) { appState.studioPrompt += "\nСтиль — " + style + "." }
+                        }
+                    }
                     // Поле ввода промпта
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Описание сцены (Промпт)")
@@ -66,6 +72,8 @@ struct MediaStudioView: View {
                             .focused($isPromptFocused)
                     }
                     
+                    let options = MediaGenerationPolicy.chatImageSettings(appState.studioPrompt,previous:nil,model:model,ratio:appState.studioAspectRatio,quality:appState.studioQuality)
+                    Text("Для этого запроса · \(options.ratio) · \(options.quality)").font(.caption).foregroundStyle(.secondary)
                     // Неоновая кнопка запуска генерации
                     Button {
                         isPromptFocused = false
@@ -118,6 +126,11 @@ struct MediaStudioView: View {
                     if let image = appState.generatedImage {
                         if let data = appState.generatedImageData {
                             ChatImagePreview(data: data, image: image, fileName: "Omni.png")
+                            Menu("Обрезать по центру и сохранить копию") {
+                                Button("1:1") { appState.cropStudioImage(to:1) }
+                                Button("16:9") { appState.cropStudioImage(to:16.0/9) }
+                                Button("9:16") { appState.cropStudioImage(to:9.0/16) }
+                            }.disabled(appState.isGeneratingMedia)
                         }
                     }
                     if let videoURL = appState.generatedVideoURL {
@@ -139,22 +152,7 @@ struct MediaStudioView: View {
                             }
                     }
                     if !appState.studioHistory.isEmpty {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("История медиа • на устройстве").font(.headline).foregroundStyle(.white)
-                            ForEach(appState.studioHistory) { item in
-                                HStack {
-                                    Button {
-                                        appState.openStudioHistory(item)
-                                    } label: {
-                                        Label(AnyModelCatalog.title(item.model) ?? item.model, systemImage: item.isVideo ? "film" : "photo")
-                                            .lineLimit(1).foregroundStyle(.white)
-                                    }.buttonStyle(.plain)
-                                    Spacer()
-                                    Text(item.createdAt, style: .date).font(.caption2).foregroundStyle(.secondary)
-                                    Button(role: .destructive) { pendingDelete = item } label: { Image(systemName: "trash").foregroundStyle(.red) }.buttonStyle(.plain)
-                                }.padding(.vertical, 4)
-                            }
-                        }.padding(14).oledCard(cornerRadius: 14).disabled(appState.isGeneratingMedia)
+                        StudioGallery(appState:appState, pendingDelete:$pendingDelete)
                     }
                 }
                 .padding(16)
@@ -210,8 +208,9 @@ struct MediaStudioView: View {
         Task { await appState.createImageInStudio() }
     }
     private var estimatedPrice: String? {
-        guard let amount = MediaGenerationPolicy.estimatedImageTokens(model: model, ratio: ratioBinding.wrappedValue, quality: appState.studioQuality) else { return nil }
-        return "Оценка по каталогу: " + amount.formatted(.number.precision(.fractionLength(0))) + " токенов баланса AnyModel за изображение. Фактическое списание определяет API."
+        let chosen = MediaGenerationPolicy.chatImageSettings(appState.studioPrompt,previous:nil,model:model,ratio:ratioBinding.wrappedValue,quality:appState.studioQuality)
+        guard let amount = MediaGenerationPolicy.estimatedImageTokens(model: model, ratio: chosen.ratio, quality: chosen.quality) else { return nil }
+        return chosen.ratio + " · " + chosen.quality + ". Оценка по каталогу: " + amount.formatted(.number.precision(.fractionLength(0))) + " токенов баланса AnyModel за изображение. Фактическое списание определяет API."
     }
     @MainActor private func saveToPhotos(image: UIImage? = nil, video: URL? = nil) async {
         let access = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
@@ -233,4 +232,75 @@ private struct StudioVideoPlayer: View {
     @State private var player: AVPlayer
     init(url: URL) { _player = State(initialValue: AVPlayer(url: url)) }
     var body: some View { VideoPlayer(player: player).onDisappear { player.pause() } }
+}
+
+private struct StudioGallery: View {
+    @ObservedObject var appState: AppViewModel
+    @Binding var pendingDelete: StudioHistoryItem?
+    @State private var favorites = false
+    var body: some View {
+        LazyVStack(alignment:.leading,spacing:15) {
+            Text("Галерея на устройстве").font(.headline)
+            Text("Изображения из чатов и студии сохраняются здесь вместе с описанием. Удаление чата не удаляет копию в галерее.").font(.caption).foregroundStyle(.secondary)
+            Toggle("Только избранное",isOn:$favorites)
+            ForEach(appState.studioHistory.filter { !favorites || $0.favorite == true }) { item in
+                HStack {
+                    Button { appState.openStudioHistory(item) } label: {
+                        HStack(alignment:.center) {
+                            StudioPreview(url:appState.mediaURL(item),video:item.isVideo,side:CGFloat(appState.releaseCatalog.galleryPreviewSize))
+                            VStack(alignment:.leading,spacing:4) {
+                                Text(AnyModelCatalog.title(item.model) ?? item.model).lineLimit(1)
+                                Text(item.createdAt,style:.date)
+                                Text([item.ratio,item.quality].compactMap { $0 }.joined(separator:" · "))
+                            }.font(.caption)
+                        }
+                    }.buttonStyle(.plain)
+                    Spacer()
+                    Button { appState.favoriteMedia(item) } label: {
+                        Image(systemName:item.favorite == true ? "heart.fill" : "heart")
+                    }.accessibilityLabel("Избранное")
+                    Menu {
+                        if let prompt = item.prompt {
+                            Button("Вставить запрос и параметры") {
+                                appState.studioPrompt = prompt
+                                if let ratio = item.ratio { appState.studioAspectRatio = ratio }
+                                if let quality = item.quality { appState.studioQuality = quality }
+                            }
+                            Button("Скопировать описание") { UIPasteboard.general.string = prompt }
+                        }
+                        ShareLink(item:appState.mediaURL(item))
+                        Button("Удалить",role:.destructive) { pendingDelete = item }
+                    } label: { Image(systemName:"ellipsis.circle") }
+                }
+                if let prompt = item.prompt {
+                    DisclosureGroup("Описание") { Text(prompt).font(.footnote).textSelection(.enabled) }.font(.caption)
+                }
+            }
+        }.padding(14).oledCard(cornerRadius:14).disabled(appState.isGeneratingMedia)
+    }
+}
+private struct StudioPreview: View {
+    let url:URL
+    let video:Bool
+    let side:CGFloat
+    @State private var preview:UIImage?
+    var body: some View {
+        Group {
+            if let preview { Image(uiImage:preview).resizable().scaledToFill() }
+            else { Image(systemName:video ? "film" : "photo") }
+        }.frame(width:side,height:side).clipShape(RoundedRectangle(cornerRadius:10))
+            .task(id:url) {
+                guard !video else { return }
+                let file = url
+                let thumbnail = await Task.detached(priority:.utility) { () -> UIImage? in
+                    let options: [CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,
+                                                  kCGImageSourceThumbnailMaxPixelSize:204,
+                                                  kCGImageSourceCreateThumbnailWithTransform:true]
+                    guard let source = CGImageSourceCreateWithURL(file as CFURL,nil),
+                          let cg = CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary) else { return nil }
+                    return UIImage(cgImage:cg)
+                }.value
+                if !Task.isCancelled { preview = thumbnail }
+            }
+    }
 }
