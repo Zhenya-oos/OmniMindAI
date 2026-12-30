@@ -5,6 +5,6 @@ NS_ASSUME_NONNULL_BEGIN
 + (uint64_t)memoryFootprint NS_SWIFT_NAME(footprint());
 + (uint64_t)memoryAvailable NS_SWIFT_NAME(availableBytes());
 + (BOOL)isAvailable NS_SWIFT_NAME(available());
-+ (NSString *)runWithModel:(NSString *)model projector:(NSString *)projector image:(NSData *)image prompt:(NSString *)prompt economy:(BOOL)economy metrics:(void (^)(double, double, int32_t))metrics update:(BOOL (^)(NSString *))update cancelled:(BOOL (^)(void))cancelled NS_SWIFT_NAME(run(model:projector:image:prompt:economy:metrics:update:cancelled:));
++ (NSString *)runWithModel:(NSString *)model projector:(NSString *)projector image:(NSData *)image prompt:(NSString *)prompt economy:(BOOL)economy metrics:(void (^)(double, double, int32_t, double))metrics update:(BOOL (^)(NSString *))update cancelled:(BOOL (^)(void))cancelled NS_SWIFT_NAME(run(model:projector:image:prompt:economy:metrics:update:cancelled:));
 @end
 NS_ASSUME_NONNULL_END

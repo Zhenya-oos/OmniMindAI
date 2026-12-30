@@ -111,7 +111,7 @@ static mtmd_bitmap *bitmapFromData(NSData *data, BOOL economy) {
 }
 + (uint64_t)memoryAvailable { return os_proc_available_memory(); }
 + (BOOL)isAvailable { return OMNI_HAS_MTMD != 0; }
-+ (NSString *)runWithModel:(NSString *)modelPath projector:(NSString *)projector image:(NSData *)image prompt:(NSString *)prompt economy:(BOOL)economy metrics:(void (^)(double, double, int32_t))metrics update:(BOOL (^)(NSString *))update cancelled:(BOOL (^)(void))cancelled {
++ (NSString *)runWithModel:(NSString *)modelPath projector:(NSString *)projector image:(NSData *)image prompt:(NSString *)prompt economy:(BOOL)economy metrics:(void (^)(double, double, int32_t, double))metrics update:(BOOL (^)(NSString *))update cancelled:(BOOL (^)(void))cancelled {
 #if OMNI_HAS_MTMD
     @autoreleasepool {
         try {
@@ -157,7 +157,7 @@ static mtmd_bitmap *bitmapFromData(NSData *data, BOOL economy) {
             const auto evaluated = Clock::now();
             double loading = std::chrono::duration<double>(loaded-start).count();
             double processing = std::chrono::duration<double>(evaluated-loaded).count();
-            metrics(loading, processing, 0);
+            metrics(loading, processing, 0, 0);
             const bool mrope = mtmd_decode_use_mrope(vision.get());
             chunks.reset();
             bitmap.reset();
@@ -171,11 +171,13 @@ static mtmd_bitmap *bitmapFromData(NSData *data, BOOL economy) {
             llama_sampler_chain_add(sampler.get(), llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
             std::string result;
             int32_t produced = 0;
+            auto firstToken = std::chrono::steady_clock::now(), lastToken = firstToken;
             NSString *last = @"";
             for (int i=0; i<768 && past+i<4095 && !cancelled(); i++) {
                 llama_token token = llama_sampler_sample(sampler.get(), context.get(), -1);
                 if (llama_vocab_is_eog(vocab, token)) break;
-                ++produced;
+                lastToken = std::chrono::steady_clock::now();
+                if (++produced == 1) firstToken = lastToken;
                 char piece[256]; int n = llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, false);
                 if (n < 0) {
                     std::vector<char> big(-n);
@@ -191,7 +193,7 @@ static mtmd_bitmap *bitmapFromData(NSData *data, BOOL economy) {
                 if (mrope) batch.pos = positions;
                 if (llama_decode(context.get(), batch) != 0) return @"ERROR: Сбой локальной генерации";
             }
-            metrics(loading, processing, produced);
+            metrics(loading, processing, produced, std::chrono::duration<double>(lastToken-firstToken).count());
             return last.length ? last : @"ERROR: Модель не вернула текст";
         } catch (...) { return @"ERROR: Ошибка локального мультимодального движка"; }
     }
