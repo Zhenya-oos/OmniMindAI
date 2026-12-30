@@ -39,6 +39,7 @@ enum ChatMediaCommand {
     private static func extendedPrompt(_ t: String) -> String? {
         // More common grammatical forms and explicit requests, including other languages.
         let patterns = [
+            #"(?i)^(?:создай|сделай|сгенерируй|нарисуй|построй)\s+((?:[\p{L}-]+\s+){0,6}(?:визуализацию|панораму|иллюстрацию|фотореалистичный рендер|рендер|арт|постер|обои)\b.+)$"#,
             #"(?i)^(?:а\s+)?(?:я\s+)?(?:хочу|хотел бы|хотела бы|мне нужно|мне нужна|мне нужен|i want|i would like)\s+(?:увидеть\s+|получить\s+|создать\s+|to see\s+|to generate\s+|to create\s+)?(?:изображение|картинку|картинка|фото|иллюстрацию|арт|an image|a picture|an illustration|a photo)\s*[:—-]?\s+(.+)$"#,
             #"(?i)^(?:покажи|визуализируй|создашь|нарисуешь|сгенерируешь|сделаешь|render|illustrate|depict|paint|dibuja|genera una imagen de|dessine|dessinez|zeichne|erzeuge ein bild von|нарисуй-ка)\s+(?:мне\s+|нам\s+|an?\s+)?(.+)$"#,
             #"(?i)^(?:можно|можешь|сможешь|не мог бы ты|не могла бы ты)\s+(?:мне\s+)?(?:нарисовать|изобразить|сгенерировать изображение|создать картинку|сделать изображение)\s*[:—-]?\s+(.+)$"#

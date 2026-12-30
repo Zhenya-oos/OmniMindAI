@@ -56,10 +56,10 @@ enum DocumentInput {
 }
 
 // Read only the XML members required for text extraction. Nothing is unpacked to disk.
-private struct OfficeArchive {
+struct OfficeArchive {
     let bytes: Data
     private var invalid: NSError { DocumentInput.problem("Не удалось прочитать документ Office. Проверьте формат и отсутствие пароля.") }
-    private func number(_ pos: Int, _ count: Int) throws -> Int {
+    func number(_ pos: Int, _ count: Int) throws -> Int {
         guard pos >= 0, pos + count <= bytes.count else { throw invalid }
         var result = 0
         for n in 0..<count { result |= Int(bytes[pos+n]) << (8*n) }
@@ -116,7 +116,7 @@ private struct OfficeArchive {
         guard !parts.isEmpty else { throw invalid }
         return result
     }
-    private func unpack(_ entry: Int, amount: Int) throws -> Data {
+    func unpack(_ entry: Int, amount: Int) throws -> Data {
         let local = try number(entry+42,4)
         guard try number(local,4) == 0x04034b50, try number(entry+8,2) & 1 == 0 else { throw invalid }
         let start = try local + 30 + number(local+26,2) + number(local+28,2)

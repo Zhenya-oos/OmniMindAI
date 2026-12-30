@@ -105,7 +105,8 @@ final class TavilyService {
         query: String,
         apiKey: String,
         depth: TavilySearchDepth = .basic,
-        planner: (@MainActor (String, Int) async throws -> String)? = nil
+        planner: (@MainActor (String, Int) async throws -> String)? = nil,
+        onQuery: (@MainActor (String) -> Void)? = nil
     ) async throws -> (context: String, sources: [SearchSource]) {
         guard !apiKey.isEmpty else {
             throw NSError(domain: "Tavily", code: 401, userInfo: [NSLocalizedDescriptionKey: "Не задан Tavily API Key в настройках."])
@@ -167,6 +168,7 @@ final class TavilyService {
             }
             if !issued.insert(candidate + "|" + (item.1 ?? []).joined(separator: ",")).inserted { continue }
             do {
+                await onQuery?(candidate)
                 responses.append(try await fetch(query: candidate, apiKey: apiKey, depth: actualDepth, domains: item.1, strictOfficial: strictOfficial || (count > 1 && !models.isEmpty), intent: query))
             } catch {
                 try Task.checkCancellation()
@@ -194,6 +196,7 @@ final class TavilyService {
             let anchors = SearchQueryPolicy.retryTerms(relevanceQuery)
             let retry = String((anchors.isEmpty ? normalized : anchors).prefix(290)) + suffix
             let retryDomains = (strictOfficial || missingOfficial) ? domain.map { [$0] } : nil
+            await onQuery?(retry)
             do { responses.append(try await fetch(query: retry, apiKey: apiKey, depth: depth, domains: retryDomains, strictOfficial: strictOfficial, intent: query, freshRetry: false)) }
             catch { try Task.checkCancellation(); lastError = error }
         }
@@ -218,6 +221,9 @@ final class TavilyService {
         // Keep the strongest edition of a document, not whichever locale arrived first.
         var seen = Set<String>()
         let unique = ranked.filter { item in
+            if let host = URL(string: item.source.url)?.host?.lowercased(),
+               (host == "linkedin.com" || host.hasSuffix(".linkedin.com")),
+               !query.lowercased().contains("linkedin"), !query.lowercased().contains("линкедин") { return false }
             guard let canonical = SearchQueryPolicy.canonicalURL(item.source.url) else { return false }
             return seen.insert(canonical).inserted
         }

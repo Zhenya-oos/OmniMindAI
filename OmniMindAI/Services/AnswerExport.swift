@@ -18,6 +18,7 @@ struct AnswerExport: Identifiable {
         guard message.role == .assistant, message.imageGenerationPrompt == nil else { return false }
         let text = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text != "...", text != "…", !text.hasPrefix("⚠️") else { return false }
+        if text.range(of: #"^(?:Документ |PDF[- ]файл |Файл ).*создан из ответа №\d+\.$"#, options: .regularExpression) != nil { return false }
         if text.hasPrefix("Документ ") && (text.hasSuffix(" создан из предыдущего ответа.") ||
             text.contains(" создан из ответа №")) { return false }
         return true
@@ -26,6 +27,13 @@ struct AnswerExport: Identifiable {
     static func format(for input: String, explicit: ExportFileFormat?, history: [ChatMessage]) -> ExportFileFormat? {
         let t = normalized(input)
         guard !ChatToolPolicy.explanationOrNegative(t) else { return nil }
+        if let recent = history.last, recent.role == .assistant {
+            if let next = shortFormat(t), canExport(recent) || recent.generatedDocuments?.isEmpty == false { return next }
+            if ["и этот тоже","этот тоже","и это тоже"].contains(t.trimmingCharacters(in: .punctuationCharacters)),
+               canExport(recent) || recent.generatedDocuments?.isEmpty == false {
+                return history.suffix(6).reversed().compactMap { $0.generatedDocuments?.last?.format }.first(where: { $0 != .zip })
+            }
+        }
         if let explicit {
             return ChatToolPolicy.previousAnswerExport(t) ? explicit : nil
         }
@@ -50,10 +58,27 @@ struct AnswerExport: Identifiable {
         return String(text[r])
     }
 
-    static func match(_ input: String, answers: [ChatMessage]) -> Match {
+    private static func shortFormat(_ t: String) -> ExportFileFormat? {
+        guard let name = capture(#"^(?:(?:а|и|если можно|теперь|то|тоже|пожалуйста|также|ещё|еще|это же|этот же|в|в формате)[,\s]+)+(pdf|пдф|пдф-файл|word|ворд|docx|excel|xlsx|pptx|powerpoint)(?:[,\s]+пожалуйста)?[.!?]*$"#, t) else { return nil }
+        switch name {
+        case "word", "ворд", "docx": return .docx
+        case "excel", "xlsx": return .xlsx
+        case "pptx", "powerpoint": return .pptx
+        default: return .pdf
+        }
+    }
+
+    static func match(_ input: String, answers: [ChatMessage], recent: ChatMessage? = nil) -> Match {
         guard !answers.isEmpty else { return .missing }
         let t = normalized(input)
         func at(_ index: Int) -> Match { answers.indices.contains(index) ? .exact(index) : .missing }
+        if shortFormat(t) != nil || ["и этот тоже","этот тоже","и это тоже"].contains(t.trimmingCharacters(in: .punctuationCharacters)) {
+            if let recent, recent.generatedDocuments?.isEmpty == false, !canExport(recent) {
+                guard let n = capture(#"из ответа №(\d+)\."#, recent.content).flatMap({ Int($0) }), n > 0 else { return .choose }
+                return at(n - 1)
+            }
+            return at(answers.count - 1)
+        }
         func unique(_ matches: [Int]) -> Match { matches.count == 1 ? .exact(matches[0]) : .choose }
         if let quote = capture(#"[«“"]([^»”"]+)[»”"]"#, t) {
             return unique(answers.indices.filter { normalized(answers[$0].content).contains(quote) })

@@ -56,7 +56,7 @@ final class DocumentExportService {
         let t = reply.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, !t.hasPrefix("⚠️"), t != "…", t != "...", t != "Модель вернула пустой ответ." else { return false }
         if t.count <= 220, !t.contains("\n") {
-            if t.range(of: #"(?i)^(?:готово|done|готов)[.! ]*$|^(?:(?:готово|done)[!. ]+\s*)?(?:файл|документ|file|document)\b.*(?:создан|готов|скачива|created|ready)"#,options:.regularExpression) != nil { return false }
+            if t.range(of: #"(?i)^(?:готово|done|готов)[.! ]*$|^(?:(?:готово|done)[!. ]+\s*)?(?:файл|документ|pdf[- ]файл|file|document)\b.*(?:создан|готов|скачива|created|ready)"#,options:.regularExpression) != nil { return false }
         }
         return true
     }
@@ -87,8 +87,9 @@ final class DocumentExportService {
     
     static func systemPromptHint(for format: ExportFileFormat) -> String {
         switch format {
+        case .zip: return "Собери исходный текст для упаковки в ZIP."
         case .pptx:
-            return "Создай презентацию: # общий заголовок, ## заголовок каждого слайда, далее короткие тезисы. Приложение преобразует Markdown в настоящий PPTX."
+            return "Первая строка — # и название презентации. Обложка входит в заданное количество слайдов. Затем для каждого слайда пиши ## и короткий заголовок без номера. Дай 2–4 тезиса до 85 знаков, начинай каждый с одного дефиса. Формулы заключай в доллары, расшифруй символы при первом упоминании. Не добавляй служебных замечаний и описаний оформления."
         case .xlsx:
             return """
             ВАЖНО: В приложение OmniMind AI встроен нативный компилятор офисных файлов (.xlsx, .docx, .pdf).
@@ -136,6 +137,8 @@ final class DocumentExportService {
             data = buildDOCXData(title: title, blocks: blocks)
         case .xlsx:
             data = buildXLSXData(title: title, blocks: blocks)
+        case .zip:
+            data = MinimalZipWriter.buildArchive(entries: [("Answer.md", Data(markdown.utf8))])
         case .pptx:
             data = buildPPTXData(title: title, blocks: blocks)
         }
@@ -1074,6 +1077,117 @@ final class DocumentExportService {
         return result
     }
     
+    // PresentationML uses editable text runs. Only delimited math gets script formatting.
+    private func slideRuns(_ text: String, size: Int, color: String, bold: Bool) -> String {
+        func run(_ value: String, _ math: Bool = false, _ shift: Int = 0) -> String {
+            let font = math ? "Cambria Math" : "Arial"
+            let pt = shift == 0 ? size : size * 72 / 100
+            return #"<a:r><a:rPr lang="ru-RU" sz="\#(pt)" b="\#(bold ? 1 : 0)" baseline="\#(shift)"><a:solidFill><a:srgbClr val="\#(color)"/></a:solidFill><a:latin typeface="\#(font)"/><a:cs typeface="\#(font)"/></a:rPr><a:t>\#(xmlEscape(value))</a:t></a:r>"#
+        }
+        let symbols = ["Lambda":"Λ","lambda":"λ","phi":"φ","varphi":"ϕ","rho":"ρ","Omega":"Ω","omega":"ω","sigma":"σ","mu":"μ","nu":"ν","tau":"τ","pi":"π","alpha":"α","beta":"β","gamma":"γ","delta":"δ","Delta":"Δ","eta":"η","theta":"θ","epsilon":"ε","varepsilon":"ε","xi":"ξ","chi":"χ","psi":"ψ","neq":"≠","ne":"≠","pm":"±","times":"×","leq":"≤","geq":"≥","approx":"≈","sim":"∼","cdot":"·","to":"→","rightarrow":"→","infty":"∞","int":"∫","sum":"∑","partial":"∂","nabla":"∇","sqrt":"√","left":"","right":"","exp":"exp","ln":"ln","sin":"sin","cos":"cos"]
+        return MathMarkup.split(text).map { part -> String in
+            guard case .formula(let original, _) = part else {
+                if case .text(let plain) = part { return run(plain) }
+                return ""
+            }
+            var value = original.replacingOccurrences(of: #"\\(?:text|mathrm|mathbf|mathit)\{([^{}]+)\}"#, with:"$1", options:.regularExpression)
+            value = value.replacingOccurrences(of: #"\\(?:d?frac)\{([^{}]+)\}\{([^{}]+)\}"#, with:"($1)/($2)", options:.regularExpression)
+            for (key, symbol) in symbols where value.contains("\\" + key) {
+                value = value.replacingOccurrences(of: "\\\\" + key + "(?![a-zA-Z])", with:symbol, options:.regularExpression)
+            }
+            value = value.replacingOccurrences(of:"-",with:"−").replacingOccurrences(of:"\\,",with:" ")
+            var result = "", plain = ""
+            var i = value.startIndex
+            while i < value.endIndex {
+                let ch = value[i]; i = value.index(after:i)
+                guard (ch == "_" || ch == "^"), i < value.endIndex else { plain.append(ch); continue }
+                if !plain.isEmpty { result += run(plain,true); plain = "" }
+                let index: String
+                if value[i] == "{", let end = value[i...].firstIndex(of:"}") {
+                    index = String(value[value.index(after:i)..<end]); i = value.index(after:end)
+                } else { index = String(value[i]); i = value.index(after:i) }
+                result += run(index, true, ch == "_" ? -24000 : 35000)
+            }
+            return result + (plain.isEmpty ? "" : run(plain,true))
+        }.joined()
+    }
+
+    private func slideXML(_ heading: String, _ lines: [String], page: Int, total: Int, space: Bool) -> String {
+        let cover = lines.isEmpty
+        let accent = space ? "83E8D5" : "FFAD8C"
+        let base = space ? "08182D" : "172342"
+        var id = 1, shapes = ""
+        func box(_ x:Int, _ y:Int, _ w:Int, _ h:Int, _ geometry:String, _ fill:String, _ stroke:String = "", _ text:String = "") {
+            id += 1
+            let paint = fill.isEmpty ? "<a:noFill/>" : #"<a:solidFill><a:srgbClr val="\#(fill)"/></a:solidFill>"#
+            let pen = stroke.isEmpty ? "<a:noFill/>" : #"<a:solidFill><a:srgbClr val="\#(stroke)"/></a:solidFill>"#
+            shapes += #"<p:sp><p:nvSpPr><p:cNvPr id="\#(id)" name="Element \#(id)"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="\#(x*12700)" y="\#(y*12700)"/><a:ext cx="\#(w*12700)" cy="\#(h*12700)"/></a:xfrm><a:prstGeom prst="\#(geometry)"><a:avLst/></a:prstGeom>\#(paint)<a:ln w="11000">\#(pen)</a:ln></p:spPr>\#(text)</p:sp>"#
+        }
+        func label(_ x:Int, _ y:Int, _ width:Int, _ height:Int, _ text:String, _ size:Int, _ color:String, _ bold:Bool = false) {
+            let runs = slideRuns(text, size:size, color:color, bold:bold)
+            let body = #"<p:txBody><a:bodyPr wrap="square" lIns="0" tIns="0" rIns="0" bIns="0" anchor="ctr"><a:normAutofit/></a:bodyPr><a:lstStyle/><a:p><a:pPr><a:buNone/></a:pPr>\#(runs)</a:p></p:txBody>"#
+            box(x,y,width,height,"rect","","",body)
+        }
+        // Vector illustration, drawn below all labels. No external images or network calls.
+        let cx = cover ? 770 : 830, cy = 270, scale = cover ? 1 : 2
+        if space {
+            for j in 0..<38 {
+                let d = j % 4 == 0 ? 3 : 1
+                box(731 + (j*83+page*13)%216, 34+(j*j*17+page*39)%460, d,d,"ellipse","6689AC")
+            }
+            for j in 1...5 {
+                let radius = j * 36 / scale
+                box(cx-radius,cy-radius,radius*2,radius*2,"ellipse","","315371")
+                let angle = Double(j*7+page*3)*0.46
+                let x = cx + Int(Double(radius)*cos(angle)), y = cy + Int(Double(radius)*sin(angle))
+                let d = (j%3+2)*2
+                box(x-d/2,y-d/2,d,d,"ellipse",j == 3 ? "FFC395" : accent)
+            }
+            box(cx-14,cy-14,28,28,"ellipse","FFD2A6")
+        } else {
+            for j in 0..<9 {
+                let radius = (147 - 11*j)/scale
+                box(cx-radius+j*5,cy-radius,radius*2,radius*2,"ellipse","",j == 7 ? accent : "556D97")
+            }
+        }
+        label(49,26,300,22,space ? "OMNIMIND   /   КОСМОС" : "OMNIMIND",1100,accent,true)
+        label(840,26,95,22,String(format:"%02d  /  %02d",page,total),1150,"C4D3E5")
+        if cover {
+            label(48,85,545,350,heading,heading.count > 85 ? 3200 : 3890,"F5F9FC",true)
+            box(50,447,76,4,"rect",accent)
+        } else {
+            label(48,58,810,90,heading,heading.count > 70 ? 2300 : 2850,"F5F9FC",true)
+            box(49,153,640,1,"rect","3C516B")
+            let weights = lines.map { $0.hasPrefix("\u{1D}") ? 1 : max(1, ($0.count+54)/55) }
+            let unit = 332 / max(1, weights.reduce(0,+))
+            var top = 166
+            for (i,line) in lines.enumerated() {
+                let h = weights[i]*unit
+                if line.hasPrefix("\u{1D}"), line.components(separatedBy:"\u{1F}").count <= 8 {
+                    let cells = line.dropFirst().components(separatedBy:"\u{1F}")
+                    let width = 645 / max(1,cells.count)
+                    let header = cells.first?.hasPrefix("\u{1E}") == true
+                    for (column,cell) in cells.enumerated() {
+                        let x = 50 + column*width
+                        box(x,top+1,width-2,h-2,"rect",header ? "245664" : (i.isMultiple(of:2) ? "18314C" : "102641"))
+                        let clean = cell.replacingOccurrences(of:"\u{1E}",with:"")
+                        label(x+6,top+3,width-12,h-6,clean,cells.count > 4 ? 1250 : 1500,header ? accent : "F4F7FF",header)
+                    }
+                    top += h
+                    continue
+                }
+                let bullet = line.hasPrefix("• ")
+                if bullet { box(50,top+h/2-3,6,6,"ellipse",accent) }
+                let value = bullet ? String(line.dropFirst(2)) : line
+                label(bullet ? 70 : 50, top, 635, h, value, unit < 32 ? 1530 : 1800,"E2ECF7")
+                top += h
+            }
+        }
+        box(50,512,860,2,"rect","293E59")
+        box(50,512,860*page/total,2,"rect",accent)
+        return #"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" showMasterSp="0"><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="\#(base)"/></a:solidFill><a:effectLst/></p:bgPr></p:bg><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>\#(shapes)</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>"#
+    }
+
     private func buildPPTXData(title: String, blocks: [DocBlock]) -> Data {
         var slides: [(String, [String])] = []
         var heading = title
@@ -1082,16 +1196,22 @@ final class DocumentExportService {
         func flush() {
             if !lines.isEmpty { headingPending = false; slides.append((heading, lines)); lines = [] }
         }
+        let space = title.range(of:#"(?i)косм|вселенн|зв[её]зд|т[её]мн\w+ энерги|планет|астрон|галактик|cosmolog|universe|dark energy"#,options:.regularExpression) != nil
         func add(_ text: String) {
+            func append(_ line: String) {
+                let used = lines.reduce(0) { $0 + max(1, ($1.count + 54)/55) }
+                if !lines.isEmpty && (lines.count >= 5 || used + (line.count + 54)/55 > 10) { flush() }
+                lines.append(line)
+            }
             for line in text.components(separatedBy: .newlines) where !line.isEmpty {
                 var rest = line[...]
-                while !rest.isEmpty {
-                    let end = rest.index(rest.startIndex, offsetBy: min(rest.count, 86))
-                    let chunk = String(rest[..<end])
-                    lines.append(chunk)
-                    rest = rest[end...]
-                    if lines.count >= 8 { flush() }
+                while rest.count > 440 {
+                    let bound = rest.index(rest.startIndex,offsetBy:440)
+                    guard let end = rest[..<bound].lastIndex(where: { $0.isWhitespace }), end > rest.startIndex else { break }
+                    append(String(rest[..<end]))
+                    rest = rest[rest.index(after:end)...]
                 }
+                if !rest.isEmpty { append(String(rest)) }
             }
         }
         for block in blocks {
@@ -1105,8 +1225,20 @@ final class DocumentExportService {
             case .bullet(let text): add("• " + text)
             case .code(_, let text): add(text)
             case .table(let headers, let rows):
-                add(headers.joined(separator: " | "))
-                for row in rows { add(row.joined(separator: " | ")) }
+                flush()
+                if !headers.isEmpty && headers.count <= 8 && ([headers] + rows).allSatisfy({ row in
+                    row.count == headers.count && row.allSatisfy { $0.count <= 62 && !$0.contains("\n") }
+                }) {
+                    for start in stride(from:0,to:max(1,rows.count),by:5) {
+                        lines = ["\u{1D}\u{1E}" + headers.joined(separator:"\u{1F}")]
+                        lines += rows.dropFirst(start).prefix(5).map { "\u{1D}" + $0.joined(separator:"\u{1F}") }
+                        flush()
+                    }
+                } else {
+                    add(headers.joined(separator: " | "))
+                    for row in rows { add(row.joined(separator: " | ")) }
+                    flush()
+                }
             case .divider: flush()
             }
         }
@@ -1118,7 +1250,7 @@ final class DocumentExportService {
         }
         func put(_ path: String, _ xml: String) { entries.append((path: path, data: Data(xml.utf8))) }
         let content = PptxTemplate.text("[Content_Types].xml")
-        let pres = PptxTemplate.text("ppt/presentation.xml")
+        let pres = PptxTemplate.text("ppt/presentation.xml").replacingOccurrences(of: #"<p:sldSz [^>]*/>"#, with: #"<p:sldSz cx="12192000" cy="6858000" type="screen16x9"/>"#, options: .regularExpression)
         let rel = PptxTemplate.text("ppt/_rels/presentation.xml.rels")
         var overrides = "", ids = "", relations = ""
         for (index, slide) in slides.enumerated() {
@@ -1127,12 +1259,7 @@ final class DocumentExportService {
             overrides += "<Override PartName=\"/ppt/slides/slide\(n).xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slide+xml\"/>"
             ids += "<p:sldId id=\"\(255+n)\" r:id=\"rId\(rid)\"/>"
             relations += "<Relationship Id=\"rId\(rid)\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\" Target=\"slides/slide\(n).xml\"/>"
-            let body = slide.1.map(xmlEscape).joined(separator: "</a:t></a:r><a:br/><a:r><a:rPr sz=\"1800\"/><a:t>")
-            // Replace the body before title so user content cannot be treated as a template marker.
-            let template = PptxTemplate.text("ppt/slides/slide1.xml")
-            let pieces = template.components(separatedBy: "OMNI_TITLE")
-            let tail = pieces[1].replacingOccurrences(of: "OMNI_BODY", with: body)
-            put("ppt/slides/slide\(n).xml", pieces[0] + xmlEscape(String(slide.0.prefix(85))) + tail)
+            put("ppt/slides/slide\(n).xml",slideXML(slide.0,slide.1,page:n,total:slides.count,space:space))
             put("ppt/slides/_rels/slide\(n).xml.rels", PptxTemplate.text("ppt/slides/_rels/slide1.xml.rels"))
         }
         put("[Content_Types].xml", content.replacingOccurrences(of: #"<Override PartName="/ppt/slides/slide1.xml"[^>]*/>"#, with: overrides, options: .regularExpression))
@@ -1166,7 +1293,7 @@ final class DocumentExportService {
 }
 
 // MARK: - Чистый Swift ZIP-архиватор (STORE + IEEE CRC32)
-private enum MinimalZipWriter {
+enum MinimalZipWriter {
     private static let crcTable: [UInt32] = {
         (0..<256).map { i -> UInt32 in
             var c = UInt32(i)
@@ -1177,7 +1304,7 @@ private enum MinimalZipWriter {
         }
     }()
     
-    private static func crc32(_ data: Data) -> UInt32 {
+    static func crc32(_ data: Data) -> UInt32 {
         var crc: UInt32 = 0xFFFFFFFF
         for byte in data {
             let idx = Int((crc ^ UInt32(byte)) & 0xFF)
@@ -1196,13 +1323,15 @@ private enum MinimalZipWriter {
         withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
     }
     
-    static func buildArchive(entries: [(path: String, data: Data)]) -> Data {
+    static func buildArchive(entries: [(path: String, data: Data)], modes: [String:Int] = [:], compressed: [String:Data] = [:]) -> Data {
         var archive = Data()
         var centralDirectory = Data()
         
         for entry in entries {
             let nameData = Data(entry.path.utf8)
             let fileData = entry.data
+            let payload = compressed[entry.path] ?? fileData
+            let method: UInt16 = compressed[entry.path] == nil ? 0 : 8
             let crc = crc32(fileData)
             let size = UInt32(fileData.count)
             let localHeaderOffset = UInt32(archive.count)
@@ -1210,33 +1339,33 @@ private enum MinimalZipWriter {
             appendLE(UInt32(0x04034b50), to: &archive)
             appendLE(UInt16(20), to: &archive)
             appendLE(UInt16(0x0800), to: &archive)
-            appendLE(UInt16(0), to: &archive)
+            appendLE(method, to: &archive)
             appendLE(UInt16(0), to: &archive)
             appendLE(UInt16(0x0021), to: &archive)
             appendLE(crc, to: &archive)
-            appendLE(size, to: &archive)
+            appendLE(UInt32(payload.count), to: &archive)
             appendLE(size, to: &archive)
             appendLE(UInt16(nameData.count), to: &archive)
             appendLE(UInt16(0), to: &archive)
             archive.append(nameData)
-            archive.append(fileData)
+            archive.append(payload)
             
             appendLE(UInt32(0x02014b50), to: &centralDirectory)
-            appendLE(UInt16(20), to: &centralDirectory)
+            appendLE(UInt16(modes[entry.path] == nil ? 20 : 0x0314), to: &centralDirectory)
             appendLE(UInt16(20), to: &centralDirectory)
             appendLE(UInt16(0x0800), to: &centralDirectory)
-            appendLE(UInt16(0), to: &centralDirectory)
+            appendLE(method, to: &centralDirectory)
             appendLE(UInt16(0), to: &centralDirectory)
             appendLE(UInt16(0x0021), to: &centralDirectory)
             appendLE(crc, to: &centralDirectory)
-            appendLE(size, to: &centralDirectory)
+            appendLE(UInt32(payload.count), to: &centralDirectory)
             appendLE(size, to: &centralDirectory)
             appendLE(UInt16(nameData.count), to: &centralDirectory)
             appendLE(UInt16(0), to: &centralDirectory)
             appendLE(UInt16(0), to: &centralDirectory)
             appendLE(UInt16(0), to: &centralDirectory)
             appendLE(UInt16(0), to: &centralDirectory)
-            appendLE(UInt32(0), to: &centralDirectory)
+            appendLE(UInt32(modes[entry.path] ?? 0) << 16, to: &centralDirectory)
             appendLE(localHeaderOffset, to: &centralDirectory)
             centralDirectory.append(nameData)
         }

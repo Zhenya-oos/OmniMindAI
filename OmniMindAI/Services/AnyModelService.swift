@@ -188,7 +188,7 @@ final class AnyModelService {
     func video(prompt: String, model: String, ratio: String, duration: Int, resolution: String, audio: Bool, key: String, onStatus: @MainActor (String) -> Void) async throws -> URL {
         guard MediaGenerationPolicy.videoEnabled else { throw error(400, "Генерация видео отключена.") }
         guard MediaGenerationPolicy.videos.contains(model) else { throw error(400, "Неизвестная видеомодель.") }
-        let r = try request(path: "videos/generations", key: key, body: MediaGenerationPolicy.videoBody(model: model, prompt: prompt, ratio: ratio, duration: duration, resolution: resolution, audio: audio))
+        let r = try request(path: "videos/generations", key: key, body: MediaGenerationPolicy.videoRequestBody(model: model, prompt: prompt, ratio: ratio, duration: duration, resolution: resolution, audio: audio))
         // Submit once. Never automatically repeat a potentially billed POST.
         let data: Data, response: URLResponse
         do { (data, response) = try await URLSession.shared.data(for: r) }

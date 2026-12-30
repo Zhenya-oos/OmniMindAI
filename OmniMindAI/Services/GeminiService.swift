@@ -240,7 +240,7 @@ final class GeminiService {
             var parts: [[String: Any]] = []
             
             if let attachments = msg.attachments {
-                for attachment in attachments {
+                for attachment in attachments where attachment.mimeType != "application/zip" {
                     if let base64 = attachment.base64Data, !base64.isEmpty {
                         parts.append([
                             "inlineData": [
@@ -515,8 +515,9 @@ final class GeminiService {
     }
     
     // MARK: - 4. Генерация видео (Veo)
-    func generateVideo(prompt: String, aspectRatio: String, model: String, apiKey: String) async throws -> URL {
+    func generateVideo(prompt: String, aspectRatio: String, model: String, apiKey: String, resolution: String? = nil) async throws -> URL {
         guard MediaGenerationPolicy.videoEnabled else { throw NSError(domain: "Media", code: 400, userInfo: [NSLocalizedDescriptionKey: "Генерация видео отключена."]) }
+        let requested = MediaGenerationPolicy.requestedRatio(prompt) ?? aspectRatio
         guard !apiKey.isEmpty else {
             throw NSError(domain: "GeminiService", code: 401, userInfo: [NSLocalizedDescriptionKey: "Добавьте Gemini API Key во вкладке Настройки."])
         }
@@ -526,15 +527,12 @@ final class GeminiService {
             throw URLError(.badURL)
         }
         
-        let body: [String: Any] = [
-            "instances": [
-                ["prompt": prompt]
-            ],
-            "parameters": [
-                "aspectRatio": aspectRatio
-            ]
-        ]
-        
+        var parameters = ["aspectRatio": requested]
+        if let size = MediaGenerationPolicy.requestedVideoResolution(prompt, model: model) ?? resolution {
+            parameters["resolution"] = size.lowercased()
+        }
+        let body: [String: Any] = ["instances": [["prompt": prompt]], "parameters": parameters]
+
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

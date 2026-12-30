@@ -7,6 +7,9 @@ import Combine
 @MainActor
 final class GoogleLiveService: ObservableObject {
     @Published private(set) var status = "Готов к подключению"
+    @Published private(set) var connectionTime: Double?
+    private var connectionStart = 0.0
+    private var pauseDuringPlayback = false
     @Published private(set) var isConnected = false
     @Published private(set) var isConnecting = false
     @Published private(set) var isMicActive = false
@@ -33,6 +36,7 @@ final class GoogleLiveService: ObservableObject {
     private let outputFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24000, channels: 1, interleaved: false)!
 
     func start(engine: LiveEngineChoice, key: String, targetLanguage: String, voice: String = "Default", context: String = "", allowInterruption: Bool = true, preview: Bool = false) async {
+        connectionTime = nil; pauseDuringPlayback = !allowInterruption && !engine.isTranslation
         stop(); error = nil; inputText = ""; outputText = ""; transcript = LiveTranscriptBuffer()
         previewOnly = preview; previewCompleted = false; if preview { muted = false }
         guard engine != .classic else { return }
@@ -47,6 +51,7 @@ final class GoogleLiveService: ObservableObject {
         request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
         request.timeoutInterval = 30
         let ws = URLSession.shared.webSocketTask(with: request)
+        connectionStart = ProcessInfo.processInfo.systemUptime
         socket = ws; ws.resume(); status = "Подключение к \(engine.title)…"
         timeout = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 20_000_000_000)
@@ -85,6 +90,7 @@ final class GoogleLiveService: ObservableObject {
         if event.goAway { fail("Google завершает Live-сессию. Подключитесь снова."); return }
         if event.ready && !isConnected {
             timeout?.cancel(); timeout = nil
+            connectionTime = ProcessInfo.processInfo.systemUptime - connectionStart
             try configureAudio()
             isConnecting = false; isConnected = true; status = "Слушаю"
             if previewOnly {
@@ -161,6 +167,7 @@ final class GoogleLiveService: ObservableObject {
             do {
                 for await data in stream {
                     guard let self, !Task.isCancelled, self.sessionID == id else { return }
+                    if self.pauseDuringPlayback && self.isPlaying { continue }
                     try await self.send(GoogleLiveProtocol.audio(data), via: ws)
                 }
                 if let self, !Task.isCancelled, self.sessionID == id { try await self.send(GoogleLiveProtocol.audioEnd, via: ws) }

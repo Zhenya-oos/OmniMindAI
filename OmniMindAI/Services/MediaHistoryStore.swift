@@ -5,11 +5,15 @@ struct StudioHistoryItem: Codable, Identifiable, Equatable, Sendable {
     let createdAt: Date
     let model: String
     let isVideo: Bool
+    var favorite: Bool? = nil
+    var prompt: String? = nil
+    var ratio: String? = nil
+    var quality: String? = nil
     var fileName: String { id.uuidString + (isVideo ? ".mp4" : ".png") }
 }
 
 /// Local-only media library. Each account (including guest) has a separate folder.
-/// No prompts, API keys or provider URLs are written to the index.
+/// No API keys or provider URLs are written to the index.
 struct MediaHistoryStore: Sendable {
     let root: URL
     init(root: URL, owner: UUID?) {
@@ -39,13 +43,20 @@ struct MediaHistoryStore: Sendable {
         }
         try JSONEncoder().encode(items).write(to: index, options: .atomic)
     }
-    func add(model: String, image: Data? = nil, video: URL? = nil) throws -> StudioHistoryItem {
+    func toggle(_ id: UUID) throws {
+        var items = load()
+        guard let i = items.firstIndex(where: { $0.id == id }) else { throw CocoaError(.fileNoSuchFile) }
+        let wasFavorite = items[i].favorite == true
+        items[i].favorite = !wasFavorite
+        try persist(items)
+    }
+    func add(model: String, image: Data? = nil, video: URL? = nil, prompt:String? = nil, ratio:String? = nil, quality:String? = nil) throws -> StudioHistoryItem {
         guard (image != nil) != (video != nil) else { throw CocoaError(.fileWriteUnknown) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         // Generated media can be exported explicitly; don't duplicate it in iCloud backup.
         var dir = root; var values = URLResourceValues(); values.isExcludedFromBackup = true
         try? dir.setResourceValues(values)
-        let item = StudioHistoryItem(id: UUID(), createdAt: Date(), model: model, isVideo: video != nil)
+        let item = StudioHistoryItem(id: UUID(), createdAt: Date(), model: model, isVideo: video != nil, prompt:prompt.map { String($0.prefix(8000)) }, ratio:ratio, quality:quality)
         let previous = load()
         let target = url(for: item)
         do {
