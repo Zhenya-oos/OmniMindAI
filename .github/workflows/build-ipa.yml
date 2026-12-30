@@ -2,7 +2,7 @@ name: Build Unsigned IPA for iOS
 
 on:
   push:
-    branches: [ main, update-3.4, update-3.5, update-3.6, update-3.8, update-3.9, update-4.0 ]
+    branches: [ main, update-3.4, update-3.5, update-3.6, update-3.8, update-3.9, update-4.0, update-5.0 ]
   workflow_dispatch:
 
 jobs:
@@ -55,6 +55,7 @@ jobs:
           bash Tests/Update39RC5/run.sh
           bash Tests/CloudSync/run.sh
           bash Tests/Update39RC7/run.sh
+          bash Tests/Update50/run.sh
 
       - name: Generate project.yml & Xcode Project
         run: |
@@ -90,8 +91,9 @@ jobs:
                   SWIFT_OBJC_BRIDGING_HEADER: OmniMindAI/Native/OmniMindAI-Bridging-Header.h
                   CLANG_CXX_LANGUAGE_STANDARD: "c++17"
                   CLANG_ENABLE_OBJC_ARC: YES
-                  MARKETING_VERSION: "4.0.0"
-                  CURRENT_PROJECT_VERSION: "23"
+                  SWIFT_VERSION: "5.0"
+                  MARKETING_VERSION: "5.0.0"
+                  CURRENT_PROJECT_VERSION: "24"
                   INFOPLIST_FILE: OmniMindAI/Resources/Info.plist
                   GENERATE_INFOPLIST_FILE: NO
                   ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
