@@ -75,6 +75,7 @@ final class AppViewModel: ObservableObject {
         didSet { if !isWebSearchEnabled { currentSearchTask?.cancel(); recentSearch = nil } }
     }
     private var currentSearchTask: Task<(context: String, sources: [SearchSource]), Error>?
+    @Published private(set) var lastWebQueries: [String] = []
     private var recentSearch: (session: UUID?, query: String, depth: TavilySearchDepth, time: Date, context: String, sources: [SearchSource])?
     @Published var tavilySearchDepth: TavilySearchDepth = .basic {
         didSet {
@@ -330,6 +331,26 @@ final class AppViewModel: ObservableObject {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("OmniMindMedia", isDirectory: true)
         return MediaHistoryStore(root: base, owner: activeAccountID)
     }
+    func mediaURL(_ item:StudioHistoryItem) -> URL { studioStore.url(for:item) }
+    func favoriteMedia(_ item:StudioHistoryItem) {
+        guard !isGeneratingMedia else { return }
+        do { try studioStore.toggle(item.id); studioHistory = studioStore.load() }
+        catch { studioError = error.localizedDescription }
+    }
+    func cropStudioImage(to aspect:CGFloat) {
+        guard !isGeneratingMedia, let source = generatedImage?.cgImage, aspect > 0 else { return }
+        let w = min(CGFloat(source.width),CGFloat(source.height)*aspect)
+        let h = min(CGFloat(source.height),CGFloat(source.width)/aspect)
+        let rect = CGRect(x:(CGFloat(source.width)-w)/2,y:(CGFloat(source.height)-h)/2,width:w,height:h)
+        guard let cg = source.cropping(to:rect.integral) else { return }
+        let result = UIImage(cgImage:cg)
+        guard let data = result.pngData() else { return }
+        do {
+            let item = try studioStore.add(model:"Кадрирование",image:data,ratio:"\(cg.width) × \(cg.height)")
+            studioHistory = studioStore.load()
+            openStudioHistory(item)
+        } catch { studioError = error.localizedDescription }
+    }
     func openStudioHistory(_ item: StudioHistoryItem) {
         guard !isGeneratingMedia else { return }
         let url = studioStore.url(for: item)
@@ -358,6 +379,53 @@ final class AppViewModel: ObservableObject {
     private lazy var cloudSync = CloudSyncService(account: cloudAccount)
     @Published private(set) var cloudStatus = "Гостевой режим"
     @Published private(set) var cloudBusy = false
+    @Published private(set) var releaseCatalog = ReleaseCatalog.load("catalog.ios4")
+    @Published private(set) var catalogNotice = ""
+    @Published private(set) var catalogBusy = false
+    @Published var automaticCatalog = UserDefaults.standard.bool(forKey:"catalog.ios4.auto") {
+        didSet { UserDefaults.standard.set(automaticCatalog,forKey:"catalog.ios4.auto") }
+    }
+    func syncReleaseCatalog() async {
+        guard !catalogBusy else { return }
+        catalogBusy = true
+        defer { catalogBusy = false }
+        do {
+            let bytes = try await cloudAccount.request("/rest/v1/omni_release_catalog?channel=eq.ios4&select=configuration&limit=1",method:"GET",timeout:6)
+            let next = try ReleaseCatalog.fromServer(bytes)
+            guard !Task.isCancelled else { return }
+            if next.revision > releaseCatalog.revision {
+                releaseCatalog.save("catalog.ios4.previous")
+                next.save("catalog.ios4")
+                releaseCatalog = next
+                catalogNotice = "Каталог обновлён."
+            } else { catalogNotice = "Более новой версии нет." }
+        } catch { catalogNotice = "Каталог недоступен. Сохранены прежние настройки." }
+    }
+    func restoreCatalog() {
+        guard !catalogBusy else { return }
+        automaticCatalog = false
+        let previous = ReleaseCatalog.load("catalog.ios4.previous")
+        previous.save("catalog.ios4")
+        ReleaseCatalog.builtIn.save("catalog.ios4.previous")
+        releaseCatalog = previous
+        catalogNotice = "Восстановлены предыдущие параметры. Автообновление выключено."
+    }
+    var organizationKey: String { "omni.chat.organization." + (activeAccountID?.uuidString ?? "guest") }
+    // Place the original question in the composer. Never send or spend credits automatically.
+    func repeatQuestion(before reply:ChatMessage, model:String? = nil) {
+        guard !isSending, importingFiles == 0, inputText.isEmpty, pendingAttachments.isEmpty else {
+            chatAlertMessage = "Сначала отправь или убери текущий черновик."; return
+        }
+        let rows = currentMessages
+        guard let index = rows.firstIndex(where:{ $0.id == reply.id }),
+              let question = rows[..<index].last(where:{ $0.role == .user }) else { return }
+        if let model {
+            guard isChatModelAvailable(model) else { chatAlertMessage = "Модель недоступна"; return }
+            selectedMode = .cloud; selectedTextModel = model
+        }
+        inputText = question.content
+        pendingAttachments = question.attachments ?? []
+    }
     private var activeAccountID: UUID?
     private var cloudLoop: Task<Void, Never>?
     private var cloudSyncRunning = false
@@ -380,6 +448,7 @@ final class AppViewModel: ObservableObject {
         loadCloudMetadata()
         loadSessions()
         startCloudLoop()
+        if automaticCatalog { Task { await self.syncReleaseCatalog() } }
         if selectedMode == .local {
             Task {
                 await LocalLLMService.shared.autoLoadLastModelIfNeeded()
@@ -402,14 +471,14 @@ final class AppViewModel: ObservableObject {
     }
     
     // MARK: - Таймер секунд ожидания ответа
-    private func startSendingTimer() {
+    private func startSendingTimer(at began: Double) {
         sendingTimerTask?.cancel()
         sendingElapsedSeconds = 0
         sendingTimerTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 guard !Task.isCancelled, let self, self.isSending else { break }
-                self.sendingElapsedSeconds += 1
+                self.sendingElapsedSeconds = Int(ProcessInfo.processInfo.systemUptime - began)
             }
         }
     }
@@ -809,7 +878,7 @@ final class AppViewModel: ObservableObject {
         blockedHistory = nil
         activeAccountID = next
         generatedImage = nil; generatedVideoURL = nil; studioHistorySelection = nil; studioPrompt = ""; studioError = nil; studioResultInfo = nil
-        studioHistory = studioStore.load(); recentSearch = nil; lastAPIDiagnostic = nil
+        studioHistory = studioStore.load(); recentSearch = nil; lastWebQueries = []; lastAPIDiagnostic = nil
         cloudSync.invalidate()
         let accountFileExists = FileManager.default.fileExists(atPath: sessionsFileURL.path)
         // Clear account-specific context before loading another account.
@@ -954,7 +1023,9 @@ final class AppViewModel: ObservableObject {
                 try? FileManager.default.removeItem(at: doc.fileURL)
                 return nil
             }
-            let reply = "Документ \(format.displayName) создан из ответа №\(number)."
+            guard doc.sizeBytes > 0, FileManager.default.fileExists(atPath: doc.fileURL.path) else { throw CocoaError(.fileNoSuchFile) }
+            let label = format == .pdf ? "PDF-файл" : "Документ " + format.displayName
+            let reply = "\(label) создан из ответа №\(number)."
             appendMessage(ChatMessage(id: answerID, role: .assistant, content: reply, generatedDocuments: [doc]), to: sessionID)
             HapticSoundService.shared.receiveMessage()
             return reply
@@ -967,11 +1038,11 @@ final class AppViewModel: ObservableObject {
     }
 
     // MARK: - Экспорт любого сообщения в .pdf / .docx / .xlsx
-    func exportMessage(_ message: ChatMessage, format: ExportFileFormat) async -> GeneratedDocument? {
+    func exportMessage(_ message: ChatMessage, format: ExportFileFormat, excerpt: String? = nil) async -> GeneratedDocument? {
         let owner = activeAccountID
         do {
             let doc = try await DocumentExportService.shared.exportAsync(
-                markdown: message.content,
+                markdown: excerpt ?? message.content,
                 format: format,
                 suggestedTitle: nil
             )
@@ -1059,6 +1130,9 @@ final class AppViewModel: ObservableObject {
         }
         do {
             let item = try await Task.detached(priority: .userInitiated) { () throws -> ChatAttachment in
+                if ext == "zip" {
+                    return ChatAttachment(fileName: fileName, mimeType: "application/zip", base64Data: data.base64EncodedString(), textContent: nil)
+                }
                 if ext == "pdf" {
                     return ChatAttachment(fileName: fileName, mimeType: "application/pdf",
                                           base64Data: data.base64EncodedString(), textContent: DocumentInput.pdfText(data))
@@ -1137,7 +1211,12 @@ final class AppViewModel: ObservableObject {
                 }
             }
             let queryPlanner = planner
-            let task = Task { try await TavilyService.shared.search(query: contextualQuery, apiKey: key, depth: depth, planner: queryPlanner) }
+            lastWebQueries = []
+            let searchOwner = activeAccountID
+            let task = Task { try await TavilyService.shared.search(query: contextualQuery, apiKey: key, depth: depth, planner: queryPlanner, onQuery: { [weak self] value in
+                guard let self, self.activeAccountID == searchOwner else { return }
+                self.lastWebQueries.append(value)
+            }) }
             currentSearchTask = task
             defer { currentSearchTask = nil }
             let result = try await task.value
@@ -1232,6 +1311,16 @@ final class AppViewModel: ObservableObject {
         }
     }
     
+    private func verifiedOutput(_ text:String, documents:[GeneratedDocument]?) -> String {
+        if documents?.contains(where: { $0.fileExists && $0.sizeBytes > 0 }) == true { return text }
+        let plain = text.trimmingCharacters(in:.whitespacesAndNewlines)
+        if plain.range(of:#"(?i)^(?:готово[.! ]+)?(?:документ|файл|pdf[- ]файл|pdf|docx|xlsx|pptx|document|file)\b.{0,120}(?:создан|готов|прикрепл[её]н|created|attached)"#,options:.regularExpression) != nil,
+           !plain.contains("\n"), !plain.contains("не создан") {
+            return "⚠️ Файл не прикреплён. Для сохранения выбери «Экспорт» под нужным ответом."
+        }
+        return text
+    }
+
     private func buildRequestedDocumentsIfNeeded(from reply: String, requestedFormat: ExportFileFormat?) async -> [GeneratedDocument]? {
         guard let format = requestedFormat else { return nil }
         guard DocumentExportService.hasExportContent(reply) else {
@@ -1277,6 +1366,7 @@ final class AppViewModel: ObservableObject {
     
     @discardableResult
     private func sendMessageReturningReply(overrideText: String?) async -> String? {
+        let sentAt = ProcessInfo.processInfo.systemUptime
         let rawInput = overrideText ?? inputText
         let text = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachmentsToSend = overrideText == nil ? pendingAttachments : []
@@ -1292,8 +1382,57 @@ final class AppViewModel: ObservableObject {
             chatAlertMessage = "Не удалось извлечь текст из «\(unreadable.fileName)». Выберите Gemini с поддержкой PDF или распознайте текст скана."
             return nil
         }
-        let requestedDocFormat = DocumentExportService.detectRequestedFormat(in: text)
-        
+        var archives = attachmentsToSend.filter { $0.mimeType == "application/zip" }
+        var previousZIP: GeneratedDocument?
+        if attachmentsToSend.isEmpty, overrideText == nil,
+           ProjectArchive.wantsEdits(text) || text.range(of: #"(?i)\b(?:проверь|изучи|посмотри|разбери|проанализируй|review|inspect|analyze)\b"#,options:.regularExpression) != nil,
+           text.range(of: #"(?i)\b(?:архив\w*|zip|проект\w*|исходник\w*|archive|project)\b"#, options: .regularExpression) != nil {
+            for turn in currentMessages.suffix(16).reversed() {
+                if let doc = turn.generatedDocuments?.last(where: { $0.format == .zip }) {
+                    previousZIP = doc
+                    break
+                }
+                if let source = turn.attachments?.first(where: { $0.mimeType == "application/zip" }) {
+                    archives = [source]
+                    break
+                }
+            }
+        }
+        guard archives.count <= 1 else {
+            chatAlertMessage = "Отправьте один ZIP с проектом за раз."
+            return nil
+        }
+        let hasProject = previousZIP != nil || !archives.isEmpty
+        let editingProject = hasProject && ProjectArchive.wantsEdits(text)
+        let requestedDocFormat = !hasProject ? DocumentExportService.detectRequestedFormat(in: text) : nil
+        let archiveOwner = activeAccountID
+        var project: ProjectArchive?
+        if hasProject {
+            let file = previousZIP?.fileURL
+            let encodedArchive = archives.first?.base64Data
+            isSending = true
+            councilStatusText = "Читаем ZIP…"
+            defer { isSending = false; councilStatusText = nil }
+            let limit = requestedMode == .local ? 2400 : 120000
+            do {
+                project = try await Task.detached(priority: .userInitiated) {
+                    if let file {
+                        let data = try Data(contentsOf: file, options: .mappedIfSafe)
+                        return try ProjectArchive(bytes: data, query: text, limit: limit)
+                    }
+                    guard let encoded = encodedArchive, let bytes = Data(base64Encoded: encoded) else {
+                        throw DocumentInput.problem("ZIP недоступен. Прикрепите файл повторно.")
+                    }
+                    return try ProjectArchive(bytes: bytes, query: text, limit: limit)
+                }.value
+            } catch {
+                if currentSessionID == targetSessionID { chatAlertMessage = error.localizedDescription }
+                return nil
+            }
+            guard !Task.isCancelled, targetSessionID == currentSessionID, archiveOwner == activeAccountID,
+                  pendingAttachments == attachmentsToSend, inputText == rawInput, selectedMode == requestedMode else { return nil }
+        }
+        let projectNotice = project?.partial == true ? "\n\nИз-за размера проекта модель получила только часть исходников." : ""
         if overrideText == nil {
             inputText = ""
             pendingAttachments.removeAll()
@@ -1306,8 +1445,38 @@ final class AppViewModel: ObservableObject {
         streamingMessageID = answerID
         let generation = UUID()
         streamingGeneration = generation
+        @MainActor func finishProject(_ response: String, model: String) async -> String? {
+            guard let archive = project else { return nil }
+            councilStatusText = "Собираем ZIP…"
+            do {
+                let (data,summary) = try await Task.detached(priority: .userInitiated) { try archive.apply(response) }.value
+                guard !Task.isCancelled, archiveOwner == activeAccountID else { return nil }
+                let doc = GeneratedDocument(fileName: "Project-\(UUID().uuidString).zip", displayTitle: "Проект с изменениями", format: .zip, sizeBytes: Int64(data.count))
+                let target = doc.fileURL
+                try await Task.detached(priority: .userInitiated) { try data.write(to: target, options: .atomic) }.value
+                guard !Task.isCancelled, archiveOwner == activeAccountID, doc.fileExists else {
+                    try? FileManager.default.removeItem(at: target)
+                    return nil
+                }
+                let message = summary + projectNotice + "\nСборка и запуск проекта не выполнялись."
+                self.appendMessage(ChatMessage(id: answerID, role: .assistant, content: message, agentName: model, generatedDocuments: [doc]), to: targetSessionID)
+                return message
+            } catch {
+                guard !Task.isCancelled, archiveOwner == activeAccountID else { return nil }
+                let reason = "ZIP не создан. " + error.localizedDescription + projectNotice
+                self.appendMessage(ChatMessage(id: answerID, role: .assistant, content: reason, agentName: model), to: targetSessionID)
+                return reason
+            }
+        }
+
         let onUpdate: @MainActor (String) -> Void = { [weak self] value in
             guard let self, self.streamingGeneration == generation else { return }
+            if editingProject { self.councilStatusText = "Готовим правки проекта…"; return }
+            if self.sendingTimerTask != nil, !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+                self.sendingTimerTask?.cancel()
+                self.sendingTimerTask = nil
+                self.sendingElapsedSeconds = Int(ProcessInfo.processInfo.systemUptime - sentAt)
+            }
             self.latestStreamingSnapshot = value
             if self.streamingDraft.isEmpty { self.streamingDraft = StreamPresentationPolicy.next(shown: "", received: value) }
             guard self.presentationTask == nil else { return }
@@ -1325,7 +1494,7 @@ final class AppViewModel: ObservableObject {
         }
         councilStatusText = nil
         HapticSoundService.shared.sendMessage()
-        startSendingTimer()
+        startSendingTimer(at:sentAt)
         defer {
             streamingGeneration = nil
             presentationTask?.cancel(); presentationTask = nil
@@ -1350,9 +1519,9 @@ final class AppViewModel: ObservableObject {
         guard let mediaHistory = sessions.first(where: { $0.id == targetSessionID })?.messages, mediaHistory.last?.id == userMsg.id else { return nil }
         let previousTurns = mediaHistory.suffix(14).filter { $0.id != userMsg.id }
         if attachmentsToSend.isEmpty,
-           let format = AnswerExport.format(for: text, explicit: requestedDocFormat, history: Array(mediaHistory.dropLast())) {
+           let format = AnswerExport.format(for: text, explicit: requestedDocFormat, history: Array(mediaHistory.dropLast())), !hasProject {
             let answers = mediaHistory.filter(AnswerExport.canExport)
-            switch AnswerExport.match(text, answers: answers) {
+            switch AnswerExport.match(text, answers: answers, recent: mediaHistory.dropLast().last) {
             case .exact(let index):
                 councilStatusText = "📄 Создаём \(format.displayName)…"
                 return await makeAnswerFile(answers[index], number: index + 1, format: format,
@@ -1370,7 +1539,7 @@ final class AppViewModel: ObservableObject {
         let generatedImages = mediaHistory.filter { $0.role == .assistant }.flatMap { $0.attachments ?? [] }.filter { $0.isImage }
         let attachedImages = attachmentsToSend.filter { $0.isImage }
         let references = attachedImages.isEmpty ? generatedImages : attachedImages
-        let wantsEdit = requestedDocFormat == nil && ChatToolPolicy.isImageEdit(text, hasReference: !references.isEmpty) && (!attachedImages.isEmpty || previousTurns.last?.attachments?.contains(where: { $0.isImage }) == true || text.range(of: #"(?i)отредактир|редактир|вариант|изображен|картин|фото|image|picture"#, options: .regularExpression) != nil)
+        let wantsEdit = !hasProject && requestedDocFormat == nil && ChatToolPolicy.isImageEdit(text, hasReference: !references.isEmpty) && (!attachedImages.isEmpty || previousTurns.last?.attachments?.contains(where: { $0.isImage }) == true || text.range(of: #"(?i)отредактир|редактир|вариант|изображен|картин|фото|image|picture"#, options: .regularExpression) != nil)
         let editReference = wantsEdit ? ChatToolPolicy.referenceIndex(text, count: references.count).map { references[$0] } : nil
         if wantsEdit && editReference == nil {
             appendMessage(ChatMessage(id: answerID, role: .assistant, content: "⚠️ Указанное исходное изображение не найдено."), to: targetSessionID)
@@ -1380,30 +1549,15 @@ final class AppViewModel: ObservableObject {
         let pendingImagePrompt = ChatMediaCommand.pendingPrompt(imageTurns)
         let previousImage = previousTurns.last?.imageGenerationPrompt ?? ChatMediaCommand.recentSuccessfulPrompt(imageTurns)
         var resolvedImagePrompt = wantsEdit ? text : (ChatMediaCommand.contextualVariation(text, previous: pendingImagePrompt ?? previousImage) ?? ChatMediaCommand.imagePrompt(text, pending: pendingImagePrompt ?? previousImage))
-        if resolvedImagePrompt == nil, requestedDocFormat == nil, attachmentsToSend.isEmpty, requestedMode != .local,
+        if overrideText == nil, !hasProject, resolvedImagePrompt == nil, requestedDocFormat == nil, attachmentsToSend.isEmpty, requestedMode != .local,
            ChatMediaCommand.shouldClassify(text, previous: previousImage ?? pendingImagePrompt) {
-            // No hidden paid classifier requests; only an explicitly free route may resolve ambiguity.
-            let context = previousImage ?? pendingImagePrompt
-            let classifierInput = "Запрос: " + String(text.prefix(2000)) + "\nПредыдущий сюжет (если есть): " + String((context ?? "").prefix(1500))
-            let instruction = "Классифицируй только текущий запрос, не выполняй его. Если пользователь однозначно просит создать новое изображение, верни JSON {\"action\":\"generate_image\",\"prompt\":\"полное описание\"}. Для обсуждения, поиска существующей картинки, инструкции, редактирования прикреплённого изображения, видео или сомнения верни {\"action\":\"text\"}. Не генерируй изображение сам."
-            let messages = [ChatMessage(role: .user, content: classifierInput)]
-            do {
-                councilStatusText = "Определяем запрос…"
-                if isCouncilModelAvailable("openrouter/free") {
-                    try await verifyRouterRoute("openrouter/free")
-                    guard AnyModelCatalog.isFreeRouter("openrouter/free") else { throw URLError(.resourceUnavailable) }
-                    let raw = try await OpenRouterService.shared.generateChatResponse(messages: messages, model: "openrouter/free", apiKey: openRouterApiKey, userProfile: "", extraSystemPrompt: instruction, purpose: "Классификация изображения")
-                    resolvedImagePrompt = ChatMediaCommand.classifiedPrompt(raw)
-                } else if AnyModelCatalog.isConfirmedFree("am/free"), !anyModelApiKey.isEmpty {
-                    try await verifyAnyRoute("am/free")
-                    guard AnyModelCatalog.isConfirmedFree("am/free") else { throw URLError(.resourceUnavailable) }
-                    let raw = try await AnyModelService.shared.chat(messages: messages, model: "am/free", key: anyModelApiKey, profile: "", search: nil, system: instruction, streaming: false, onUpdate: { _ in }, purpose: "Классификация изображения").text
-                    resolvedImagePrompt = ChatMediaCommand.classifiedPrompt(raw)
-                }
-            } catch { /* No retry or paid fallback for classification. */ }
+            // Resolve ambiguous intent locally. The user can choose an ordinary reply.
+            let generate = await confirmImage("Создать изображение по этому сообщению? Выбери «Отмена», чтобы продолжить текстом. Оплата на этом шаге не производится.")
+            if generate { resolvedImagePrompt = text }
+            guard currentSessionID == targetSessionID, archiveOwner == activeAccountID else { return nil }
         }
         if Task.isCancelled { return nil }
-        if let prompt = resolvedImagePrompt, (attachmentsToSend.isEmpty || wantsEdit), requestedDocFormat == nil {
+        if !hasProject, let prompt = resolvedImagePrompt, (attachmentsToSend.isEmpty || wantsEdit), requestedDocFormat == nil {
             let imageModel = selectedImageModel
             guard requestedMode != .local, overrideText == nil, currentSessionID == targetSessionID else {
                 let hint = "Для создания или редактирования изображения отправьте запрос в облачном текстовом чате."
@@ -1412,7 +1566,11 @@ final class AppViewModel: ObservableObject {
             }
             let title = AnyModelCatalog.title(imageModel) ?? imageModel
             let action = wantsEdit ? "Редактировать изображение" : "Создать изображение"
-            guard await confirmImage("\(action) · \(title)\n\(String(prompt.prefix(180)))\nВозможна оплата по тарифу модели."),
+            let prior = pendingImagePrompt ?? previousImage
+            let variation = ChatMediaCommand.contextualVariation(text, previous: prior) != nil
+            let settings = MediaGenerationPolicy.chatImageSettings(text, previous: (variation || prompt == prior) ? prior : nil,
+                model: imageModel, ratio: studioAspectRatio, quality: studioQuality)
+            guard await confirmImage("\(action) · \(title)\n\(settings.ratio) · \(settings.quality)\n\(String(prompt.prefix(180)))\nВозможна оплата по тарифу модели."),
                   !Task.isCancelled, currentSessionID == targetSessionID, selectedImageModel == imageModel else {
                 if !Task.isCancelled { appendMessage(ChatMessage(id: answerID, role: .assistant, content: "⚠️ Генерация изображения отменена до отправки."), to: targetSessionID) }
                 return nil
@@ -1423,9 +1581,19 @@ final class AppViewModel: ObservableObject {
                 isGeneratingMedia = true
                 defer { isGeneratingMedia = false; studioStatus = "" }
                 councilStatusText = "🎨 Генерация изображения…"
-                let image = try await generateStudioImage(prompt: prompt, model: imageModel, aspectRatio: MediaGenerationPolicy.chosen(studioAspectRatio, from: MediaGenerationPolicy.ratios(model: imageModel, video: false)), reference: editReference)
+                let image = try await generateStudioImage(prompt: prompt, model: imageModel, aspectRatio: settings.ratio, quality: settings.quality, reference: editReference)
                 try Task.checkCancellation()
                 guard let pixels = image.pngData() else { throw NSError(domain: "Media", code: 3, userInfo: [NSLocalizedDescriptionKey: "Не удалось сохранить изображение."]) }
+                guard archiveOwner == activeAccountID else { return nil }
+                let store = studioStore
+                do {
+                    _ = try await Task.detached(priority:.utility) {
+                        try store.add(model:imageModel,image:pixels,prompt:prompt,ratio:settings.ratio,quality:settings.quality)
+                    }.value
+                    guard archiveOwner == activeAccountID, !Task.isCancelled else { return nil }
+                    studioHistory = store.load()
+                } catch { if archiveOwner == activeAccountID { studioError = "Не удалось записать копию в галерею." } }
+                guard archiveOwner == activeAccountID, !Task.isCancelled else { return nil }
                 let attachment = ChatAttachment(fileName: "Omni-\(UUID().uuidString).png", mimeType: "image/png", base64Data: pixels.base64EncodedString(), textContent: nil)
                 let reply = wantsEdit ? "Создан результат редактирования с исходным изображением. Сохранение неизменённых областей зависит от модели." : (ChatMediaCommand.contextualVariation(text, previous: pendingImagePrompt ?? previousImage) == nil ? "Изображение создано." : "Создан новый вариант изображения по предыдущему сюжету (не точное редактирование исходных пикселей).")
                 appendMessage(ChatMessage(id: answerID, role: .assistant, content: reply, agentName: imageModel, attachments: [attachment], imageGenerationPrompt: String(prompt.prefix(3000))), to: targetSessionID)
@@ -1440,7 +1608,15 @@ final class AppViewModel: ObservableObject {
             }
         }
         guard !Task.isCancelled, let targetHistory = sessions.first(where: { $0.id == targetSessionID })?.messages else { return nil }
-        let historyForContext = targetHistory.compactMap { message -> ChatMessage? in
+        let historyForContext = targetHistory.compactMap { original -> ChatMessage? in
+            var message = original
+            if var items = message.attachments {
+                items.removeAll { $0.mimeType == "application/zip" }
+                if message.id == userMsg.id, let project {
+                    items.append(ChatAttachment(fileName: "Project.txt", mimeType: "text/plain", base64Data: nil, textContent: project.context))
+                }
+                message.attachments = items.isEmpty ? nil : items
+            }
             guard message.role == .assistant else { return message }
             guard let content = ModelCatalogPolicy.contextText(message.content) else { return nil }
             var copy = message
@@ -1450,9 +1626,9 @@ final class AppViewModel: ObservableObject {
             return copy
         }
         let dateInstruction = currentDateSystemInstruction()
-        let docHint = requestedDocFormat.map { "\n\n" + DocumentExportService.systemPromptHint(for: $0) } ?? ""
+        let docHint = editingProject ? ProjectArchive.hint : (requestedDocFormat.map { "\n\n" + DocumentExportService.systemPromptHint(for: $0) } ?? "")
         let combinedSystemInstruction = dateInstruction + docHint
-        let shouldSearchNow = isWebSearchEnabled
+        let shouldSearchNow = project == nil && isWebSearchEnabled
             && !text.isEmpty
             && !TavilyService.shared.shouldSkipSearch(for: buildContextualSearchQuery(currentQuery: text, history: historyForContext))
         
@@ -1462,7 +1638,7 @@ final class AppViewModel: ObservableObject {
                 if shouldSearchNow {
                     councilStatusText = "🌐 Поиск в Tavily..."
                 }
-                let search = await performOptionalWebSearch(query: text, history: historyForContext, depth: tavilySearchDepth)
+                let search = await performOptionalWebSearch(query: project == nil ? text : "", history: historyForContext, depth: tavilySearchDepth)
                 try Task.checkCancellation()
                 if let reason = search.failedReason {
                     councilStatusText = "⚠️ Поиск Tavily: \(reason). Ответ без веб-источников."
@@ -1473,7 +1649,7 @@ final class AppViewModel: ObservableObject {
                     councilStatusText = requestedDocFormat != nil ? "📄 Подготовка документа локально..." : "🧠 Локальная модель генерирует ответ..."
                 }
                 
-                let documents = attachmentsToSend.compactMap { attachment -> String? in
+                let documents = (historyForContext.last?.attachments ?? []).compactMap { attachment -> String? in
                     guard let text = attachment.textContent else { return nil }
                     return "Файл «\(attachment.fileName)»\n\(text)"
                 }
@@ -1483,16 +1659,17 @@ final class AppViewModel: ObservableObject {
                     webContext: search.context,
                     documents: documents, documentHint: docHint,
                     searchInstruction: AssistantContext.searchStatus(hasResults: search.context != nil, attempted: shouldSearchNow),
-                    onUpdate: onUpdate
+                    sessionID: targetSessionID, sentAt: sentAt, onUpdate: onUpdate
                 )
                 try Task.checkCancellation()
                 let activeLocalModel = LocalLLMService.shared.loadedModelName ?? "Локальный ИИ"
+                if editingProject { return await finishProject(reply, model: activeLocalModel) }
                 let generatedDocs = await buildRequestedDocumentsIfNeeded(from: reply, requestedFormat: requestedDocFormat)
                 try Task.checkCancellation()
                 
                 appendMessage(ChatMessage(
                     id: answerID, role: .assistant,
-                    content: reply + searchNotice(search.failedReason),
+                    content: verifiedOutput(reply, documents:generatedDocs) + projectNotice + searchNotice(search.failedReason),
                     agentName: activeLocalModel,
                     sources: citedSources(search.sources, in: reply),
                     generatedDocuments: generatedDocs
@@ -1522,7 +1699,7 @@ final class AppViewModel: ObservableObject {
                 if shouldSearchNow {
                     councilStatusText = "🌐 Поиск в Tavily..."
                 }
-                let search = await performOptionalWebSearch(query: text, history: historyForContext, depth: tavilySearchDepth)
+                let search = await performOptionalWebSearch(query: project == nil ? text : "", history: historyForContext, depth: tavilySearchDepth)
                 try Task.checkCancellation()
                 if let reason = search.failedReason {
                     councilStatusText = "⚠️ Поиск Tavily: \(reason). Ответ без веб-источников."
@@ -1562,12 +1739,14 @@ final class AppViewModel: ObservableObject {
                 }
                 
                 try Task.checkCancellation()
+                if editingProject { return await finishProject(geminiResult.text, model: actualModel) }
                 // Собираем офисные файлы, если модель вызвала Function Calling (create_office_file)
                 var generatedDocs: [GeneratedDocument] = []
                 var failures: [String] = []
                 for req in geminiResult.fileRequests {
                     try Task.checkCancellation()
                     do {
+                        guard DocumentExportService.hasExportContent(req.markdownContent) else { throw CocoaError(.fileWriteUnknown) }
                         let doc = try await DocumentExportService.shared.exportAsync(markdown: req.markdownContent,
                             format: req.format, suggestedTitle: req.title)
                         guard doc.fileExists && doc.sizeBytes > 0 else { throw CocoaError(.fileWriteUnknown) }
@@ -1585,7 +1764,7 @@ final class AppViewModel: ObservableObject {
                     "Успешно создано файлов: \(generatedDocs.count) из \(geminiResult.fileRequests.count).\n\n" + failures.joined(separator: "\n\n")
                 appendMessage(ChatMessage(
                     id: answerID, role: .assistant,
-                    content: resultText + searchNotice(search.failedReason),
+                    content: verifiedOutput(resultText, documents:generatedDocs) + projectNotice + searchNotice(search.failedReason),
                     agentName: actualModel,
                     sources: citedSources(search.sources, in: geminiResult.text),
                     generatedDocuments: generatedDocs.isEmpty ? nil : generatedDocs
@@ -1618,7 +1797,7 @@ final class AppViewModel: ObservableObject {
                 var searchFailure: String? = nil
                 if shouldSearchNow {
                     councilStatusText = "🌐 Поиск в Tavily..."
-                    let search = await performOptionalWebSearch(query: text, history: historyForContext, depth: tavilySearchDepth)
+                    let search = await performOptionalWebSearch(query: project == nil ? text : "", history: historyForContext, depth: tavilySearchDepth)
                 try Task.checkCancellation()
                 if let reason = search.failedReason {
                     councilStatusText = "⚠️ Поиск Tavily: \(reason). Ответ без веб-источников."
@@ -1688,11 +1867,12 @@ final class AppViewModel: ObservableObject {
                         content: criticResult.text
                     )
                 ]
+                if editingProject { return await finishProject(finalResult.text, model: finalResult.actualModelUsed) }
                 let generatedDocs = await buildRequestedDocumentsIfNeeded(from: finalResult.text, requestedFormat: requestedDocFormat)
                 
                 appendMessage(ChatMessage(
                     id: answerID, role: .assistant,
-                    content: finalResult.text + searchNotice(searchFailure),
+                    content: verifiedOutput(finalResult.text, documents:generatedDocs) + projectNotice + searchNotice(searchFailure),
                     agentName: finalResult.actualModelUsed,
                     sources: citedSources(foundSources, in: finalResult.text),
                     consiliumThoughts: thoughts,
@@ -1725,6 +1905,10 @@ final class AppViewModel: ObservableObject {
                             )
                         )
                     }
+                    if editingProject {
+                        appendMessage(ChatMessage(id: answerID, role: .assistant, content: "Консилиум прерван. ZIP не создан."), to: targetSessionID)
+                        return nil
+                    }
                     let fallbackContent = "\(latestStreamingSnapshot.isEmpty ? arch.text : latestStreamingSnapshot)\n\n---\n⚠️ *Финальный этап Консилиума прервался: \(APIErrorMapper.humanReadable(error)). Сохранены доступные результаты; ответы участников находятся в деталях консилиума.*"
                     let generatedDocs = await buildRequestedDocumentsIfNeeded(from: arch.text, requestedFormat: requestedDocFormat)
                     appendMessage(ChatMessage(
@@ -1749,13 +1933,14 @@ final class AppViewModel: ObservableObject {
     }
     
     // MARK: - Медиа-студия
-    private func generateStudioImage(prompt: String, model: String, aspectRatio: String, reference: ChatAttachment? = nil) async throws -> UIImage {
+    private func generateStudioImage(prompt: String, model: String, aspectRatio: String, quality: String, reference: ChatAttachment? = nil) async throws -> UIImage {
         guard availableImageModels.contains(model), ModelCatalogPolicy.isImage(model) else {
             throw NSError(domain: "Media", code: 400, userInfo: [NSLocalizedDescriptionKey: "Выберите доступную модель изображений в медиастудии."])
         }
-        if AnyModelCatalog.isImageRoute(model) { try await verifyAnyRoute(model, image: true); return try await AnyModelService.shared.image(prompt: prompt, key: anyModelApiKey, model: model, ratio: aspectRatio, quality: studioQuality, reference: reference) }
+        if AnyModelCatalog.isImageRoute(model) { try await verifyAnyRoute(model, image: true); return try await AnyModelService.shared.image(prompt: prompt, key: anyModelApiKey, model: model, ratio: aspectRatio, quality: quality, reference: reference) }
         guard reference == nil else { throw NSError(domain: "Media", code: 400, userInfo: [NSLocalizedDescriptionKey: "Для редактирования выберите совместимый маршрут AnyModel. Исходное изображение не будет заменено генерацией с нуля."]) }
-        return try await GeminiService.shared.generateImage(prompt: prompt, aspectRatio: aspectRatio, model: model, apiKey: geminiApiKey)
+        let description = quality == "auto" ? prompt : prompt + "\nImage quality: " + quality
+        return try await GeminiService.shared.generateImage(prompt: description, aspectRatio: aspectRatio, model: model, apiKey: geminiApiKey)
     }
     func createImageInStudio() async {
         guard !isGeneratingMedia, !cloudBusy else { return }
@@ -1774,7 +1959,8 @@ final class AppViewModel: ObservableObject {
         
         do {
             let model = selectedImageModel
-            let img = try await generateStudioImage(prompt: prompt, model: model, aspectRatio: MediaGenerationPolicy.chosen(studioAspectRatio, from: MediaGenerationPolicy.ratios(model: model, video: false)))
+            let settings = MediaGenerationPolicy.chatImageSettings(prompt,previous:nil,model:model,ratio:studioAspectRatio,quality:studioQuality)
+            let img = try await generateStudioImage(prompt: prompt, model: model, aspectRatio: settings.ratio, quality: settings.quality)
             guard owner == activeAccountID else { return }
             generatedImage = img
             studioResultInfo = "\(Int(img.size.width * img.scale)) × \(Int(img.size.height * img.scale)) px"
@@ -1782,7 +1968,7 @@ final class AppViewModel: ObservableObject {
                 generatedImageData = data
                 do {
                     let store = studioStore
-                    let item = try await Task.detached(priority: .utility) { try store.add(model: model, image: data) }.value
+                    let item = try await Task.detached(priority: .utility) { try store.add(model: model, image: data, prompt: prompt, ratio:settings.ratio, quality:settings.quality) }.value
                     guard owner == activeAccountID else { return }
                     studioHistorySelection = item.id; studioHistory = studioStore.load()
                 }
