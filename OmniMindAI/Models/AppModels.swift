@@ -149,6 +149,7 @@ enum ExportFileFormat: String, Codable, CaseIterable, Identifiable, Hashable {
     case docx
     case xlsx
     case pptx
+    case zip
     
     var id: String { rawValue }
     
@@ -160,6 +161,7 @@ enum ExportFileFormat: String, Codable, CaseIterable, Identifiable, Hashable {
         case .docx: return "Word (.docx)"
         case .xlsx: return "Excel (.xlsx)"
         case .pptx: return "PowerPoint (.pptx)"
+        case .zip: return "Архив ZIP"
         }
     }
     
@@ -173,6 +175,7 @@ enum ExportFileFormat: String, Codable, CaseIterable, Identifiable, Hashable {
         case .docx: return "doc.text.fill"
         case .xlsx: return "tablecells.fill"
         case .pptx: return "rectangle.on.rectangle"
+        case .zip: return "doc.zipper"
         }
     }
     
@@ -182,6 +185,7 @@ enum ExportFileFormat: String, Codable, CaseIterable, Identifiable, Hashable {
         case .docx: return .blue
         case .xlsx: return .green
         case .pptx: return .orange
+        case .zip: return .purple
         }
     }
 }
