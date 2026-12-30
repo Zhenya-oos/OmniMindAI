@@ -15,6 +15,7 @@ import Foundation
             precondition(GGUFFilePolicy.unsupportedReason(model+n+".gguf") != nil)
         }
         let office = DocumentExportService.shared
+        precondition(!DocumentExportService.hasExportContent("PDF-файл создан из ответа №2."))
         let solve = ChatMessage(role: .assistant, content: "# Разбор задачи\n\nРешение $w(a)=-1$ и $x_1=42$.\n\n| x | y |\n|---|---|\n| 1 | 2 |\n\nИтог_789")
         let code = ChatMessage(role: .assistant, content: "С кодингом у меня всё довольно бодро")
         let doc = try office.export(markdown: code.content, format: .docx)
@@ -61,6 +62,23 @@ import Foundation
             precondition(item.sizeBytes > 0)
             try FileManager.default.moveItem(at:item.fileURL,to:item.fileURL.deletingLastPathComponent().appendingPathComponent("test."+f.fileExtension))
         }
+        let deck = try office.export(markdown: #"""
+        # Динамическая тёмная энергия
+        ## Расширение Вселенной
+        - Ускоренное расширение означает $q_0 < 0$.
+        - Космологическая постоянная $\Lambda$ соответствует $w = -1$.
+        - Для динамической энергии $w(z)$ может меняться со временем.
+        - Обозначение $\rho_\Lambda$ описывает плотность энергии вакуума.
+        ## Квинтэссенция
+        - Скалярное поле $\phi$ и его потенциал $V(\phi)$.
+        - Эффективный параметр $w_{\text{eff}} \neq -1$.
+        ## Обозначения
+        | Символ | Смысл |
+        | --- | --- |
+        | $\phi$ | Скалярное поле |
+        | $V(\phi)$ | Потенциал поля |
+        """#,format:.pptx)
+        try FileManager.default.moveItem(at:deck.fileURL,to:deck.fileURL.deletingLastPathComponent().appendingPathComponent("science.pptx"))
         let vm = Harness()
         vm.sessions = [ChatSession(title:"Основной чат", messages:[solve,code]),
                        ChatSession(title:"Другой чат", messages:[code])]
@@ -69,6 +87,11 @@ import Foundation
         precondition(vm.currentMessages.last?.generatedDocuments?.first?.displayTitle.contains("кодингом") == true)
         await vm.send(follow)
         precondition(vm.currentMessages.last?.generatedDocuments?.first?.displayTitle == "Разбор задачи")
+        for command in ["И если можно то и в пдф","А теперь в PDF","И этот тоже"] {
+            let recent = vm.currentMessages.last
+            precondition(format(command, vm.currentMessages) == (command == "И этот тоже" ? .docx : .pdf))
+            precondition(AnswerExport.match(command,answers:answers,recent:recent) == .exact(0))
+        }
         await vm.send("Перенеси первый ответ в Excel")
         precondition(vm.currentMessages.last?.generatedDocuments?.first?.format == .xlsx)
         await vm.send("Перенеси ответ №20 в ворд")

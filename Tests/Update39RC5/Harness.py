@@ -33,6 +33,7 @@ struct HapticSoundService {
         let targetSessionID = currentSessionID
         let overrideText: String? = nil
         let attachmentsToSend: [ChatAttachment] = []
+        let hasProject = false
         appendMessage(ChatMessage(role:.user,content:text),to:targetSessionID)
         let mediaHistory = currentMessages
 ''' + flow + '''

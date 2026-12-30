@@ -20,3 +20,17 @@ assert 'b11556' in Path('Vendor/LLM/Package.swift').read_text()
 assert 'GenerationLimit.check(tokenBuffer' in Path('Vendor/LLM/Sources/LLM/LLM.swift').read_text()
 assert 'AnswerExportPicker(request: request)' in Path('OmniMindAI/Views/ChatView.swift').read_text()
 print("RC5: package, CI and picker connected")
+
+with zipfile.ZipFile(Path(sys.argv[1])/'science.pptx') as z:
+    assert z.testzip() is None
+    for name in z.namelist():
+        if name.endswith(('.xml','.rels')): ET.fromstring(z.read(name))
+    assert 'cx="12192000"' in z.read('ppt/presentation.xml').decode()
+    slides = [z.read(f'ppt/slides/slide{i}.xml').decode() for i in [1,2,3,4]]
+    assert "Потенциал поля" in slides[-1] and "245664" in slides[-1]
+    assert all('prst="ellipse"' in x for x in slides)
+    content=''.join(slides)
+    for symbol in ['Λ','ρ','φ','≠','baseline="-24000"','eff']:
+        assert symbol in content,symbol
+    assert '$' not in content and '\\Lambda' not in content and '• •' not in content
+print('4.0: scientific presentation, Unicode, indices, backgrounds, widescreen passed')
