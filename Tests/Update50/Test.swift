@@ -10,6 +10,32 @@ struct Update50 {
         let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 30, hour: 21))!
         let later = now.addingTimeInterval(3600)
 
+        var sample = OmniState()
+        sample.options.learn = true
+        let actual = "А я что-то устал сегодня. Я уже 16 лет бьюсь над загадкой темной энергии. И диплом физика-теоретика, если честно вообще не помогает. Загадка, почему-то до сих пор, не раскрыта. А уже как будто бы и пора"
+        sample.observe(actual,chat:chat,now:now)
+        print(sample.book.visible.map { $0.text })
+        precondition(sample.book.visible.count == 2 && sample.book.visible.contains { $0.text.contains("16 лет") } && sample.book.visible.contains { $0.text == "У меня диплом физика-теоретика" })
+        sample.observe(actual,chat:chat,now:later)
+        precondition(sample.book.visible.count == 2)
+        precondition(OmniCapture.fragments("Кстати, меня зовут Женя, я живу в Москве и люблю чай.",explicit:false).count == 3)
+        precondition(OmniCapture.fragments("Запомни, что я люблю чай. Моего кота зовут Локи",explicit:true).count == 2)
+        precondition(OmniCapture.fragments("Я работаю над книгой. Не запоминай это",explicit:false).isEmpty)
+        precondition(OmniCapture.verifiedQuotes(#"["Я пишу статьи","Я люблю футбол"]"#,source:"Я пишу статьи").count == 1)
+        func parse(_ s:String) -> OmniReminder? { OmniTime.parse(s,chat:chat,now:now,calendar:calendar) }
+        precondition(parse("Напомни через полчаса полить цветы")?.next == now.addingTimeInterval(1800))
+        precondition(parse("Напомни мне завтра в 10:00 проверить кэш")?.next == now.addingTimeInterval(13*3600))
+        precondition(parse("Напомни покормить Локи завтра в 7 вечера")?.title == "покормить Локи")
+        precondition(parse("Напомни покормить Локи завтра в 7 вечера")?.next == now.addingTimeInterval(22*3600))
+        precondition(parse("Напомни каждый день в 9:15 открыть почту")?.cadence == .daily)
+        precondition(parse("Напомни 31.12.2026 в 10:00 проверить кэш")?.next == now.addingTimeInterval(13*3600))
+        precondition(parse("Напомни сегодня в 10:00 выйти") == nil)
+        precondition(parse("Напомни завтра проверить кэш") == nil)
+        precondition(parse("Напомни в 25:71 выйти") == nil)
+        precondition(parse("Напомни в пятницу в 12:00 позвонить")?.next == now.addingTimeInterval(39*3600))
+        precondition(parse("Напомни через пять минут выйти")?.next == now.addingTimeInterval(300))
+        precondition(parse("Напомни через 1 час 30 минут позвонить")?.next == now.addingTimeInterval(5400))
+        precondition(parse("Напомни 1 января в десять утра проверить кэш")?.next == now.addingTimeInterval(37*3600))
         var state = OmniState()
         precondition(!state.options.sync && !state.options.proactive && !state.options.cloudRecall && !state.options.automatic)
         state.options.name = "Такт младший😀"
@@ -133,6 +159,18 @@ struct Update50 {
         precondition(OmniRoute.select(routes,query:"Тёмная энергия",image:false,selected:"flash") == "reason")
         precondition(OmniRoute.select(routes,query:"Код",image:true,selected:"coder") == "flash")
         precondition(OmniRoute.select(Array(routes.dropLast()),query:"",image:true,selected:"variable") == nil)
+        let check = AppViewModel()
+        check.openAgentAccount()
+        check.agent.options.personal = true
+        check.agent.options.learn = true
+        check.rememberTurn(actual,chat:chat)
+        precondition(check.agent.book.visible.count == 2 && check.agentToast?.message == "Память обновлена")
+        precondition(check.handleAgentCommand("Запомни, что я люблю кофе",chat:chat) && check.agent.book.visible.count == 3)
+        precondition(check.handleAgentCommand("Напомни завтра покормить Локи",chat:chat) && check.agentQuestion != nil)
+        precondition(check.handleAgentCommand("в 10:00",chat:chat) && check.agentQuestion == nil)
+        precondition(check.agent.reminders.count == 1 && check.pendingReminder == nil)
+        check.undoReminder(check.agentToast!.undo!)
+        precondition(check.agent.reminders.isEmpty)
         let vm = AppViewModel()
         vm.openAgentAccount()
         vm.agent.options.automatic = true

@@ -19,6 +19,10 @@ extension = extension[extension.index("@MainActor"):]
 extension = extension.replace("OmniStore(owner: owner)","OmniStore(owner: owner, directory: testRoot)").replace("OmniStore(owner: agentOwner)","OmniStore(owner: agentOwner, directory: testRoot)")
 (out/"Controller.swift").write_text('''import Foundation
 struct CloudFailure: Error { let message: String }
+struct LocalLLMService {
+    static let shared = Self()
+    var isModelLoaded = false
+}
 struct ChatSession { let id: UUID }
 struct UIApplication {
     static let shared = Self()
@@ -57,6 +61,10 @@ struct RouterPricingRegistry {
     }
 }
 ''' + head + '''
+    var agentToast: AgentToast?
+    var agentQuestion: (chat:UUID,line:String)?
+    var semanticWork: Task<Void,Never>?
+    var inputText = ""
     var activeAccountID: UUID?
     var cloudEnabled = false, cloudBusy = false
     var sessions: [ChatSession] = []
