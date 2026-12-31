@@ -17,17 +17,19 @@ struct OmniFact: Identifiable, Codable, Equatable, Sendable {
     var pinned = false
     var deleted = false
     var automatic = false
+    var importance: Double? = nil
 
     mutating func forget(at date: Date) {
         text = ""
         deleted = true
         pinned = false
+        importance = nil
         changed = max(date, changed.addingTimeInterval(0.001))
     }
 }
 
-// Extract only first-person statements and explicit notes. The assistant, attachments,
-// search results and imported histories never call this parser.
+// Shared validation and labels for explicit notes, editing and check-in suggestions.
+// Passive writes are proposed by the current chat model and applied by OmniTurn.
 enum OmniCapture {
     static func safe(_ text: String) -> Bool {
         guard (2...360).contains(text.count), text.utf8.count <= 1440 else { return false }
@@ -150,6 +152,7 @@ enum OmniRecall {
                        browsing: Bool = false, semantic: ((String) -> Double)? = nil) -> [OmniFact] {
         let q = terms(query)
         let recallAll = OmniCapture.normalized(query).range(of: #"что (?:ты )?(?:обо мне (?:знаешь|помнишь)|(?:знаешь|помнишь) обо мне)|what do you (?:know|remember) about me"#, options: .regularExpression) != nil
+        let asksProjects = !browsing && OmniCapture.normalized(query).range(of: #"\b(?:мои(?:х|ми)? проект\w*|какие (?:у меня )?проекты|над чем я работаю|что я (?:строю|разрабатываю|создаю)|my projects)\b"#,options:.regularExpression) != nil
         var hits: [(Int, OmniFact)] = []
         for fact in facts where !fact.deleted {
             let age = now.timeIntervalSince(fact.changed) / 86400
@@ -158,9 +161,13 @@ enum OmniRecall {
             if browsing && normalizedMatch(fact.text, query) { score += 100 }
             if !browsing && fact.pinned { score += 100 }
             if !browsing && (fact.slot == "name" || fact.kind == .preference) { score += 3 }
+            if asksProjects && fact.kind == .project { score += 12 }
             if recallAll { score += 4 }
             if score < 100, let similarity = semantic?(fact.text), similarity > 0.62 { score += Int(similarity * 10) }
-            if score > 0 { hits.append((score, fact)) }
+            if score > 0 {
+                score += Int(min(1,max(0,fact.importance ?? 0)) * 3)
+                hits.append((score, fact))
+            }
         }
         hits.sort { a, b in a.0 == b.0 ? a.1.changed > b.1.changed : a.0 > b.0 }
         return hits.map { $0.1 }

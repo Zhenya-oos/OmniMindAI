@@ -807,6 +807,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         messages: [ChatMessage],
         userProfile: String,
         identity: String = "Твоё имя — Омни.",
+        dateUserTurns: Bool = false,
         webContext: String? = nil,
         documents: [String] = [],
         documentHint: String = "",
@@ -859,6 +860,13 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
             return "Пустой запрос."
         }
         let lastUserMessage = Self.sanitizeForLocalPrompt(messages[lastUserIndex].content)
+        // A changing clock in the system prompt would reset the entire KV cache each minute.
+        // Recreate the same timestamp for the same message when it moves into history.
+        func promptBody(_ text: String, for message: ChatMessage) -> String {
+            guard dateUserTurns, message.role == .user else { return text }
+            return "[\(OmniTurn.clock(for:message.timestamp,calendar:.current))]\n" + text
+        }
+        let question = promptBody(lastUserMessage, for: messages[lastUserIndex])
         let continuing = messages[..<lastUserIndex].contains { $0.role == .assistant && !Self.isEmptyOrPlaceholder($0.content) }
         let opening = LocalOpening(continuing: continuing, request: lastUserMessage)
         let stream: @MainActor (String) -> Void = { text in
@@ -916,13 +924,13 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
             Профиль (данные): \(String(Self.sanitizeForLocalPrompt(userProfile).prefix(300)))
             Контекст диалога:
             \(String(history.suffix(eco ? 450 : 850)))
-            Вопрос: \(lastUserMessage)
+            Вопрос: \(question)
             """
             guard prompt.count <= 6000 else {
                 throw DocumentInput.problem("Слишком большой запрос для локального анализа фото. Сократите вопрос или отправьте вложения по очереди.")
             }
             let response = try await generateVision(model: activeFileName, projector: projector, pixels: pixels, prompt: prompt, eco: eco, stats: stats, onUpdate: stream)
-            return opening.display(response) + warning
+            return OmniWire.addingNotice(warning, to:opening.display(response))
         }
 
         let formatter = DateFormatter()
@@ -965,7 +973,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
             let sanitized = Self.sanitizeForLocalPrompt(body) + ((msg.attachments ?? []).contains(where: { $0.isImage }) ? " [Прикреплено фото]" : "")
             guard !sanitized.isEmpty, sanitized != "...", !sanitized.hasPrefix("⚠️") else { return nil }
             let trimmed = String(sanitized.prefix(webContext == nil ? 900 : 450))
-            return Chat(role: msg.role == .user ? .user : .bot, content: trimmed)
+            return Chat(role: msg.role == .user ? .user : .bot, content: promptBody(trimmed, for:msg))
         }
         
         // A vision turn releases the text weights. Otherwise keep a single model
@@ -996,7 +1004,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         let capacity = activeLLM.core.maxTokenCount
         var fitted = cleanHistory
         while true {
-            let prompt = activeLLM.preprocess(lastUserMessage, fitted, mode)
+            let prompt = activeLLM.preprocess(question, fitted, mode)
             let used = await activeLLM.core.encode(prompt).count
             try Task.checkCancellation()
             if used > 0 && used <= capacity - 128 { break }
@@ -1009,7 +1017,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
         activeLLM.history = fitted
         reuseSession = sessionID
         hasRunInferenceInCurrentContext = true
-        let firstAttempt = await runRespond(llm: activeLLM, prompt: lastUserMessage, onUpdate: stream)
+        let firstAttempt = await runRespond(llm: activeLLM, prompt: question, onUpdate: stream)
         let cleanedFirst = opening.display(Self.cleanOutput(firstAttempt))
         
         try Task.checkCancellation()
@@ -1023,13 +1031,13 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
             }
             stats.textTokens(sample.tokens, elapsed: sample.last - sample.first, input: sample.prompt,
                              cached: sample.reused, prefill: sample.prefill, load: needsLoad ? (lastLoadSeconds ?? 0) : 0)
-            return cleanedFirst + warning
+            return OmniWire.addingNotice(warning, to:cleanedFirst)
         }
         
         activeLLM.reset()
         activeLLM.history = Array(fitted.suffix(2))
         try Task.checkCancellation()
-        let secondAttempt = await runRespond(llm: activeLLM, prompt: lastUserMessage, onUpdate: stream)
+        let secondAttempt = await runRespond(llm: activeLLM, prompt: question, onUpdate: stream)
         let cleanedSecond = opening.display(Self.cleanOutput(secondAttempt))
         try Task.checkCancellation()
         if !Self.isEmptyOrPlaceholder(cleanedSecond) {
@@ -1037,7 +1045,7 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
             stats.cacheStatus("повтор после пустого ответа")
             stats.textTokens(sample.tokens, elapsed: sample.last - sample.first, input: sample.prompt,
                              cached: sample.reused, prefill: sample.prefill, load: needsLoad ? (lastLoadSeconds ?? 0) : 0)
-            return cleanedSecond + warning
+            return OmniWire.addingNotice(warning, to:cleanedSecond)
         }
 
         throw NSError(domain: "LocalLLM", code: 502, userInfo: [

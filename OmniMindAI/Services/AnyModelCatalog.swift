@@ -89,6 +89,7 @@ struct AnyModelRoute: Codable, Equatable {
     var modalities: [String]? = nil
     var displayName: String? = nil
     var scales: [String: [String: Double]]? = nil
+    var supportsTools: Bool? = nil
     var id: String { (AnyModelCatalog.text.contains(raw) || MediaGenerationPolicy.images.contains(raw)) ? raw : "anymodel:" + raw }
     var isChat: Bool { kind == nil || kind == "imageToText" }
     var knownPrice: Bool {
@@ -125,13 +126,26 @@ struct AnyModelRoute: Codable, Equatable {
                         scales = try? c.decodeIfPresent([String: [String: Double]].self, forKey: .scales)
                     }
                 }
-                struct Modalities: Decodable { let input_modalities: [String]? }
+                struct Modalities: Decodable {
+                    let input_modalities: [String]?
+                    let tools: Bool?
+                    let function_calling: Bool?
+                    enum CodingKeys: String, CodingKey { case input_modalities, tools, function_calling }
+                    init(from decoder: Decoder) throws {
+                        let c = try decoder.container(keyedBy: CodingKeys.self)
+                        input_modalities = try? c.decode([String].self, forKey:.input_modalities)
+                        tools = try? c.decode(Bool.self, forKey:.tools)
+                        function_calling = try? c.decode(Bool.self, forKey:.function_calling)
+                    }
+                }
                 let id: String; let kind: String?; let billing: Billing?; let name: String?
                 let capabilities: Modalities?; let architecture: Modalities?
-                enum CodingKeys: String, CodingKey { case id, kind, billing, name, capabilities, architecture }
+                let supported: [String]?
+                enum CodingKeys: String, CodingKey { case id, kind, billing, name, capabilities, architecture, supported_parameters }
                 init(from decoder: Decoder) throws {
                     let c = try decoder.container(keyedBy: CodingKeys.self)
                     id = try c.decode(String.self, forKey: .id)
+                    supported = try? c.decodeIfPresent([String].self, forKey:.supported_parameters)
                     kind = try c.decodeIfPresent(String.self, forKey: .kind)
                     billing = try? c.decodeIfPresent(Billing.self, forKey: .billing)
                     name = try? c.decodeIfPresent(String.self, forKey: .name)
@@ -146,7 +160,7 @@ struct AnyModelRoute: Codable, Equatable {
         let result = rows.compactMap { row -> Self? in
             guard row.id.range(of: #"^[a-zA-Z0-9._:/-]{1,200}$"#, options: .regularExpression) != nil,
                   row.id.contains("/"), !row.id.hasPrefix("anymodel:"), seen.insert(row.id).inserted else { return nil }
-            return Self(raw: row.id, kind: row.kind, unit: row.billing?.unit, input: row.billing?.coefficient?.input, output: row.billing?.coefficient?.output, base: row.billing?.base_tokens, modalities: row.capabilities?.input_modalities ?? row.architecture?.input_modalities, displayName: row.name, scales: row.billing?.scales)
+            return Self(raw: row.id, kind: row.kind, unit: row.billing?.unit, input: row.billing?.coefficient?.input, output: row.billing?.coefficient?.output, base: row.billing?.base_tokens, modalities: row.capabilities?.input_modalities ?? row.architecture?.input_modalities, displayName: row.name, scales: row.billing?.scales, supportsTools: row.capabilities?.tools ?? row.capabilities?.function_calling ?? row.supported?.contains("tools"))
         }
         guard !result.isEmpty else { throw NSError(domain: "AnyModelCatalog", code: 502, userInfo: [NSLocalizedDescriptionKey: "Пустой каталог AnyModel"]) }
         return result
@@ -169,6 +183,8 @@ final class RouterPricingRegistry {
     private var inputModalities: [String: [String]] = [:]
     private var confirmed = false
     private var variableIDs = Set<String>()
+    private var toolIDs = Set<String>()
+    func supportsTools(_ id: String) -> Bool { lock.lock(); defer { lock.unlock() }; return toolIDs.contains(id) }
     static func isFree(_ item: [String: Any]) -> Bool {
         guard let pricing = item["pricing"] as? [String: Any], pricing["prompt"] != nil, pricing["completion"] != nil else { return false }
         return pricing.values.allSatisfy { Double(String(describing: $0)) == 0 }
@@ -189,6 +205,10 @@ final class RouterPricingRegistry {
             guard let id = row["id"] as? String, let a = row["architecture"] as? [String: Any], let inputs = a["input_modalities"] as? [String] else { return nil }
             return (id, inputs)
         }, uniquingKeysWith: { first, _ in first })
+        toolIDs = Set(rows.compactMap { row -> String? in
+            guard (row["supported_parameters"] as? [String])?.contains("tools") == true else { return nil }
+            return row["id"] as? String
+        })
         variableIDs = Set(rows.compactMap { row -> String? in
             guard let id = row["id"] as? String else { return nil }
             guard let p = row["pricing"] as? [String: Any], p["prompt"] != nil, p["completion"] != nil, p.values.allSatisfy({ (Double(String(describing: $0)).map { $0.isFinite && $0 >= 0 }) == true }) else { return id }; return nil

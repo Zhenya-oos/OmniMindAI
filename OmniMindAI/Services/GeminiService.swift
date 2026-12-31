@@ -91,7 +91,8 @@ final class GeminiService {
         extraSystemPrompt: String? = nil,
         enableFileTool: Bool = true,
         forceFileTool: Bool = false,
-        onUpdate: (@MainActor (String) -> Void)? = nil
+        onUpdate: (@MainActor (String) -> Void)? = nil,
+        agentTurn: OmniTurn? = nil, nativeAllowed: Bool = true
     ) async throws -> GeminiChatResponse {
         guard !apiKey.isEmpty else {
             throw NSError(domain: "GeminiService", code: 401, userInfo: [NSLocalizedDescriptionKey: "Добавьте Gemini API Key во вкладке Настройки."])
@@ -122,17 +123,32 @@ final class GeminiService {
         
         let contents = buildContents(from: messages, searchContext: searchContext)
         
-        let payloadWithTools = buildRequestBody(
+        let native = agentTurn != nil && nativeAllowed && !enableFileTool
+        if let agentTurn { systemParts.append(agentTurn.instruction(native:native)) }
+        var payloadWithTools = buildRequestBody(
             contents: contents,
             systemParts: systemParts,
             includeFileTool: enableFileTool,
             forceFileTool: forceFileTool
         )
         
-        if !enableFileTool, let onUpdate {
+        if native, let agentTurn {
+            payloadWithTools["tools"] = [["functionDeclarations":[agentTurn.tools.declaration]]]
+        }
+        if !enableFileTool, onUpdate != nil || agentTurn != nil {
+            let update: @MainActor (String) -> Void = onUpdate ?? { _ in }
             let streamURL = URL(string: url.absoluteString.replacingOccurrences(of: ":generateContent?", with: ":streamGenerateContent?alt=sse&"))!
-            let result = try await streamText(url: streamURL, body: payloadWithTools, trace: trace, onUpdate: onUpdate)
-            trace.success(); return result
+            do {
+                let result = try await streamText(url:streamURL,body:payloadWithTools,trace:trace,onUpdate:update,agent:agentTurn != nil)
+                trace.success(); return result
+            } catch {
+                let failure = error as NSError
+                guard native, failure.domain == "HTTP", failure.code == 400 else { throw error }
+                try Task.checkCancellation()
+                return try await generateChatResponseWithTools(messages:messages,model:model,apiKey:apiKey,
+                    userProfile:userProfile,searchContext:searchContext,extraSystemPrompt:extraSystemPrompt,
+                    enableFileTool:false,onUpdate:onUpdate,agentTurn:agentTurn,nativeAllowed:false)
+            }
         }
         do {
             let data = try await sendGenerateRequest(url: url, body: payloadWithTools)
@@ -166,7 +182,8 @@ final class GeminiService {
         userProfile: String,
         searchContext: String? = nil,
         extraSystemPrompt: String? = nil,
-        onUpdate: (@MainActor (String) -> Void)? = nil
+        onUpdate: (@MainActor (String) -> Void)? = nil,
+        agentTurn: OmniTurn? = nil
     ) async throws -> String {
         let result = try await generateChatResponseWithTools(
             messages: messages,
@@ -177,12 +194,12 @@ final class GeminiService {
             extraSystemPrompt: extraSystemPrompt,
             enableFileTool: false,
             forceFileTool: false,
-            onUpdate: onUpdate
+            onUpdate: onUpdate, agentTurn: agentTurn
         )
         return result.text
     }
     
-    private func streamText(url: URL, body: [String: Any], trace: APIRequestTrace, onUpdate: @MainActor (String) -> Void) async throws -> GeminiChatResponse {
+    private func streamText(url: URL, body: [String: Any], trace: APIRequestTrace, onUpdate: @MainActor (String) -> Void, agent: Bool = false) async throws -> GeminiChatResponse {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -199,6 +216,7 @@ final class GeminiService {
             throw NSError(domain: "HTTP", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Gemini HTTP \(http.statusCode)"])
         }
         var text = ""
+        var calls = OmniCalls()
         var finish: String?
         var lastUpdate = Date.distantPast
         do {
@@ -211,6 +229,7 @@ final class GeminiService {
                 throw NSError(domain: "Gemini", code: 502, userInfo: [NSLocalizedDescriptionKey: error["message"] as? String ?? "Streaming error"])
             }
             if let candidate = (object["candidates"] as? [[String: Any]])?.first, let reason = candidate["finishReason"] as? String { finish = reason }
+            if agent { calls.google(object) }
             let delta = StreamPayload.geminiText(object)
             if !delta.isEmpty {
                 text += delta
@@ -222,11 +241,12 @@ final class GeminiService {
             throw error
         }
         try Task.checkCancellation()
+        if agent { text = calls.finish(text,complete:finish == "STOP") }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw NSError(domain: "Gemini", code: 502, userInfo: [NSLocalizedDescriptionKey: "Модель не вернула текст (\(finish ?? "empty stream"))"])
         }
-        if finish == "MAX_TOKENS" { text += "\n\n⚠️ Ответ достиг лимита генерации." }
-        if finish == nil { text += "\n\n⚠️ Поток завершился без подтверждения окончания ответа." }
+        if !agent && finish == "MAX_TOKENS" { text += "\n\n⚠️ Ответ достиг лимита генерации." }
+        if !agent && finish == nil { text += "\n\n⚠️ Поток завершился без подтверждения окончания ответа." }
         await onUpdate(text)
         return GeminiChatResponse(text: text, fileRequests: [])
     }

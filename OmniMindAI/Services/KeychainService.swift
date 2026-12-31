@@ -269,7 +269,7 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
         onUpdate: (@MainActor (String) -> Void)? = nil,
         mode: String = "Консилиум / OpenRouter",
         onModel: (@MainActor (String) -> Void)? = nil,
-        purpose: String = "Чат"
+        purpose: String = "Чат", agentTurn: OmniTurn? = nil, nativeAllowed: Bool = true
     ) async throws -> String {
         guard !apiKey.isEmpty else {
             throw NSError(domain: "OpenRouter", code: 401, userInfo: [NSLocalizedDescriptionKey: "Не задан OpenRouter API Key."])
@@ -285,7 +285,10 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
         request.setValue("OmniMind AI iOS", forHTTPHeaderField: "X-Title")
         request.timeoutInterval = 45
         
+        let native = agentTurn != nil && nativeAllowed && RouterPricingRegistry.shared.supportsTools(model)
+        var calls = OmniCalls()
         var systemPrompt = AssistantContext.instruction(model: model, mode: mode)
+        if let agentTurn { systemPrompt += agentTurn.instruction(native:native) }
         let trimmedProfile = userProfile.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedProfile.isEmpty {
             systemPrompt += "\nИнформация о пользователе: \(trimmedProfile)"
@@ -319,6 +322,7 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
             "messages": apiMessages,
             "stream": onUpdate != nil, "usage": ["include": true]
         ]
+        if native, let agentTurn { body["tools"] = [agentTurn.tools.chatTool] }
         if AnyModelCatalog.isFreeRouter(model) {
             body["provider"] = ["max_price": ["prompt": 0, "completion": 0, "request": 0, "image": 0]]
         }
@@ -331,11 +335,17 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
             (bytes, response) = try await URLSession.shared.bytes(for: request)
         }
             guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+            if native, [400,404,422].contains(http.statusCode) {
+                try Task.checkCancellation()
+                return try await generateChatResponse(messages:messages,model:model,apiKey:apiKey,userProfile:userProfile,
+                    extraSystemPrompt:extraSystemPrompt,onUpdate:onUpdate,mode:mode,onModel:onModel,purpose:purpose,
+                    agentTurn:agentTurn,nativeAllowed:false)
+            }
             guard (200...299).contains(http.statusCode) else {
                 throw NSError(domain: "HTTP", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "OpenRouter HTTP \(http.statusCode)"])
             }
             var text = ""
-            var finished = false
+            var finished = false, validEnd = true
             var lastUpdate = Date.distantPast
             do {
                 for try await line in bytes.lines {
@@ -348,8 +358,10 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
                     throw NSError(domain: "HTTP", code: code, userInfo: [NSLocalizedDescriptionKey: "OpenRouter stream HTTP \(code)"])
                 }
                 if let actual = trace.read(obj) { onModel?(actual) }
+                if native { calls.ingest(obj) }
                 if let choice = (obj["choices"] as? [[String: Any]])?.first, let reason = choice["finish_reason"] as? String {
                     finished = true
+                    validEnd = validEnd && ["stop","tool_calls"].contains(reason)
                     if reason == "length" { text += "\n\n⚠️ Ответ достиг лимита генерации." }
                     if reason == "error" { throw URLError(.cannotParseResponse) }
                 }
@@ -362,8 +374,9 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
                 throw error
             }
             try Task.checkCancellation()
+            if agentTurn != nil { text = calls.finish(text,complete:finished && validEnd) }
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw URLError(.zeroByteResource) }
-            if !finished { text += "\n\n⚠️ Поток завершился без подтверждения окончания ответа." }
+            if !finished && agentTurn == nil { text += "\n\n⚠️ Поток завершился без подтверждения окончания ответа." }
             await onUpdate(text)
             if finished { trace.success() }
             return text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -374,6 +387,12 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
         }
         
         if !(200...299).contains(http.statusCode) {
+            if native, [400,404,422].contains(http.statusCode) {
+                try Task.checkCancellation()
+                return try await generateChatResponse(messages:messages,model:model,apiKey:apiKey,userProfile:userProfile,
+                    extraSystemPrompt:extraSystemPrompt,onUpdate:onUpdate,mode:mode,onModel:onModel,purpose:purpose,
+                    agentTurn:agentTurn,nativeAllowed:false)
+            }
             if http.statusCode == 402 {
                 throw NSError(domain: "HTTP", code: 402, userInfo: [NSLocalizedDescriptionKey: "Недостаточно средств на балансе OpenRouter для модели \(model). Выбери бесплатную модель с суффиксом :free в Настройках."])
             }
@@ -384,11 +403,17 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let choices = json["choices"] as? [[String: Any]],
               let first = choices.first,
-              let message = first["message"] as? [String: Any],
-              let content = message["content"] as? String else {
+              let message = first["message"] as? [String: Any] else {
             throw NSError(domain: "OpenRouter", code: 500, userInfo: [NSLocalizedDescriptionKey: "Некорректный формат ответа OpenRouter."])
         }
         
+        var content = message["content"] as? String ?? ""
+        if agentTurn != nil {
+            if native { calls.ingest(json) }
+            let reason = first["finish_reason"] as? String
+            content = calls.finish(content,complete:reason == nil || reason == "stop" || reason == "tool_calls")
+        }
+        guard !content.isEmpty else { throw URLError(.zeroByteResource) }
         trace.read(json); trace.success()
         if let actual = json["model"] as? String, !actual.isEmpty { onModel?(actual) }
         return content.trimmingCharacters(in: .whitespacesAndNewlines)
