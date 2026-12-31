@@ -1725,17 +1725,16 @@ struct MessageBubbleView: View {
     
     private var assistantMessageView: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let agent = message.agentName {
-                let hasThoughts = !(message.consiliumThoughts?.isEmpty ?? true)
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 7) {
-                        OmniAvatar(symbol: appState.agent.options.avatar, size: 22)
-                        Text(appState.agent.options.display).font(.subheadline.bold()).lineLimit(1)
+            if message.agentName != nil {
+                HStack(spacing: 7) {
+                    OmniAvatar(symbol: appState.agent.options.avatar, size: 22)
+                    Text(appState.agent.options.display).font(.subheadline.bold()).lineLimit(1)
+                    if !(message.consiliumThoughts?.isEmpty ?? true) {
+                        Text("Консилиум").font(.caption2).foregroundStyle(.secondary)
                     }
-                    ModelBrandBadgeView(rawModelIdentifier: agent, isCouncilFinal: hasThoughts)
                 }
             }
-            
+
             if let attachments = message.attachments, !attachments.isEmpty {
                 attachmentsStack(attachments)
             }
@@ -1829,6 +1828,10 @@ struct MessageBubbleView: View {
                 }
                 .buttonStyle(.plain)
                 Menu {
+                    if let model = message.agentName {
+                        Text("Модель · " + ModelBrandFormatter.format(model).fullDisplayName)
+                        Divider()
+                    }
                     Button("Подготовить повтор вопроса") { appState.repeatQuestion(before:message) }
                     Menu("Подготовить для другой модели") {
                         ForEach(appState.chatTextModels,id:\.self) { id in
@@ -1839,7 +1842,7 @@ struct MessageBubbleView: View {
                     }
                 } label: {
                     Image(systemName:"ellipsis.circle").foregroundStyle(.secondary)
-                }.disabled(appState.isSending).accessibilityLabel("Повторить вопрос")
+                }.disabled(appState.isSending).accessibilityLabel("Модель и повтор вопроса")
             }
             .padding(.top, 2)
         }
@@ -2452,7 +2455,7 @@ private struct AgentFeedbackBar: View {
             if let question = vm.agentQuestion, question.chat == vm.currentSessionID {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Когда напомнить?").bold()
+                        Text("Уточняем напоминание").bold()
                         Text(question.line).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer()
