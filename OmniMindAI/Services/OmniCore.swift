@@ -145,10 +145,15 @@ struct OmniState: Codable, Equatable, Sendable {
     mutating func observe(_ text: String, chat: UUID, previous: String? = nil, now: Date = Date(), calendar: Calendar = .current) {
         // A new turn in the source chat supersedes its pending check-in.
         reminders.removeAll { $0.suggestion && $0.chat == chat && $0.next > now }
-        guard options.personal, OmniCapture.safe(text), !text.contains("\n"), !text.contains("?") else { return }
+        guard options.personal, OmniCapture.allowed(text) else { return }
         let statement = options.command(text)
         let fact = OmniCapture.detect(statement, auto: true)
-        if options.learn, let fact { book.save(fact, now: now) }
+        if options.learn {
+            for item in OmniCapture.fragments(statement, explicit:false) {
+                if !book.visible.contains(where: { $0.text == item.text }) { book.save(item, now:now) }
+            }
+        }
+        guard OmniCapture.safe(statement), !statement.contains("?") else { return }
         guard options.proactive, !options.paused, reminders.filter(\.active).count < 40 else { return }
         let lower = OmniCapture.normalized(statement)
         let later = lower.range(of: #"^(?:давай )?(?:продолжим (?:завтра|позже)|отложим до завтра|вернемся (?:позже|завтра)|позже вернемся|lets continue tomorrow|let s continue tomorrow)\b"#, options: .regularExpression) != nil
