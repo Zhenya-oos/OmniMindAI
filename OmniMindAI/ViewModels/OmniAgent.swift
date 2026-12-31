@@ -9,6 +9,10 @@ extension AppViewModel {
     func openAgentAccount() {
         let owner = agentOwner
         agentEpoch = UUID()
+        agentToast = nil
+        agentQuestion = nil
+        semanticWork?.cancel()
+        semanticWork = nil
         previousCacheMiss = nil
         remoteBusy = false
         memoryBusy = false

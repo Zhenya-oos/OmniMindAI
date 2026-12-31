@@ -27,6 +27,9 @@ final class AppViewModel: ObservableObject {
     private var displayKey: String { "omni5.name." + (activeAccountID?.uuidString ?? "guest") }
 
     // MARK: - Чаты и история диалогов
+    @Published var agentToast: AgentToast?
+    @Published var agentQuestion: (chat: UUID, line: String)?
+    var semanticWork: Task<Void,Never>?
     @Published var sessions: [ChatSession] = []
     @Published var currentSessionID: UUID = UUID() {
         didSet {
@@ -1388,7 +1391,7 @@ final class AppViewModel: ObservableObject {
     func saveGoogleLiveTurn(input: String, output: String, model: String) {
         guard !cloudBusy, !isSending, !input.isEmpty, !output.isEmpty else { return }
         let id = currentSessionID
-        if agentReady { agent.observe(input, chat: id) }
+        if agentReady { rememberTurn(input, chat: id) }
         appendMessage(ChatMessage(role: .user, content: input), to: id)
         appendMessage(ChatMessage(role: .assistant, content: output, agentName: model), to: id)
     }
@@ -1416,28 +1419,7 @@ final class AppViewModel: ObservableObject {
         let requestedMode = selectedMode
         var route = selectedTextModel
         let auto = agent.options.automatic && requestedMode == .cloud
-        if attachmentsToSend.isEmpty, overrideText == nil {
-            let command = agent.options.command(text)
-            if OmniState.explicitNote(command) {
-                guard agentReady, agent.options.personal else {
-                    chatAlertMessage = "Запись недоступна. Проверьте персонализацию в разделе «Мой агент»."
-                    return nil
-                }
-                guard let fact = OmniCapture.detect(command, auto: false), agent.book.save(fact) else {
-                    chatAlertMessage = "Не сохранено. Запишите один короткий факт без ссылок, ключей и личных номеров. Проверьте лимит 250 записей."
-                    return nil
-                }
-                if agentWarning.isEmpty {
-                    inputText = ""
-                    chatAlertMessage = "Запомнил. Запись можно изменить в разделе «Мой агент» → «Память»."
-                } else { chatAlertMessage = agentWarning }
-                return nil
-            }
-            if agentReady, let proposed = OmniState.draft(command, chat: targetSessionID) {
-                pendingReminder = proposed
-                return nil
-            }
-        }
+        if attachmentsToSend.isEmpty, overrideText == nil, handleAgentCommand(text, chat:targetSessionID) { return nil }
         let nativePDF = !auto && requestedMode == .cloud && !isRouterModel(route) && !AnyModelCatalog.isTextRoute(route)
         if !nativePDF, let unreadable = attachmentsToSend.first(where: { $0.isPDF && ($0.textContent ?? "").isEmpty }) {
             chatAlertMessage = "Не удалось извлечь текст из «\(unreadable.fileName)». Выберите Gemini с поддержкой PDF или распознайте текст скана."
@@ -1710,7 +1692,7 @@ final class AppViewModel: ObservableObject {
         }
         if agentReady, attachmentsToSend.isEmpty && !hasProject {
             let last = targetHistory.dropLast().last { $0.role == .user && $0.attachments?.isEmpty != false }
-            agent.observe(text, chat: targetSessionID, previous: last?.content)
+            rememberTurn(text, chat: targetSessionID, previous: last?.content)
         }
         let identity = agent.options.identity
         let profile = await agent.profile(for: text, manual: userProfile, cloud: executionMode != .local)
