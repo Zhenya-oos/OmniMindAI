@@ -23,7 +23,7 @@ struct LocalLLMService {
     static let shared = Self()
     var isModelLoaded = false
 }
-struct ChatSession { let id: UUID }
+struct ChatSession { struct Message { let id: UUID }; let id: UUID; var messages: [Message] = [] }
 struct UIApplication {
     static let shared = Self()
     func registerForRemoteNotifications() {}
@@ -63,7 +63,6 @@ struct RouterPricingRegistry {
 ''' + head + '''
     var agentToast: AgentToast?
     var agentQuestion: (chat:UUID,line:String)?
-    var semanticWork: Task<Void,Never>?
     var inputText = ""
     var activeAccountID: UUID?
     var cloudEnabled = false, cloudBusy = false
