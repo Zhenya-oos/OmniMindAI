@@ -7,9 +7,27 @@ final class MockSearch: URLProtocol {
     static var responses: [Data] = []
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    // URL loading may expose the POST payload as a stream on macOS.
+    static func payload(_ request: URLRequest) -> Data? {
+        if let data = request.httpBody, !data.isEmpty { return data }
+        guard let stream = request.httpBodyStream else { return nil }
+        stream.open()
+        defer { stream.close() }
+        var bytes = [UInt8](repeating: 0, count: 4096)
+        var data = Data()
+        while true {
+            let count = stream.read(&bytes, maxLength: bytes.count)
+            if count < 0 { return nil }
+            if count == 0 { return data }
+            data.append(contentsOf: bytes.prefix(count))
+        }
+    }
     override func startLoading() {
-        let data = request.httpBody ?? Data()
-        Self.requests.append((try? JSONSerialization.jsonObject(with: data) as? [String:Any]) ?? [:])
+        guard let data = Self.payload(request),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String:Any] else {
+            preconditionFailure("MockSearch: missing or unreadable Tavily request JSON")
+        }
+        Self.requests.append(object)
         let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Self.responses.removeFirst()); client?.urlProtocolDidFinishLoading(self)
@@ -60,6 +78,13 @@ final class MockSearch: URLProtocol {
         check(CitationMarkup.link("Факт [1][2, 3]", sources:[(1,"https://a.com"),(2,"https://b.com"),(3,"https://c.com")]) == "Факт [1](https://a.com) [2](https://b.com) [3](https://c.com)","separate links")
         check(TavilyService.evidenceExcerpt(query:"latest iOS version",snippet:"Apple security releases",raw:"Other information\niOS version 27.3.1\nDecember 21, 2026") .contains("27.3.1"),"full-page release evidence")
         check(!MediaGenerationPolicy.videoEnabled,"video remains disabled")
+        let body = Data(String(repeating: "тест", count: 1500).utf8)
+        var probe = URLRequest(url: URL(string:"https://example.invalid/")!)
+        probe.httpMethod = "POST"
+        probe.httpBody = body
+        check(MockSearch.payload(probe) == body, "direct POST body")
+        probe.httpBodyStream = InputStream(data: body)
+        check(probe.httpBody == nil && MockSearch.payload(probe) == body, "streamed POST body")
         MockSearch.responses = [Data(#"{"results":[{"title":"Samsung TV verification","url":"https://samsung.com/tv","content":"Samsung TV warranty","score":0.9}]}"#.utf8),Data(#"{"results":[{"title":"Galaxy S26 Android version update","url":"https://samsung.com/en-us/support/s26","content":"Samsung Galaxy S26 Android software update version","score":0.9},{"title":"Galaxy S26 Android version update","url":"https://samsung.com/ru-ru/support/s26","content":"Samsung Galaxy S26 Android software update version","score":0.9}]}"#.utf8)]
         let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [MockSearch.self]
         let session = URLSession(configuration:config)
