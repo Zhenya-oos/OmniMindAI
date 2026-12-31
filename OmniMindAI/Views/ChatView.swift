@@ -192,6 +192,7 @@ struct ChatView: View {
                     pendingAttachmentsStrip
                 }
                 
+                AgentFeedbackBar()
                 // Парящая капсула ввода v2.0
                 ChatFloatingInputCapsule(
                     text: $appState.inputText,
@@ -2442,4 +2443,36 @@ private struct TextSelectionView: UIViewRepresentable {
         return view
     }
     func updateUIView(_ uiView:UITextView, context:Context) {}
+}
+
+private struct AgentFeedbackBar: View {
+    @EnvironmentObject private var vm: AppViewModel
+    var body: some View {
+        VStack(spacing: 4) {
+            if let question = vm.agentQuestion, question.chat == vm.currentSessionID {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Когда напомнить?").bold()
+                        Text(question.line).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer()
+                    Button("Изменить") { vm.inputText = question.line; vm.agentQuestion = nil }
+                    Button { vm.agentQuestion = nil } label: { Image(systemName:"xmark.circle") }.accessibilityLabel("Отмена")
+                }.padding(.horizontal,16)
+            }
+            if let toast = vm.agentToast {
+                HStack(spacing: 8) {
+                    Image(systemName: toast.undo == nil ? "sparkles" : "bell").foregroundStyle(OmniTheme.neonCyan)
+                    Text(toast.message).lineLimit(3).multilineTextAlignment(.leading)
+                    if let id = toast.undo {
+                        Button("Отменить") { vm.undoReminder(id) }.tint(OmniTheme.neonCyan)
+                    }
+                }
+                .padding(.horizontal,14).padding(.vertical,8)
+                .background(.thinMaterial,in:RoundedRectangle(cornerRadius:16))
+                .padding(.horizontal,12)
+                .transition(.opacity.combined(with:.move(edge:.bottom)))
+            }
+        }.font(.footnote).animation(.easeOut(duration:0.18),value:vm.agentToast?.id)
+    }
 }

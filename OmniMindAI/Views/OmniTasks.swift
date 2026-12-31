@@ -77,7 +77,7 @@ struct OmniReminderEditor: View {
         if fromChat && item.chat == vm.currentSessionID {
             vm.inputText = ""
             vm.pendingReminder = nil
-            vm.chatAlertMessage = "Запланировано на " + item.next.formatted(date: .abbreviated, time: .shortened)
+            vm.feedback("Запланировано на " + item.next.formatted(date: .abbreviated, time: .shortened))
         }
         dismiss()
     }
