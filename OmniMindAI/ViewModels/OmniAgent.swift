@@ -11,8 +11,6 @@ extension AppViewModel {
         agentEpoch = UUID()
         agentToast = nil
         agentQuestion = nil
-        semanticWork?.cancel()
-        semanticWork = nil
         previousCacheMiss = nil
         remoteBusy = false
         memoryBusy = false
@@ -58,13 +56,14 @@ extension AppViewModel {
         }
     }
 
-    func agentChanged(_ old: OmniState) {
-        guard agentReady, agent != old else { return }
+    func agentChanged(_ old: OmniState) -> Bool {
+        guard agentReady, agent != old else { return true }
         do {
             try OmniStore(owner: agentOwner).save(agent)
             agentWarning = ""
-        } catch { agentWarning = "Изменения не сохранены. Проверьте свободное место." }
+        } catch { agentWarning = "Изменения не сохранены. Проверьте свободное место."; return false }
         if old.options != agent.options || old.reminders != agent.reminders { scheduleAlerts() }
+        return true
     }
     func scheduleAlerts() {
         let epoch = agentEpoch

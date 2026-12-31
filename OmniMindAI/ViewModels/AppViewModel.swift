@@ -5,7 +5,7 @@ import AVFoundation
 
 @MainActor
 final class AppViewModel: ObservableObject {
-    @Published var agent = OmniState() { didSet { agentChanged(oldValue) } }
+    @Published var agent = OmniState() { didSet { if !agentChanged(oldValue) { agent = oldValue } } }
     @Published var agentEpoch = UUID()
     @Published var showActivity = false
     @Published var pendingReminder: OmniReminder?
@@ -29,7 +29,6 @@ final class AppViewModel: ObservableObject {
     // MARK: - Чаты и история диалогов
     @Published var agentToast: AgentToast?
     @Published var agentQuestion: (chat: UUID, line: String)?
-    var semanticWork: Task<Void,Never>?
     @Published var sessions: [ChatSession] = []
     @Published var currentSessionID: UUID = UUID() {
         didSet {
@@ -1275,7 +1274,8 @@ final class AppViewModel: ObservableObject {
         messages: [ChatMessage],
         openRouterModel: String,
         roleInstruction: String,
-        onUpdate: (@MainActor (String) -> Void)? = nil
+        onUpdate: (@MainActor (String) -> Void)? = nil,
+        agentTurn: OmniTurn? = nil
     ) async throws -> (text: String, actualModelUsed: String) {
         try Task.checkCancellation()
         guard ModelCatalogPolicy.isChat(openRouterModel) else {
@@ -1284,11 +1284,11 @@ final class AppViewModel: ObservableObject {
         if !isRouterModel(openRouterModel), AnyModelCatalog.isTextRoute(openRouterModel) {
             try await verifyAnyRoute(openRouterModel)
             var actual = openRouterModel
-            let reply = try await AnyModelService.shared.chat(messages: messages, model: openRouterModel, key: anyModelApiKey, profile: profile, search: nil, system: roleInstruction, streaming: anyModelStreaming, onUpdate: onUpdate ?? { _ in }, onModel: { actual = $0 }, purpose: roleDisplayName)
+            let reply = try await AnyModelService.shared.chat(messages: messages, model: openRouterModel, key: anyModelApiKey, profile: profile, search: nil, system: roleInstruction, streaming: anyModelStreaming, onUpdate: onUpdate ?? { _ in }, onModel: { actual = $0 }, purpose: roleDisplayName, agentTurn:agentTurn)
             return (reply.text, actual)
         }
         if !isRouterModel(openRouterModel), !AnyModelCatalog.isRoute(openRouterModel), isCouncilModelAvailable(openRouterModel) {
-            let reply = try await GeminiService.shared.generateChatResponse(messages: messages, model: openRouterModel, apiKey: geminiApiKey, userProfile: profile, extraSystemPrompt: roleInstruction, onUpdate: onUpdate)
+            let reply = try await GeminiService.shared.generateChatResponse(messages: messages, model: openRouterModel, apiKey: geminiApiKey, userProfile: profile, extraSystemPrompt: roleInstruction, onUpdate: onUpdate, agentTurn:agentTurn)
             return (reply, openRouterModel)
         }
         let trimmedORKey = openRouterApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1306,7 +1306,7 @@ final class AppViewModel: ObservableObject {
                 userProfile: profile,
                 extraSystemPrompt: roleInstruction,
                 onUpdate: onUpdate ?? { _ in },
-                onModel: { actualModel = $0 }, purpose: roleDisplayName
+                onModel: { actualModel = $0 }, purpose: roleDisplayName, agentTurn:agentTurn
             )
             return (reply, actualModel)
         } catch {
@@ -1342,7 +1342,7 @@ final class AppViewModel: ObservableObject {
                 userProfile: profile,
                 extraSystemPrompt: roleInstruction,
                 onUpdate: onUpdate ?? { _ in },
-                onModel: { actualFallback = $0 }, purpose: roleDisplayName + " (резерв)"
+                onModel: { actualFallback = $0 }, purpose: roleDisplayName + " (резерв)", agentTurn:agentTurn
             )
             return (retryReply, actualFallback)
         }
@@ -1391,7 +1391,7 @@ final class AppViewModel: ObservableObject {
     func saveGoogleLiveTurn(input: String, output: String, model: String) {
         guard !cloudBusy, !isSending, !input.isEmpty, !output.isEmpty else { return }
         let id = currentSessionID
-        if agentReady { rememberTurn(input, chat: id) }
+        if agentReady { agent.observe(input,chat:id) }
         appendMessage(ChatMessage(role: .user, content: input), to: id)
         appendMessage(ChatMessage(role: .assistant, content: output, agentName: model), to: id)
     }
@@ -1408,6 +1408,7 @@ final class AppViewModel: ObservableObject {
     @discardableResult
     private func sendMessageReturningReply(overrideText: String?) async -> String? {
         let sentAt = ProcessInfo.processInfo.systemUptime
+        let requestedAt = Date(), turnEpoch = agentEpoch
         let rawInput = overrideText ?? inputText
         let text = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachmentsToSend = overrideText == nil ? pendingAttachments : []
@@ -1512,7 +1513,10 @@ final class AppViewModel: ObservableObject {
             }
         }
 
-        let onUpdate: @MainActor (String) -> Void = { [weak self] value in
+        let actionsEnabled = agentReady && turnEpoch == agentEpoch && !hasProject && requestedDocFormat == nil && !text.isEmpty
+        let onUpdate: @MainActor (String) -> Void = { [weak self] raw in
+            let value = actionsEnabled ? OmniWire.visible(raw,streaming:true) : raw
+            guard !value.isEmpty else { return }
             guard let self, self.streamingGeneration == generation else { return }
             if editingProject { self.councilStatusText = "Готовим правки проекта…"; return }
             if self.sendingTimerTask != nil, !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
@@ -1692,11 +1696,20 @@ final class AppViewModel: ObservableObject {
         }
         if agentReady, attachmentsToSend.isEmpty && !hasProject {
             let last = targetHistory.dropLast().last { $0.role == .user && $0.attachments?.isEmpty != false }
-            rememberTurn(text, chat: targetSessionID, previous: last?.content)
+            agent.observe(text, chat: targetSessionID, previous: last?.content)
         }
         let identity = agent.options.identity
-        let profile = await agent.profile(for: text, manual: userProfile, cloud: executionMode != .local)
-        guard !Task.isCancelled, archiveOwner == activeAccountID else { return nil }
+        let cloudTurn = executionMode != .local
+        let preferences = agent.options
+        let previousUser = targetHistory.dropLast().last { $0.role == .user && $0.attachments?.isEmpty != false }
+        let context = await agent.context(for:text,manual:userProfile,cloud:cloudTurn,editing:actionsEnabled,
+                                          previous:preferences.learn ? previousUser?.content : nil)
+        guard !Task.isCancelled, archiveOwner == activeAccountID, turnEpoch == agentEpoch,
+              agent.options.cloudRecall == preferences.cloudRecall, agent.options.personal == preferences.personal else { return nil }
+        let profile = context.profile
+        let turn = actionsEnabled ? OmniTurn(epoch:turnEpoch,chat:targetSessionID,user:userMsg.id,input:text,
+            started:requestedAt,cloud:cloudTurn,options:preferences,references:context.refs,
+            previousRequest:agentQuestion?.chat == targetSessionID ? agentQuestion?.line : nil) : nil
         let dateInstruction = identity + "\n" + currentDateSystemInstruction()
         let docHint = editingProject ? ProjectArchive.hint : (requestedDocFormat.map { "\n\n" + DocumentExportService.systemPromptHint(for: $0) } ?? "")
         let combinedSystemInstruction = dateInstruction + docHint
@@ -1725,15 +1738,16 @@ final class AppViewModel: ObservableObject {
                     guard let text = attachment.textContent else { return nil }
                     return "Файл «\(attachment.fileName)»\n\(text)"
                 }
-                let reply = try await LocalLLMService.shared.generateResponse(
+                let localRaw = try await LocalLLMService.shared.generateResponse(
                     messages: historyForContext,
-                    userProfile: profile, identity: identity,
+                    userProfile: profile, identity: identity + (turn?.instruction(native:false,local:true) ?? ""), dateUserTurns: turn != nil,
                     webContext: search.context,
                     documents: documents, documentHint: docHint,
                     searchInstruction: AssistantContext.searchStatus(hasResults: search.context != nil, attempted: shouldSearchNow),
                     sessionID: targetSessionID, sentAt: sentAt, onUpdate: onUpdate
                 )
                 try Task.checkCancellation()
+                let reply = try finishAgentReply(localRaw,turn:turn)
                 let miss = LocalLLMService.shared.cacheMiss
                 if agentReady && agent.options.personal && agent.options.proactive && !agent.options.paused {
                     agent.observeCache(previousCacheMiss, miss)
@@ -1791,21 +1805,21 @@ final class AppViewModel: ObservableObject {
                 }
                 
                 let searchInstruction = combinedSystemInstruction + "\n" + AssistantContext.searchStatus(hasResults: search.context != nil, attempted: shouldSearchNow)
-                let geminiResult: GeminiChatResponse
+                let rawResult: GeminiChatResponse
                 var actualModel = chosenModel
                 if isRouterModel(chosenModel) {
                     try await verifyRouterRoute(chosenModel)
                     if auto { try checkAutoTariff(chosenModel); agent.charge(at: Date()) }
                     guard isChatModelAvailable(chosenModel) else { throw URLError(.resourceUnavailable) }
-                    let reply = try await OpenRouterService.shared.generateChatResponse(messages: historyForContext, model: chosenModel, apiKey: openRouterApiKey, userProfile: profile, extraSystemPrompt: searchInstruction + "\n" + (search.context ?? ""), onUpdate: onUpdate, mode: "Облачный", onModel: { actualModel = $0 })
-                    geminiResult = GeminiChatResponse(text: reply, fileRequests: [])
+                    let reply = try await OpenRouterService.shared.generateChatResponse(messages: historyForContext, model: chosenModel, apiKey: openRouterApiKey, userProfile: profile, extraSystemPrompt: searchInstruction + "\n" + (search.context ?? ""), onUpdate: onUpdate, mode: "Облачный", onModel: { actualModel = $0 }, agentTurn:turn)
+                    rawResult = GeminiChatResponse(text: reply, fileRequests: [])
                 } else if AnyModelCatalog.isTextRoute(chosenModel) {
                     try await verifyAnyRoute(chosenModel)
                     if auto { try checkAutoTariff(chosenModel); agent.charge(at: Date()) }
-                    geminiResult = try await AnyModelService.shared.chat(messages: historyForContext, model: chosenModel, key: anyModelApiKey, profile: profile, search: search.context, system: searchInstruction, streaming: anyModelStreaming, onUpdate: onUpdate, onModel: { actualModel = $0 })
+                    rawResult = try await AnyModelService.shared.chat(messages: historyForContext, model: chosenModel, key: anyModelApiKey, profile: profile, search: search.context, system: searchInstruction, streaming: anyModelStreaming, onUpdate: onUpdate, onModel: { actualModel = $0 }, agentTurn:turn)
                 } else {
                     guard !auto else { throw CloudFailure(message: "Выберите тариф Google вручную.") }
-                    geminiResult = try await GeminiService.shared.generateChatResponseWithTools(
+                    rawResult = try await GeminiService.shared.generateChatResponseWithTools(
                     messages: historyForContext,
                     model: chosenModel,
                     apiKey: geminiApiKey,
@@ -1814,11 +1828,12 @@ final class AppViewModel: ObservableObject {
                     extraSystemPrompt: searchInstruction,
                     enableFileTool: requestedDocFormat != nil,
                     forceFileTool: requestedDocFormat != nil,
-                    onUpdate: onUpdate
+                    onUpdate: onUpdate, agentTurn:turn
                     )
                 }
                 
                 try Task.checkCancellation()
+                let geminiResult = GeminiChatResponse(text:try finishAgentReply(rawResult.text,turn:turn),fileRequests:rawResult.fileRequests)
                 if editingProject { return await finishProject(geminiResult.text, model: actualModel) }
                 // Собираем офисные файлы, если модель вызвала Function Calling (create_office_file)
                 var generatedDocs: [GeneratedDocument] = []
@@ -1928,16 +1943,17 @@ final class AppViewModel: ObservableObject {
                 synthHistory.append(ChatMessage(role: .assistant, content: "Архитектор:\n\(architectResult.text)\n\nКритик:\n\(criticResult.text)"))
                 synthHistory.append(ChatMessage(role: .user, content: "Объедини лучшие идеи Архитектора и замечания Критика в единый, выверенный финальный ответ для пользователя, не упоминая внутреннюю кухню агентов без необходимости."))
                 
-                let finalResult = try await runCouncilAgent(
+                let synthesis = try await runCouncilAgent(
                     profile: profile,
                     roleDisplayName: "Синтезатор",
                     messages: synthHistory,
                     openRouterModel: councilSynthesizerModel,
-                    roleInstruction: "\(combinedSystemInstruction)\(searchContextBlock)\nТы — Агент 3 (Синтезатор). Сформируй окончательное, чёткое и максимально полезное решение для пользователя.",
-                    onUpdate: onUpdate
+                    roleInstruction: "\(combinedSystemInstruction)\(searchContextBlock)\nТы — Агент 3 (Синтезатор). Сформируй окончательное, чёткое и максимально полезное решение для пользователя. Запрос пользователя — последняя реальная реплика перед разбором Архитектора и Критика.",
+                    onUpdate: onUpdate, agentTurn:turn
                 )
                 
                 try Task.checkCancellation()
+                let finalResult = (text: try finishAgentReply(synthesis.text,turn:turn), actualModelUsed:synthesis.actualModelUsed)
                 let thoughts = [
                     ConsiliumAgentThought(
                         roleTitle: "🏛 Архитектор",
