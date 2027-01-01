@@ -15,6 +15,13 @@ final class FixtureHTTP {
     var sent = [[String:Any]]()
     var queue = [(Int,String)]()
     func data(for request:URLRequest) async throws -> (Data,URLResponse) {
+        if let url = request.url, url.host == "generativelanguage.googleapis.com" {
+            precondition(!url.absoluteString.contains("key="))
+            precondition(request.value(forHTTPHeaderField:"x-goog-api-key") == "fixture")
+            if request.value(forHTTPHeaderField:"Accept") == "text/event-stream" {
+                precondition(url.absoluteString.hasSuffix(":streamGenerateContent?alt=sse"))
+            }
+        }
         sent.append(try JSONSerialization.jsonObject(with:request.httpBody!) as! [String:Any])
         let item = queue.removeFirst()
         return (Data(item.1.utf8),HTTPURLResponse(url:request.url!,statusCode:item.0,httpVersion:nil,headerFields:nil)!)
@@ -111,11 +118,44 @@ final class FixtureHTTP {
         var photo = message
         photo.attachments = [ChatAttachment(mimeType:"image/png",isImage:true,base64Data:"AQID")]
         let before = web.sent.count
-        do {
-            _ = try await service.chat(messages:[photo],model:model,key:"fixture",profile:"",search:nil,system:"",streaming:false,onUpdate:update)
-            preconditionFailure("Accepted an image on a text-only route")
-        } catch { precondition(web.sent.count == before) }
+        web.queue = [(200,plain),(200,plain)]
+        _ = try await service.chat(messages:[photo],model:model,key:"fixture",profile:"",search:nil,system:"",streaming:false,onUpdate:update)
+        RouterPricingRegistry.shared.replace([["id":"sample/model","architecture":["input_modalities":["text"]]]])
+        precondition(RouterPricingRegistry.shared.vision("sample/model") == false)
+        _ = try await router.generateChatResponse(messages:[photo],model:"sample/model",apiKey:"fixture",userProfile:"",onUpdate:nil)
+        precondition(web.sent.count == before+2)
+        for payload in web.sent.suffix(2) { precondition(json(payload).contains("AQID")) }
         precondition(!RouterPricingRegistry.isFree(["pricing":["prompt":"0","completion":NSNull()]]))
+        let sse = "data: " + json(["choices":[["delta":["content":"Первая"]]]]) + "\ndata: " + json(["choices":[["delta":["content":" часть"],"finish_reason":"stop"]]]) + "\ndata: [DONE]"
+        web.queue = [(200,sse),(200,sse)]
+        var updates = [String]()
+        let collect: @MainActor (String)->Void = { updates.append(OmniWire.visible($0,streaming:true)) }
+        let ultra = try AnyModelRoute.decode(Data(json(["data":[["id":AnyModelCatalog.ultra]]]).utf8))
+        AnyModelRegistry.shared.replace(ultra)
+        _ = try await service.chat(messages:[message],model:ultra[0].id,key:"fixture",profile:"",search:nil,system:"",streaming:true,onUpdate:collect)
+        precondition(web.sent.last?["stream"] as? Bool == true && updates.first == "Первая" && updates.last == "Первая часть")
+        updates = []
+        _ = try await router.generateChatResponse(messages:[message],model:"sample/model",apiKey:"fixture",userProfile:"",onUpdate:collect)
+        precondition(updates.first == "Первая" && updates.last == "Первая часть")
+        updates = []
+        func gLine(_ text:String, _ finish:String) -> String {
+            "data: " + json(["candidates":[["content":["parts":[["text":text]]],"finishReason":finish]]])
+        }
+        web.queue = [(200,gLine("Первая","")+"\n"+gLine(" часть","STOP"))]
+        _ = try await GeminiService.shared.generateChatResponse(messages:[message],model:"fixture",apiKey:"fixture",userProfile:"",onUpdate:collect)
+        precondition(updates.first == "Первая" && updates.last == "Первая часть")
+        var partial = OmniCalls()
+        for value in ["{\"actions\":[{\"reply\":\"secret\"}],\"reply\":\"Женя",", привет!\\n","\\uD83D","\\uDE00\"}"] {
+            partial.ingest(["choices":[["delta":["tool_calls":[["index":0,"function":["name":OmniTools.name,"arguments":value]]]]]]])
+            precondition(partial.preview?.hasPrefix("Женя") == true && partial.preview?.contains("secret") == false)
+        }
+        precondition(partial.preview=="Женя, привет!\n😀")
+        web.queue = [(503,"")]
+        do {
+            _ = try await router.generateChatResponse(messages:[message],model:"sample/model",apiKey:"fixture",userProfile:"",onUpdate:collect)
+            preconditionFailure("503 must fail once")
+        } catch { precondition(web.queue.isEmpty) }
+        print("Stream deltas, nested private arguments, split escapes, no 503 retry passed")
         print("Offline production chat adapters: AnyModel, OpenRouter, Gemini, tool-only replies and unsupported tool fallback passed")
     }
 }
