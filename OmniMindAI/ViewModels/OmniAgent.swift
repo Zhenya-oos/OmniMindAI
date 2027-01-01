@@ -106,6 +106,13 @@ extension AppViewModel {
 
     func runAgentLoop() async {
         let epoch = agentEpoch
+        while activeLoopEpoch == epoch {
+            guard epoch == agentEpoch, !Task.isCancelled else { return }
+            do { try await Task.sleep(nanoseconds:100_000_000) } catch { return }
+        }
+        guard epoch == agentEpoch, !Task.isCancelled else { return }
+        activeLoopEpoch = epoch
+        defer { if activeLoopEpoch == epoch { activeLoopEpoch = nil } }
         scheduleAlerts()
         var cycle = 0
         while !Task.isCancelled && agentEpoch == epoch {

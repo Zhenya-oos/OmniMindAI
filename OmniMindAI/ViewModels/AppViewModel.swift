@@ -6,6 +6,7 @@ import AVFoundation
 @MainActor
 final class AppViewModel: ObservableObject {
     @Published var agent = OmniState() { didSet { if !agentChanged(oldValue) { agent = oldValue } } }
+    var activeLoopEpoch: UUID?
     @Published var agentEpoch = UUID()
     @Published var showActivity = false
     @Published var pendingReminder: OmniReminder?
@@ -30,6 +31,8 @@ final class AppViewModel: ObservableObject {
     var historyIndex = OmniHistory()
     @Published var agentToast: AgentToast?
     @Published var agentQuestion: (chat: UUID, line: String)?
+    @Published var projectChoiceText:String?
+    var projectChoice:Int?
     @Published var sessions: [ChatSession] = []
     @Published private(set) var temporaryID: UUID?
     var isTemporary: Bool { temporaryID == currentSessionID }
@@ -148,7 +151,7 @@ final class AppViewModel: ObservableObject {
     private func recordAPIFailure(_ error: Error, operation: String, model: String) {
         let ns = error as NSError
         let safeID = model.range(of: #"^[a-zA-Z0-9._:/-]{1,160}$"#, options: .regularExpression) != nil ? model : "—"
-        let category = ns.domain == NSURLErrorDomain ? "Сеть" : ((400...599).contains(ns.code) ? "HTTP/API" : "Приложение")
+        let category = ns.domain == NSURLErrorDomain ? "Сеть" : ((["HTTP","AnyModel"].contains(ns.domain) && (400...599).contains(ns.code)) ? "HTTP/API" : "Приложение")
         lastAPIDiagnostic = "\(Date().formatted(date: .abbreviated, time: .standard)) • \(operation) • \(safeID) • \(category): \(ns.code)"
     }
     
@@ -285,7 +288,7 @@ final class AppViewModel: ObservableObject {
     func modelTariffLabel(_ id: String) -> String {
         if let tariff = anyTariff(id) { return tariff }
         if isRouterModel(id) {
-            if RouterPricingRegistry.shared.requiresConsent(id) { return "Переменный тариф" }
+            if RouterPricingRegistry.shared.requiresConsent(id) { return id == "openrouter/auto" ? "Переменный тариф" : "Тариф не подтверждён" }
             if AnyModelCatalog.isFreeRouter(id) { return "Free" }
             if let rates = RouterPricingRegistry.shared.rates(id) {
                 return String(format: "Premium · $%.4g / $%.4g за 1M", rates[0] * 1_000_000, rates[1] * 1_000_000)
@@ -304,7 +307,7 @@ final class AppViewModel: ObservableObject {
         let groups = Dictionary(grouping: chatTextModels.filter { id in
             guard tier != 0 else { return true }
             let label = modelTariffLabel(id)
-            return tier == 1 ? label == "Free" : label.hasPrefix("Premium") || label == "Переменный тариф"
+            return tier == 1 ? label == "Free" : label.hasPrefix("Premium") || label == "Переменный тариф" || label == "Тариф не подтверждён"
         }) { ModelBrandFormatter.format($0).vendorName }
         cachedCloudGroups[tier] = groups
         return groups
@@ -324,7 +327,7 @@ final class AppViewModel: ObservableObject {
             routerCatalogDate = Date()
             UserDefaults.standard.set(ids, forKey: "omnimind_openrouter_models_list")
         }
-        guard allowVariableRouter || !RouterPricingRegistry.shared.requiresConsent(model) else { throw NSError(domain: "HTTP", code: 400, userInfo: [NSLocalizedDescriptionKey: "Автовыбор с переменным тарифом требует отдельного разрешения в настройках."]) }
+        guard allowVariableRouter || !RouterPricingRegistry.shared.requiresConsent(model) else { throw NSError(domain: "HTTP", code: 400, userInfo: [NSLocalizedDescriptionKey: "Тариф переменный или не подтверждён. Для отправки нужно отдельное разрешение в настройках."]) }
         guard isRouterModel(model) else {
             throw NSError(domain: "HTTP", code: 404, userInfo: [NSLocalizedDescriptionKey: "Маршрут отсутствует в актуальном каталоге. Выберите другую модель."])
         }
@@ -772,10 +775,11 @@ final class AppViewModel: ObservableObject {
         blockedHistory = nil
         do {
             let bytes = try Data(contentsOf: url)
-            let chats = try JSONDecoder().decode([ChatSession].self, from: bytes)
+            let chats = try ChatHistoryFiles.read(bytes,at:url)
             if let newest = chats.max(by: { $0.updatedAt < $1.updatedAt }) {
                 sessions = chats.sorted(by: { $0.updatedAt > $1.updatedAt })
                 currentSessionID = newest.id
+                if ChatHistoryFiles.needsMigration(chats) { saveSessions() }
                 return
             }
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
@@ -791,7 +795,7 @@ final class AppViewModel: ObservableObject {
             chatAlertMessage = "Не удалось открыть историю. Исходный файл сохранён. Новые чаты хранятся отдельно, синхронизация приостановлена."
             if FileManager.default.fileExists(atPath: recovery.path) {
                 do {
-                    let recovered = try JSONDecoder().decode([ChatSession].self, from: Data(contentsOf: recovery))
+                    let recovered = try ChatHistoryFiles.read(Data(contentsOf:recovery),at:recovery)
                     if let newest = recovered.max(by: { $0.updatedAt < $1.updatedAt }) {
                         sessions = recovered.sorted(by: { $0.updatedAt > $1.updatedAt })
                         currentSessionID = newest.id
@@ -820,12 +824,18 @@ final class AppViewModel: ObservableObject {
     func saveSessions() {
         cloudGeneration += 1
         let snapshot = persistentSessions
+        let revision = cloudGeneration
         let original = sessionsFileURL
         let targetURL = blockedHistory == original ? original.appendingPathExtension(recoverySuffix) : original
         sessionWriteQueue.async { [weak self] in
             do {
-                let data = try JSONEncoder().encode(snapshot)
-                try data.write(to: targetURL, options: .atomic)
+                let saved = try ChatHistoryFiles.write(snapshot,at:targetURL)
+                guard ChatHistoryFiles.needsMigration(snapshot) else { return }
+                Task { @MainActor [weak self] in
+                    guard let self, self.sessionsFileURL == original, self.cloudGeneration == revision,
+                          self.persistentSessions == snapshot else { return }
+                    self.sessions = self.sessions.filter { $0.id == self.temporaryID } + saved
+                }
             } catch {
                 Task { @MainActor [weak self] in
                     guard let self, self.sessionsFileURL == original else { return }
@@ -1297,6 +1307,7 @@ final class AppViewModel: ObservableObject {
     private func runCouncilAgent(
         profile: String,
         roleDisplayName: String,
+        projectPass: Bool = false,
         messages: [ChatMessage],
         openRouterModel: String,
         roleInstruction: String,
@@ -1304,7 +1315,7 @@ final class AppViewModel: ObservableObject {
         agentTurn: OmniTurn? = nil
     ) async throws -> (text: String, actualModelUsed: String) {
         try Task.checkCancellation()
-        guard ModelCatalogPolicy.isChat(openRouterModel) else {
+        guard projectPass ? isChatModelAvailable(openRouterModel) : ModelCatalogPolicy.isChat(openRouterModel) else {
             throw NSError(domain: "HTTP", code: 400, userInfo: [NSLocalizedDescriptionKey: "В консилиуме выберите разговорную модель."])
         }
         if !isRouterModel(openRouterModel), AnyModelCatalog.isTextRoute(openRouterModel) {
@@ -1313,7 +1324,7 @@ final class AppViewModel: ObservableObject {
             let reply = try await AnyModelService.shared.chat(messages: messages, model: openRouterModel, key: anyModelApiKey, profile: profile, search: nil, system: roleInstruction, streaming: anyModelStreaming, onUpdate: onUpdate ?? { _ in }, onModel: { actual = $0 }, purpose: roleDisplayName, agentTurn:agentTurn)
             return (reply.text, actual)
         }
-        if !isRouterModel(openRouterModel), !AnyModelCatalog.isRoute(openRouterModel), isCouncilModelAvailable(openRouterModel) {
+        if !isRouterModel(openRouterModel), !AnyModelCatalog.isRoute(openRouterModel), (isCouncilModelAvailable(openRouterModel) || (projectPass && isChatModelAvailable(openRouterModel))) {
             let reply = try await GeminiService.shared.generateChatResponse(messages: messages, model: openRouterModel, apiKey: geminiApiKey, userProfile: profile, extraSystemPrompt: roleInstruction, onUpdate: onUpdate, agentTurn:agentTurn)
             return (reply, openRouterModel)
         }
@@ -1348,7 +1359,7 @@ final class AppViewModel: ObservableObject {
                 || rawError.contains("no endpoints")
                 || rawError.contains("timed out")
             
-            guard isRetryable, AnyModelCatalog.isFreeRouter(openRouterModel), onUpdate == nil || latestStreamingSnapshot.isEmpty else { throw error }
+            guard !projectPass, isRetryable, AnyModelCatalog.isFreeRouter(openRouterModel), onUpdate == nil || latestStreamingSnapshot.isEmpty else { throw error }
             
             let waitSec = min(APIErrorMapper.extractRetrySeconds(from: error.localizedDescription) ?? 2, 10)
             let fallbackModel = (openRouterModel.hasSuffix(":free") && openRouterModel != "openrouter/free")
@@ -1408,7 +1419,7 @@ final class AppViewModel: ObservableObject {
     
     func liveContextSnapshot() -> String {
         guard !isTemporary else { return "" }
-        let history = currentMessages.suffix(16).map { "\($0.role == .user ? "Пользователь" : agent.options.display): \(String($0.content.prefix(900)))" }.joined(separator: "\n")
+        let history = currentMessages.suffix(16).filter { $0.role != .system }.map { "\($0.role == .user ? "Пользователь" : agent.options.display): \(String($0.content.prefix(900)))" }.joined(separator: "\n")
         let manual = agent.options.personal ? String(userProfile.prefix(2500)) : ""
         let extra = agent.options.personal && agent.options.cloudRecall
             ? OmniRecall.ranked(agent.book.visible, query: String(history.suffix(650))).prefix(5).map(\.text).joined(separator: "\n") : ""
@@ -1458,7 +1469,7 @@ final class AppViewModel: ObservableObject {
         var previousZIP: GeneratedDocument?
         if attachmentsToSend.isEmpty, overrideText == nil,
            ProjectArchive.wantsEdits(text) || text.range(of: #"(?i)\b(?:проверь|изучи|посмотри|разбери|проанализируй|review|inspect|analyze)\b"#,options:.regularExpression) != nil,
-           text.range(of: #"(?i)\b(?:архив\w*|zip|проект\w*|исходник\w*|archive|project)\b"#, options: .regularExpression) != nil {
+           text.range(of: #"(?i)\b(?:архив\w*|zip|проект\w*|исходник\w*|archive|project|[\w.-]+\.(?:swift|py|js|ts|yml|json))\b"#, options: .regularExpression) != nil {
             for turn in currentMessages.suffix(16).reversed() {
                 if let doc = turn.generatedDocuments?.last(where: { $0.format == .zip }) {
                     previousZIP = doc
@@ -1478,21 +1489,27 @@ final class AppViewModel: ObservableObject {
         let editingProject = hasProject && ProjectArchive.wantsEdits(text)
         let requestedDocFormat = !hasProject ? DocumentExportService.detectRequestedFormat(in: text) : nil
         let archiveOwner = activeAccountID
+        var projectMode = 0
         var project: ProjectArchive?
         if hasProject {
             let file = previousZIP?.fileURL
-            let encodedArchive = archives.first?.base64Data
+            let zipAttachment = archives.first
             isSending = true
             councilStatusText = "Читаем ZIP…"
             defer { isSending = false; councilStatusText = nil }
-            let limit = requestedMode == .local ? 2400 : 120000
+            let targets = requestedMode == .council ? [councilArchitectModel,councilCriticModel,councilSynthesizerModel] : [route]
+            let window = targets.map { id in
+                RouterPricingRegistry.shared.window(id) ?? AnyModelRegistry.shared.route(id)?.contextLength ?? 65536
+            }.min()
+            let limit = requestedMode == .local ? LocalLLMService.shared.projectBudget :
+                ProjectArchive.inputBudget(window:auto ? nil : window,overhead:text.utf8.count + 4096)
             do {
                 project = try await Task.detached(priority: .userInitiated) {
                     if let file {
                         let data = try Data(contentsOf: file, options: .mappedIfSafe)
                         return try ProjectArchive(bytes: data, query: text, limit: limit)
                     }
-                    guard let encoded = encodedArchive, let bytes = Data(base64Encoded: encoded) else {
+                    guard let bytes = zipAttachment?.binaryBytes else {
                         throw DocumentInput.problem("ZIP недоступен. Прикрепите файл повторно.")
                     }
                     return try ProjectArchive(bytes: bytes, query: text, limit: limit)
@@ -1501,10 +1518,22 @@ final class AppViewModel: ObservableObject {
                 if currentSessionID == targetSessionID { chatAlertMessage = error.localizedDescription }
                 return nil
             }
+            if let zip = project, zip.partial, requestedMode == .cloud, !auto, overrideText == nil,
+               attachmentsToSend.allSatisfy({ $0.mimeType == "application/zip" }),
+               currentSessionID == targetSessionID, archiveOwner == activeAccountID, !Task.isCancelled {
+                projectChoice = nil
+                projectChoiceText = "Первая часть из \(zip.pageCount). \(zip.overview)\nВыборочно — до \(min(zip.pageCount,5)+1) запросов. Все части — \(zip.pageCount+1) запросов. Каждый может оплачиваться. В многошаговом режиме передаются текущий запрос и файлы, без истории чата."
+                defer { projectChoiceText = nil; projectChoice = nil }
+                while projectChoice == nil && currentSessionID == targetSessionID && archiveOwner == activeAccountID {
+                    do { try await Task.sleep(nanoseconds:100_000_000) } catch { return nil }
+                }
+                guard let choice = projectChoice, choice >= 0, selectedTextModel == route, !agent.options.automatic else { return nil }
+                projectMode = choice
+            }
             guard !Task.isCancelled, targetSessionID == currentSessionID, archiveOwner == activeAccountID,
                   pendingAttachments == attachmentsToSend, inputText == rawInput, selectedMode == requestedMode else { return nil }
         }
-        let projectNotice = project?.partial == true ? "\n\nИз-за размера проекта модель получила только часть исходников." : ""
+        var projectNotice = project.map { "\n\nZIP · " + $0.overview + ($0.partial ? " Для всех частей выбери облачную модель вручную и отправь только ZIP." : "") } ?? ""
         if overrideText == nil {
             inputText = ""
             pendingAttachments.removeAll()
@@ -1592,6 +1621,35 @@ final class AppViewModel: ObservableObject {
         guard !Task.isCancelled else { return nil }
 
         guard let mediaHistory = sessions.first(where: { $0.id == targetSessionID })?.messages, mediaHistory.last?.id == userMsg.id else { return nil }
+        if let zip = project, projectMode > 0 {
+            let model = route
+            var actual = model
+            var pass = 0
+            do {
+                let result = try await zip.review(full:projectMode == 2,query:userMsg.content,editing:editingProject) { request, instruction in
+                    try Task.checkCancellation()
+                    guard self.activeAccountID == archiveOwner, self.agentEpoch == turnEpoch,
+                          self.currentSessionID == targetSessionID, self.selectedTextModel == model else { throw CancellationError() }
+                    pass += 1
+                    self.councilStatusText = "Разбираем ZIP · запрос \(pass)"
+                    let response = try await self.runCouncilAgent(profile:"",roleDisplayName:"ZIP · \(pass)",projectPass:true,
+                        messages:[ChatMessage(role:.user,content:request)],openRouterModel:model,roleInstruction:instruction)
+                    actual = response.actualModelUsed
+                    return response.text
+                }
+                guard archiveOwner == activeAccountID, turnEpoch == agentEpoch, !Task.isCancelled, targetSessionID == currentSessionID else { return nil }
+                project = result.0
+                projectNotice = result.2
+                if editingProject { return await finishProject(result.1,model:actual) }
+                let message = verifiedOutput(result.1,documents:nil) + result.2
+                appendMessage(ChatMessage(id:answerID,role:.assistant,content:message,agentName:actual),to:targetSessionID)
+                return message
+            } catch {
+                guard !(error is CancellationError), !Task.isCancelled, archiveOwner == activeAccountID, turnEpoch == agentEpoch else { return nil }
+                appendMessage(ChatMessage(id:answerID,role:.system,content:"Разбор ZIP прерван на запросе \(pass). " + error.localizedDescription),to:targetSessionID)
+                return nil
+            }
+        }
         let previousTurns = mediaHistory.suffix(14).filter { $0.id != userMsg.id }
         if attachmentsToSend.isEmpty,
            let format = AnswerExport.format(for: text, explicit: requestedDocFormat, history: Array(mediaHistory.dropLast())), !hasProject {
@@ -1684,8 +1742,10 @@ final class AppViewModel: ObservableObject {
         }
         guard !Task.isCancelled, let targetHistory = sessions.first(where: { $0.id == targetSessionID })?.messages else { return nil }
         let historyForContext = targetHistory.compactMap { original -> ChatMessage? in
+            guard original.role != .system else { return nil }
             var message = original
-            if var items = message.attachments {
+            if message.attachments != nil || (message.id == userMsg.id && project != nil) {
+                var items = message.attachments ?? []
                 items.removeAll { $0.mimeType == "application/zip" }
                 if message.id == userMsg.id, let project {
                     items.append(ChatAttachment(fileName: "Project.txt", mimeType: "text/plain", base64Data: nil, textContent: project.context))
