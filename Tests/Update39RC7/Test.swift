@@ -166,6 +166,18 @@ import Foundation
         vm.deleteChat(second)
         vm.drain()
         precondition(vm.cancelled && vm.currentSessionID == first.id && vm.inputText == "Черновик")
+        vm.streamingSessionID = nil
+        vm.createTemporaryChat()
+        let temporary = vm.currentSessionID
+        precondition(vm.isTemporary && vm.persistentSessions.count == 1)
+        vm.sessions[0].messages = [ChatMessage(role:.user,content:"private session")]
+        vm.inputText = "private draft"
+        vm.saveSessions()
+        vm.drain()
+        let persisted = try JSONDecoder().decode([ChatSession].self,from:Data(contentsOf:vm.sessionsFileURL))
+        precondition(!persisted.contains { $0.id == temporary })
+        vm.selectChat(first)
+        precondition(!vm.isTemporary && !vm.sessions.contains { $0.id == temporary } && vm.inputText == "Черновик")
         let damaged = Data(#"[{"messages":[{"role":"invalid","content":4}]}]"#.utf8)
         try damaged.write(to:vm.sessionsFileURL)
         let repaired = SessionTest()

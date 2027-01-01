@@ -15,6 +15,10 @@ Path(sys.argv[1],'Sessions.swift').write_text('''import Foundation
     var deletedChats: [UUID:Date] = [:]
     var streamingSessionID: UUID?
     var cancelled = false
+    var isSending = false
+    var recentSearch: String?
+    var lastWebQueries = [String]()
+    func forgetChat(_ id: UUID) {}
     func clearSuggestions(for id: UUID) {}
     func saveCloudMetadata() {}
     func cancelGeneration() { cancelled = true; resolveImageRequest(false) }
