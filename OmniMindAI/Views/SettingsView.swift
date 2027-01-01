@@ -34,7 +34,7 @@ struct SettingsView: View {
                             .background(OmniTheme.elevatedCard, in: RoundedRectangle(cornerRadius: 16))
                         VStack(alignment: .leading, spacing: 4) {
                             Text("OmniMind AI").font(.title2.bold())
-                            Text("Твоё пространство искусственного интеллекта").font(.caption).foregroundStyle(.secondary)
+                            Text("Версия \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—") · сборка \(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "—")").font(.caption).foregroundStyle(.secondary)
                         }
                     }.padding(.vertical, 8)
                 }.listRowBackground(OmniTheme.graphiteCard)
