@@ -17,3 +17,6 @@ PY
 cp "$ROOT/Tests/CloudSync/Stub.swift" "$ROOT/Tests/CloudSync/Test.swift" "$WORK/"
 swiftc -swift-version 5 -O "$WORK"/*.swift -o "$WORK/test"
 "$WORK/test"
+python3 Tests/Update52/AccountHarness.py "$WORK/Login.swift"
+swiftc -swift-version 5 "$WORK/Login.swift" Tests/Update52/Account.swift -o "$WORK/login"
+"$WORK/login"
