@@ -19,26 +19,27 @@ final class KeychainService {
         case openRouterAPIKey = "com.omnimind.openRouterApiKey"
     }
     
-    func save(_ value: String, for key: KeyName) {
+    @discardableResult
+    func save(_ value: String, for key: KeyName) -> Bool {
         let data = Data(value.utf8)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrAccount as String: key.rawValue
         ]
-        guard !value.isEmpty else {
-            SecItemDelete(query as CFDictionary)
-            return
+        guard !value.isEmpty else { return delete(for:key) }
+        if read(for: key) == value { return true }
+        let attributes = [kSecValueData as String:data] as CFDictionary
+        var status = SecItemUpdate(query as CFDictionary,attributes)
+        if status == errSecItemNotFound {
+            var addQuery = query
+            addQuery[kSecValueData as String] = data
+            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            status = SecItemAdd(addQuery as CFDictionary,nil)
+            if status == errSecDuplicateItem { status = SecItemUpdate(query as CFDictionary,attributes) }
         }
-        if read(for: key) == value { return }
-        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-        guard status == errSecItemNotFound else { return }
-        
-        var addQuery = query
-        addQuery[kSecValueData as String] = data
-        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        SecItemAdd(addQuery as CFDictionary, nil)
+        return status == errSecSuccess && read(for:key) == value
     }
-    
+
     func read(for key: KeyName) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -57,12 +58,14 @@ final class KeychainService {
         return string
     }
     
-    func delete(for key: KeyName) {
+    @discardableResult
+    func delete(for key: KeyName) -> Bool {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrAccount as String: key.rawValue
         ]
-        SecItemDelete(query as CFDictionary)
+        let status = SecItemDelete(query as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
     }
 }
 
@@ -307,10 +310,7 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
             var parts: [[String: Any]] = [["type": "text", "text": msg.content]]
             for attachment in msg.attachments ?? [] {
                 if attachment.isImage {
-                    if supportsImages == false || (supportsImages == nil && msg.id != messages.last?.id) {
-                        if msg.id == messages.last?.id { throw DocumentInput.problem("Модель принимает только текст. Выберите модель с поддержкой фото.") }
-                        continue
-                    }
+                    if msg.id != messages.last?.id && supportsImages != true { continue }
                     guard let data = attachment.base64Data else { throw DocumentInput.problem("Не удалось прочитать изображение.") }
                     parts.append(["type": "image_url", "image_url": ["url": "data:\(attachment.mimeType);base64,\(data)"]])
                 } else if let text = attachment.textContent {
@@ -335,11 +335,8 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         if let onUpdate {
             request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-            var (bytes, response) = try await URLSession.shared.bytes(for: request)
-        if let http = response as? HTTPURLResponse, let delay = HTTPRetryPolicy.delay(status: http.statusCode, retryAfter: http.value(forHTTPHeaderField: "Retry-After")) {
-            try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            (bytes, response) = try await URLSession.shared.bytes(for: request)
-        }
+            request.setValue("identity", forHTTPHeaderField:"Accept-Encoding")
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
             guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
             if native, [400,404,422].contains(http.statusCode) {
                 try Task.checkCancellation()
@@ -373,7 +370,14 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
                 }
                 let delta = StreamPayload.routerText(obj)
                 if !delta.isEmpty { text += delta }
-                if Date().timeIntervalSince(lastUpdate) >= 0.04, !text.isEmpty { await onUpdate(text); lastUpdate = Date() }
+                if Date().timeIntervalSince(lastUpdate) >= 0.035 {
+                    let display = text.isEmpty ? (calls.preview ?? "") : text
+                    if !display.isEmpty {
+                        trace.textUpdate()
+                        await onUpdate(display)
+                        lastUpdate = Date()
+                    }
+                }
             }
             } catch {
                 if !text.isEmpty { await onUpdate(text) }

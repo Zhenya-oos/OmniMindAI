@@ -11,6 +11,8 @@ struct APIJournalEntry: Identifiable {
     var output: Int? = nil
     var costUSD: Double? = nil
     var status = "Не завершён / ошибка"
+    var firstText: TimeInterval?
+    var textUpdates = 0
     var elapsed: TimeInterval = 0
 }
 final class APIRequestJournal {
@@ -41,6 +43,10 @@ final class APIRequestTrace {
             if let cost = usage["cost"] as? Double, cost.isFinite, cost >= 0, entry.provider == "OpenRouter" { entry.costUSD = cost }
         }
         return changed
+    }
+    func textUpdate() {
+        if entry.firstText == nil { entry.firstText = Date().timeIntervalSince(entry.started) }
+        entry.textUpdates += 1
     }
     func success() { entry.status = "Успех" }
     func finish() { if Task.isCancelled { entry.status = "Отменён" }; entry.elapsed = Date().timeIntervalSince(entry.started); APIRequestJournal.shared.append(entry) }

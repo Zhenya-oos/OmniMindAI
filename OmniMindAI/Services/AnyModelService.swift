@@ -60,9 +60,6 @@ final class AnyModelService {
         var rows: [[String: Any]] = [["role": "system", "content": instruction]]
         let currentHasImage = messages.last?.attachments?.contains(where: { $0.isImage }) == true
         let vision = AnyModelCatalog.visionSupport(model)
-        if currentHasImage && vision == false {
-            throw error(422,"Выбранная модель принимает только текст. Выберите модель с поддержкой фото. Изображение не отправлено.")
-        }
         let canTryVision = vision == true || currentHasImage
         var imageBudget = 12 * 1024 * 1024
         // Recent images are retained first; older images omitted explicitly only
@@ -96,7 +93,7 @@ final class AnyModelService {
             let content: Any = images.isEmpty ? (text as Any) : ([AnyModelRequestPolicy.textPart(text)] + images) as Any
             rows.append(["role": message.role == .user ? "user" : "assistant", "content": content])
         }
-        let effectiveStreaming = streaming && model != AnyModelCatalog.ultra
+        let effectiveStreaming = streaming
         var body = AnyModelRequestPolicy.chatBody(model: AnyModelCatalog.rawID(model), rows: rows, streaming: effectiveStreaming)
         if native, let agentTurn { body["tools"] = [agentTurn.tools.chatTool] }
         var r = try request(path: "chat/completions", key: key, body:body)
@@ -127,6 +124,7 @@ final class AnyModelService {
             trace.success()
             return GeminiChatResponse(text: answer, fileRequests: [])
         }
+        r.setValue("identity", forHTTPHeaderField:"Accept-Encoding")
         r.setValue("text/event-stream, application/json", forHTTPHeaderField: "Accept")
         let (bytes, response) = try await URLSession.shared.bytes(for: r)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
@@ -163,7 +161,14 @@ final class AnyModelService {
                     if reason == "length" { answer += "\n\n⚠️ Достигнут лимит генерации." }
                     if reason == "error" { throw error(502, "AnyModel прервал генерацию.") }
                 }
-                if !answer.isEmpty, Date().timeIntervalSince(lastUpdate) >= 0.045 { await onUpdate(answer); lastUpdate = Date() }
+                if Date().timeIntervalSince(lastUpdate) >= 0.035 {
+                    let display = answer.isEmpty ? (calls.preview ?? "") : answer
+                    if !display.isEmpty {
+                        trace.textUpdate()
+                        await onUpdate(display)
+                        lastUpdate = Date()
+                    }
+                }
             }
             if answer.isEmpty, !rawJSON.isEmpty, let obj = try? JSONSerialization.jsonObject(with: Data(rawJSON.utf8)) as? [String: Any] {
                 if let actual = trace.read(obj), let onModel { await onModel(actual == AnyModelCatalog.rawID(model) ? model : actual) }

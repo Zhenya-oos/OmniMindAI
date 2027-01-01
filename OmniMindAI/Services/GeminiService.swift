@@ -25,6 +25,14 @@ final class GeminiService {
     
     private let baseURL = "https://generativelanguage.googleapis.com/v1beta"
     
+    private func googleRequest(_ url:URL, apiKey:String) throws -> URLRequest {
+        guard url.scheme == "https", url.host == "generativelanguage.googleapis.com",
+              url.port == nil || url.port == 443, url.user == nil, url.password == nil else { throw URLError(.badURL) }
+        var request = URLRequest(url:url)
+        request.setValue(apiKey, forHTTPHeaderField:"x-goog-api-key")
+        return request
+    }
+
     // MARK: - 1. Загрузка живого списка моделей (ListModels)
     func fetchAvailableModels(apiKey: String) async throws -> GeminiAvailableModels {
         guard !apiKey.isEmpty else {
@@ -40,8 +48,7 @@ final class GeminiService {
             if let pageToken { items.append(URLQueryItem(name: "pageToken", value: pageToken)) }
             components.queryItems = items
             guard let url = components.url else { throw URLError(.badURL) }
-            var request = URLRequest(url: url)
-            request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
+            var request = try googleRequest(url,apiKey:apiKey)
             request.timeoutInterval = 30
             let (data, response) = try await URLSession.shared.data(for: request)
             if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
@@ -99,7 +106,7 @@ final class GeminiService {
         }
         
         let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "models/", with: "")
-        guard let url = URL(string: "\(baseURL)/models/\(cleanModel):generateContent?key=\(apiKey)") else {
+        guard let url = URL(string: "\(baseURL)/models/\(cleanModel):generateContent") else {
             throw URLError(.badURL)
         }
         
@@ -137,9 +144,9 @@ final class GeminiService {
         }
         if !enableFileTool, onUpdate != nil || agentTurn != nil {
             let update: @MainActor (String) -> Void = onUpdate ?? { _ in }
-            let streamURL = URL(string: url.absoluteString.replacingOccurrences(of: ":generateContent?", with: ":streamGenerateContent?alt=sse&"))!
+            guard let streamURL = URL(string: url.absoluteString.replacingOccurrences(of: ":generateContent", with: ":streamGenerateContent?alt=sse")) else { throw URLError(.badURL) }
             do {
-                let result = try await streamText(url:streamURL,body:payloadWithTools,trace:trace,onUpdate:update,agent:agentTurn != nil)
+                let result = try await streamText(url:streamURL,apiKey:apiKey,body:payloadWithTools,trace:trace,onUpdate:update,agent:agentTurn != nil)
                 trace.success(); return result
             } catch {
                 let failure = error as NSError
@@ -151,7 +158,7 @@ final class GeminiService {
             }
         }
         do {
-            let data = try await sendGenerateRequest(url: url, body: payloadWithTools)
+            let data = try await sendGenerateRequest(url: url, apiKey:apiKey, body: payloadWithTools)
             if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { trace.read(json) }
             let result = try parseGenerateResponse(data: data)
             trace.success(); return result
@@ -165,7 +172,7 @@ final class GeminiService {
                     includeFileTool: false,
                     forceFileTool: false
                 )
-                let data = try await sendGenerateRequest(url: url, body: fallbackBody)
+                let data = try await sendGenerateRequest(url: url, apiKey:apiKey, body: fallbackBody)
                 if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { trace.read(json) }
                 let result = try parseGenerateResponse(data: data)
                 trace.success(); return result
@@ -199,18 +206,15 @@ final class GeminiService {
         return result.text
     }
     
-    private func streamText(url: URL, body: [String: Any], trace: APIRequestTrace, onUpdate: @MainActor (String) -> Void, agent: Bool = false) async throws -> GeminiChatResponse {
-        var request = URLRequest(url: url)
+    private func streamText(url: URL, apiKey: String, body: [String: Any], trace: APIRequestTrace, onUpdate: @MainActor (String) -> Void, agent: Bool = false) async throws -> GeminiChatResponse {
+        var request = try googleRequest(url,apiKey:apiKey)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.timeoutInterval = 90
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        var (bytes, response) = try await URLSession.shared.bytes(for: request)
-        if let http = response as? HTTPURLResponse, let delay = HTTPRetryPolicy.delay(status: http.statusCode, retryAfter: http.value(forHTTPHeaderField: "Retry-After")) {
-            try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            (bytes, response) = try await URLSession.shared.bytes(for: request)
-        }
+        request.setValue("identity", forHTTPHeaderField:"Accept-Encoding")
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard (200...299).contains(http.statusCode) else {
             throw NSError(domain: "HTTP", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Gemini HTTP \(http.statusCode)"])
@@ -231,10 +235,15 @@ final class GeminiService {
             if let candidate = (object["candidates"] as? [[String: Any]])?.first, let reason = candidate["finishReason"] as? String { finish = reason }
             if agent { calls.google(object) }
             let delta = StreamPayload.geminiText(object)
-            if !delta.isEmpty {
-                text += delta
-                if Date().timeIntervalSince(lastUpdate) >= 0.04 { await onUpdate(text); lastUpdate = Date() }
-            }
+            if !delta.isEmpty { text += delta }
+                if Date().timeIntervalSince(lastUpdate) >= 0.035 {
+                    let display = text.isEmpty ? (calls.preview ?? "") : text
+                    if !display.isEmpty {
+                        trace.textUpdate()
+                        await onUpdate(display)
+                        lastUpdate = Date()
+                    }
+                }
         }
         } catch {
             if !text.isEmpty { await onUpdate(text) }
@@ -375,8 +384,8 @@ final class GeminiService {
         return body
     }
     
-    private func sendGenerateRequest(url: URL, body: [String: Any]) async throws -> Data {
-        var request = URLRequest(url: url)
+    private func sendGenerateRequest(url: URL, apiKey:String, body: [String: Any]) async throws -> Data {
+        var request = try googleRequest(url,apiKey:apiKey)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.timeoutInterval = 90
@@ -453,7 +462,7 @@ final class GeminiService {
         let trace = APIRequestTrace(provider: "Google", purpose: "Изображение", model: cleanModel)
         defer { trace.finish() }
         if cleanModel.lowercased().contains("gemini") {
-            guard let url = URL(string: "\(baseURL)/models/\(cleanModel):generateContent?key=\(apiKey)") else {
+            guard let url = URL(string: "\(baseURL)/models/\(cleanModel):generateContent") else {
                 throw URLError(.badURL)
             }
             
@@ -466,7 +475,7 @@ final class GeminiService {
                 ]
             ]
             
-            var request = URLRequest(url: url)
+            var request = try googleRequest(url,apiKey:apiKey)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.timeoutInterval = 90
@@ -495,7 +504,7 @@ final class GeminiService {
             throw NSError(domain: "GeminiService", code: 500, userInfo: [NSLocalizedDescriptionKey: raw])
         }
         
-        guard let url = URL(string: "\(baseURL)/models/\(cleanModel):predict?key=\(apiKey)") else {
+        guard let url = URL(string: "\(baseURL)/models/\(cleanModel):predict") else {
             throw URLError(.badURL)
         }
         
@@ -509,7 +518,7 @@ final class GeminiService {
             ]
         ]
         
-        var request = URLRequest(url: url)
+        var request = try googleRequest(url,apiKey:apiKey)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.timeoutInterval = 90
@@ -543,7 +552,7 @@ final class GeminiService {
         }
         
         let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "models/", with: "")
-        guard let url = URL(string: "\(baseURL)/models/\(cleanModel):predictLongRunning?key=\(apiKey)") else {
+        guard let url = URL(string: "\(baseURL)/models/\(cleanModel):predictLongRunning") else {
             throw URLError(.badURL)
         }
         
@@ -553,7 +562,7 @@ final class GeminiService {
         }
         let body: [String: Any] = ["instances": [["prompt": prompt]], "parameters": parameters]
 
-        var request = URLRequest(url: url)
+        var request = try googleRequest(url,apiKey:apiKey)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -572,8 +581,9 @@ final class GeminiService {
         
         for _ in 0..<36 {
             try await Task.sleep(nanoseconds: 5_000_000_000)
-            guard let pollURL = URL(string: "\(baseURL)/\(operationName)?key=\(apiKey)") else { continue }
-            let (pollData, _) = try await URLSession.shared.data(from: pollURL)
+            guard let pollURL = URL(string: "\(baseURL)/\(operationName)") else { continue }
+            let poll = try googleRequest(pollURL,apiKey:apiKey)
+            let (pollData, _) = try await URLSession.shared.data(for:poll)
             if let pollJSON = try JSONSerialization.jsonObject(with: pollData) as? [String: Any] {
                 if let err = pollJSON["error"] as? [String: Any], let msg = err["message"] as? String {
                     throw NSError(domain: "GeminiService", code: 500, userInfo: [NSLocalizedDescriptionKey: msg])
@@ -584,9 +594,12 @@ final class GeminiService {
                        let samples = genResp["generatedSamples"] as? [[String: Any]],
                        let videoObj = samples.first?["video"] as? [String: Any],
                        let uri = videoObj["uri"] as? String {
-                        let separator = uri.contains("?") ? "&" : "?"
-                        if let downloadURL = URL(string: "\(uri)\(separator)key=\(apiKey)") {
-                            let (videoBytes, _) = try await URLSession.shared.data(from: downloadURL)
+                        if let downloadURL = URL(string:uri) {
+                            let download = try googleRequest(downloadURL,apiKey:apiKey)
+                            let (videoBytes, response) = try await URLSession.shared.data(for:download)
+                            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                                throw URLError(.badServerResponse)
+                            }
                             let localURL = FileManager.default.temporaryDirectory.appendingPathComponent("veo_\(UUID().uuidString).mp4")
                             try videoBytes.write(to: localURL)
                             return localURL

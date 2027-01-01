@@ -25,7 +25,8 @@ final class CloudAccountService: NSObject, ObservableObject, ASWebAuthentication
     @Published private(set) var session: CloudSession?
     @Published var recoveryRequired = false
     private var browser: ASWebAuthenticationSession?
-    private var refreshing = false
+    private var refresh: (id:UUID, session:UUID, task:Task<String,Error>)?
+    private var sessionVersion = UUID()
     override init() {
         super.init()
         if let text = KeychainService.shared.read(for: .cloudSession), let data = text.data(using: .utf8) {
@@ -40,6 +41,7 @@ final class CloudAccountService: NSObject, ObservableObject, ASWebAuthentication
         guard let text = String(data: data, encoding: .utf8) else { throw CloudFailure(message: "Ошибка сохранения сессии") }
         KeychainService.shared.save(text, for: .cloudSession)
         guard KeychainService.shared.read(for: .cloudSession) == text else { throw CloudFailure(message: "iOS не разрешила сохранить сессию в Keychain. Проверьте подпись приложения.") }
+        sessionVersion = UUID()
         session = updated
     }
     func request(_ path: String, method: String = "POST", body: Data? = nil, token: String? = nil, contentType: String = "application/json", timeout: TimeInterval = 35) async throws -> Data {
@@ -65,22 +67,26 @@ final class CloudAccountService: NSObject, ObservableObject, ASWebAuthentication
     func signIn(email: String, password: String) async throws {
         try accept(await request("/auth/v1/token?grant_type=password", body: json(["email": email, "password": password])))
     }
-    private func challenge() -> String {
+    private func challenge() throws -> String {
         let verifier = UUID().uuidString.replacingOccurrences(of: "-", with: "") + UUID().uuidString.replacingOccurrences(of: "-", with: "")
-        KeychainService.shared.save(verifier, for: .cloudVerifier)
+        guard KeychainService.shared.save(verifier, for: .cloudVerifier) else {
+            throw CloudFailure(message:"Не удалось сохранить данные входа в Keychain.")
+        }
         return Data(SHA256.hash(data: Data(verifier.utf8))).base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
     }
     private var emailRedirect: String { Self.redirect.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? Self.redirect }
     func signUp(email: String, password: String) async throws -> Bool {
-        let c = challenge()
+        let c = try challenge()
         KeychainService.shared.delete(for: .cloudPendingRecovery)
         let data = try await request("/auth/v1/signup?redirect_to=\(emailRedirect)", body: json(["email": email, "password": password, "code_challenge": c, "code_challenge_method": "s256"]))
         if let value = try? JSONDecoder().decode(CloudSession.self, from: data) { try persist(value); return true }
         return false
     }
     func sendRecovery(email: String) async throws {
-        let c = challenge()
-        KeychainService.shared.save("1", for: .cloudPendingRecovery)
+        let c = try challenge()
+        guard KeychainService.shared.save("1", for: .cloudPendingRecovery) else {
+            throw CloudFailure(message:"Не удалось сохранить запрос восстановления в Keychain.")
+        }
         _ = try await request("/auth/v1/recover?redirect_to=\(emailRedirect)", body: json(["email": email, "code_challenge": c, "code_challenge_method": "s256"]))
     }
     func changePassword(_ password: String) async throws {
@@ -90,7 +96,7 @@ final class CloudAccountService: NSObject, ObservableObject, ASWebAuthentication
         KeychainService.shared.delete(for: .cloudRecovery)
     }
     func google() async throws {
-        let c = challenge()
+        let c = try challenge()
         KeychainService.shared.delete(for: .cloudPendingRecovery)
         var components = URLComponents(string: Self.base + "/auth/v1/authorize")!
         components.queryItems = [URLQueryItem(name: "provider", value: "google"), URLQueryItem(name: "redirect_to", value: Self.redirect), URLQueryItem(name: "code_challenge", value: c), URLQueryItem(name: "code_challenge_method", value: "s256")]
@@ -128,17 +134,37 @@ final class CloudAccountService: NSObject, ObservableObject, ASWebAuthentication
     func accessToken() async throws -> String {
         guard let current = session else { throw CloudFailure(message: "Войдите в аккаунт") }
         if (current.expiration ?? .distantPast) > Date().addingTimeInterval(60) { return current.access_token }
-        guard !refreshing else { throw CloudFailure(message: "Обновление сессии уже выполняется") }
-        refreshing = true
-        defer { refreshing = false }
-        let data = try await request("/auth/v1/token?grant_type=refresh_token", body: json(["refresh_token": current.refresh_token]))
-        guard session?.user.id == current.user.id else { throw CancellationError() }
-        try accept(data)
-        guard let token = session?.access_token else { throw CancellationError() }
+        try Task.checkCancellation()
+        // All simultaneous callers for the same login await one refresh.
+        let version = sessionVersion
+        let pending:Task<String,Error>
+        if let shared = refresh, shared.session == version {
+            pending = shared.task
+        } else {
+            let id = UUID()
+            pending = Task { @MainActor [self] in
+                defer { if refresh?.id == id { refresh = nil } }
+                try Task.checkCancellation()
+                guard sessionVersion == version else { throw CancellationError() }
+                let data = try await request("/auth/v1/token?grant_type=refresh_token",body:json(["refresh_token":current.refresh_token]))
+                try Task.checkCancellation()
+                let next = try JSONDecoder().decode(CloudSession.self,from:data)
+                guard sessionVersion == version, next.user.id == current.user.id else { throw CancellationError() }
+                try persist(next)
+                return next.access_token
+            }
+            refresh = (id,version,pending)
+        }
+        let token = try await pending.value
+        try Task.checkCancellation()
+        guard session?.user.id == current.user.id, session?.access_token == token else { throw CancellationError() }
         return token
     }
     func signOut() async {
         let token = session?.access_token
+        sessionVersion = UUID()
+        refresh?.task.cancel()
+        refresh = nil
         session = nil
         recoveryRequired = false
         for key in [KeychainService.KeyName.cloudSession, .cloudVerifier, .cloudPendingRecovery, .cloudRecovery] { KeychainService.shared.delete(for: key) }

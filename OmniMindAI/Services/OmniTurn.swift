@@ -78,7 +78,7 @@ struct OmniTurn: Sendable {
             rules += "Уточняется запрос «\(prior)». Используй его только если человек сейчас отвечает на уточнение. "
         }
         if native {
-            rules += "При действиях вызови omni_actions один раз, в reply дай полный обычный ответ человеку. При одной лишь постановке напоминания оставь reply пустым. Без действий отвечай как обычно."
+            rules += "При действиях используй omni_actions один раз. Сначала выведи обычный ответ человеку в текстовый поток, затем вызови инструмент с пустым reply. Если сервис разрешает только вызов, помести ответ первым полем reply. При одной лишь постановке напоминания оставь reply пустым. Без действий отвечай как обычно."
         } else {
             rules += #"Дай обычный ответ. Только при наличии действий добавь отдельной последней строкой [[OMNI]]{"actions":[...]} без оформления. В массиве перечисли нужные действия в формате JSON. Пример напоминания {"op":"remind","quote":"через полчаса проверь чайник","text":"Проверить чайник","afterMinutes":30}. "#
             if learn {
@@ -132,7 +132,7 @@ enum OmniTools: Sendable {
     var chatTool: [String:Any] { ["type":"function","function":declaration] }
 }
 
-// Reassemble OpenAI-compatible SSE deltas by function index, never stream arguments.
+// Reassemble OpenAI-compatible SSE deltas by function index, never stream action arguments.
 // The normal transport still returns text. The private tail is consumed once by the controller.
 struct OmniCalls {
     private struct Call { var name = ""; var args = "" }
@@ -163,6 +163,42 @@ struct OmniCalls {
             guard let f = part["functionCall"] as? [String:Any] else { continue }
             ingest(["choices":[["message":["tool_calls":[["index":calls.count,"function":["name":f["name"] ?? "", "arguments":f["args"] ?? [:]]]]]]]])
         }
+    }
+    // A native call can be the entire answer. Unwrap only a top-level reply
+    // string, even when arguments arrive in pieces. Never expose the action array.
+    var preview: String? {
+        guard !bad, let call = calls[0], call.name == OmniTools.name else { return nil }
+        let b = Array(call.args.utf8)
+        var depth = 0, start: Int?, escaped = false, expectReply = false
+        var last: UInt8 = 0
+        for (i,c) in b.enumerated() {
+            if let begin = start {
+                if escaped { escaped = false; continue }
+                if c == 92 { escaped = true; continue }
+                if c != 34 { continue }
+                if expectReply { return try? JSONDecoder().decode(String.self, from:Data(b[begin...i])) }
+                expectReply = depth == 1 && (last == 123 || last == 44) && b[begin...i].elementsEqual("\"reply\"".utf8)
+                start = nil
+            } else if c == 34 {
+                if last != 58 { expectReply = false }
+                start = i
+                continue
+            } else {
+                if c <= 32 { continue }
+                if c != 58 { expectReply = false }
+                if c == 123 || c == 91 { depth += 1 }
+                if c == 125 || c == 93 { depth -= 1 }
+            }
+            last = c
+        }
+        guard expectReply, let begin = start, depth == 1 else { return nil }
+        // An escape, including a JSON surrogate pair, may be split across events.
+        for n in 0...min(12,b.count-begin-1) {
+            var data = Data(b[begin..<(b.count-n)])
+            data.append(34)
+            if let result = try? JSONDecoder().decode(String.self,from:data) { return result }
+        }
+        return nil
     }
     func finish(_ text: String, complete: Bool) -> String {
         guard complete else { return OmniWire.incomplete(text) }
