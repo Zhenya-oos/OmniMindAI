@@ -28,6 +28,28 @@ import Foundation
             let bytes = try Data(contentsOf:URL(fileURLWithPath:location))
             let actual = try ProjectArchive(bytes:bytes,query:"Измени project.yml",limit:120000)
             precondition(actual.context.contains("MARKETING_VERSION") && actual.partial)
+            var calls = 0
+            let all = try await actual.review(full:true,query:"review",editing:false) { text,_ in
+                if calls < actual.pageCount {
+                    precondition(text.contains(actual.page(calls)) && actual.page(calls).utf8.count <= actual.pageLimit)
+                    precondition(!actual.page(calls).contains("\u{fffd}"))
+                }
+                calls += 1
+                return "note"
+            }
+            precondition(calls == actual.pageCount+1 && all.2.contains("\(actual.sourceCount) из \(actual.sourceCount)"))
+            let target = actual.paths(actual.pageCount-1).last!
+            let wanted = actual.search(target,excluding:[0])!
+            calls = 0
+            let guided = try await actual.review(full:false,query:"check",editing:false) { text,_ in
+                calls += 1
+                if calls == 1 { return "one\n{\"search\":\"\(target)\"}" }
+                if calls == 2 { precondition(text.contains(actual.page(wanted))); return "two" }
+                precondition(text.contains("one") && text.contains("two"))
+                return "ok"
+            }
+            precondition(calls == 3 && guided.1 == "ok")
+            print("ZIP",actual.sourceCount,actual.omitted,actual.pageCount)
             let instruction = #"{"summary":"Тест","changes":[{"path":"project.yml","old":"name: OmniMindAI","new":"name: TestProject"}]}"#
             let (changed,_) = try actual.apply(instruction)
             let reread = try ProjectArchive(bytes:changed,query:"project.yml",limit:120000)
@@ -178,6 +200,37 @@ import Foundation
         precondition(!persisted.contains { $0.id == temporary })
         vm.selectChat(first)
         precondition(!vm.isTemporary && !vm.sessions.contains { $0.id == temporary } && vm.inputText == "Черновик")
+        let sourceBytes = Data(#"{"id":"src_12","title":"A","url":"https://example.test","content":"snippet"}"#.utf8)
+        let srcA = try JSONDecoder().decode(SearchSource.self,from:sourceBytes)
+        let srcB = try JSONDecoder().decode(SearchSource.self,from:sourceBytes)
+        precondition(srcA.id == srcB.id)
+        let iso = Data(#"{"title":"Test","updatedAt":"2026-01-01T00:00:00.000Z","messages":[]}"#.utf8)
+        let isoChat = try JSONDecoder().decode(ChatSession.self,from:iso)
+        precondition(isoChat.updatedAt.timeIntervalSince1970 == 1767225600)
+        let brokenDate = Data(#"{"title":"Test","updatedAt":"broken","messages":[]}"#.utf8)
+        precondition((try? JSONDecoder().decode(ChatSession.self,from:brokenDate)) == nil)
+        let blob = Data(repeating:123,count:1_048_576)
+        let file = ChatAttachment(fileName:"photo.png",mimeType:"image/png",base64Data:blob.base64EncodedString(),textContent:nil)
+        let old = [ChatSession(messages:[ChatMessage(role:.user,content:"Фото",attachments:[file])])]
+        let legacy = try JSONEncoder().encode(old)
+        try legacy.write(to:vm.sessionsFileURL,options:.atomic)
+        let upgraded = SessionTest()
+        upgraded.loadSessions()
+        upgraded.drain()
+        let newBytes = try Data(contentsOf:vm.sessionsFileURL)
+        precondition(newBytes.count < 4096 && !String(decoding:newBytes,as:UTF8.self).contains("base64Data"))
+        let loaded = try ChatHistoryFiles.read(newBytes,at:vm.sessionsFileURL)
+        let media = loaded[0].messages[0].attachments![0]
+        precondition(!media.hasInlineData && media.binaryBytes == blob)
+        precondition((try? JSONDecoder().decode([ChatSession].self,from:newBytes)) == nil)
+        let portable = try JSONEncoder().encode(loaded)
+        let restored = try JSONDecoder().decode([ChatSession].self,from:portable)
+        precondition(restored == old)
+        let invalid = ChatAttachment(fileName:"bad",mimeType:"image/png",base64Data:"?",textContent:nil)
+        let badHistory = [ChatSession(messages:[ChatMessage(role:.user,content:"bad",attachments:[invalid])])]
+        precondition((try? ChatHistoryFiles.write(badHistory,at:vm.sessionsFileURL)) == nil)
+        let intact = try Data(contentsOf:vm.sessionsFileURL)
+        precondition(intact == newBytes)
         let damaged = Data(#"[{"messages":[{"role":"invalid","content":4}]}]"#.utf8)
         try damaged.write(to:vm.sessionsFileURL)
         let repaired = SessionTest()

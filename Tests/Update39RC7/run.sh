@@ -33,6 +33,10 @@ with zipfile.ZipFile(out/'sample.docx','w',zipfile.ZIP_DEFLATED) as z:
 with zipfile.ZipFile(out/'sample.pptx','w',zipfile.ZIP_DEFLATED) as z:
  for k in (10,2):
   z.writestr('ppt/slides/slide%d.xml'%k,'<p:sld xmlns:p="urn:p" xmlns:a="urn:a"><a:t>Слайд %d</a:t></p:sld>'%k)
+with zipfile.ZipFile(out/'pages.zip','w',zipfile.ZIP_DEFLATED) as z:
+ z.writestr('project.yml','name: OmniMindAI\nMARKETING_VERSION: 5.1.0\n')
+ z.writestr('source.swift','// Тест 🚀\n'*17500)
+ z.writestr('last.txt','last')
 with zipfile.ZipFile(out/'source.zip','w',zipfile.ZIP_DEFLATED) as z:
  z.writestr('Проект/main.swift','let value = 1\n')
  z.writestr('Проект/logo.bin',bytes(range(256)))
@@ -43,6 +47,7 @@ with zipfile.ZipFile(out/'source.zip','w',zipfile.ZIP_DEFLATED) as z:
  info.external_attr=0o100755 << 16
  z.writestr(info,'echo OK')
 PY
+export OMNI_ZIP_FIXTURE="${OMNI_ZIP_FIXTURE:-$work/pages.zip}"
 python3 Tests/Update39RC7/History.py "$work"
 python3 Tests/Update39RC7/Engine.py "$work"
 if [[ "$(uname -s)" == Linux ]]; then
