@@ -57,8 +57,15 @@ struct CloudAccountView: View {
         .confirmationDialog("Локальные данные останутся на устройстве. Серверные подборки продолжат работу до приостановки в центре активности. Выйти?", isPresented: $confirmSignOut, titleVisibility: .visible) {
             Button("Выйти", role: .destructive) { run {
                 if appState.agent.options.push {
-                    while appState.remoteBusy { try await Task.sleep(nanoseconds: 150_000_000) }
-                    _ = await appState.remoteCommand("device")
+                    let deadline = ProcessInfo.processInfo.systemUptime + 8
+                    while appState.remoteBusy && ProcessInfo.processInfo.systemUptime < deadline {
+                        try await Task.sleep(nanoseconds:150_000_000)
+                    }
+                    try Task.checkCancellation()
+                    let confirmed = await appState.remoteCommand("device")
+                    if !confirmed {
+                        message = "Сервер не подтвердил отключение устройства от push."
+                    }
                     appState.agent.options.push = false
                     UIApplication.shared.unregisterForRemoteNotifications()
                 }

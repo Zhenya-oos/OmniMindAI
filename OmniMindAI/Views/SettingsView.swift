@@ -57,6 +57,9 @@ struct SettingsView: View {
                     settingsLink("Персонализация", subtitle: "Имя, язык, отклик", icon: "person.crop.circle", color: .cyan) { personalSection }
                     settingsLink("Ручной профиль", subtitle: "Постоянные сведения", icon: "brain.head.profile", color: .purple) { memorySection }
                 }
+                if let failure = appState.keySaveFailure {
+                    Section { Text(failure).font(.footnote).foregroundStyle(.orange) }
+                }
                 Section("Искусственный интеллект") {
                     settingsLink("Модели ИИ", subtitle: "Чат и изображения", icon: "sparkles", color: .blue) { modelsSection }
                     settingsLink("Консилиум", subtitle: "OpenRouter и роли моделей", icon: "person.3.fill", color: .purple) { councilSection }
@@ -407,10 +410,11 @@ struct SettingsView: View {
                     
                     Button {
                         focusedField = nil
+                        appState.saveSettings()
+                        keychainSavedBanner = false
+                        guard appState.keySaveFailure == nil else { return }
                         HapticSoundService.shared.success()
-                        Task {
-                            await appState.saveAndVerifySettings()
-                        }
+                        Task { await appState.verifyOpenRouterKey(force:true) }
                         keychainSavedBanner = true
                         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
                             keychainSavedBanner = false
@@ -423,6 +427,9 @@ struct SettingsView: View {
                             )
                             .foregroundColor(keychainSavedBanner ? .green : OmniTheme.neonCyan)
                         }
+                    }
+                    if let failure = appState.keySaveFailure {
+                        Text(failure).font(.footnote).foregroundStyle(.orange)
                     }
                 } header: {
                     Text("Прямые API-ключи (Хранятся в iOS Keychain)")
@@ -745,6 +752,9 @@ private struct APIJournalSection: View {
             ForEach(entries) { row in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(row.provider + " · " + row.purpose).font(.caption.bold())
+                    if let first = row.firstText {
+                        Text(String(format:"Первый текст · %.2f с  ·  обновлений потока %d",first,row.textUpdates)).font(.caption2)
+                    }
                     Text(row.started.formatted(date: .abbreviated, time: .standard) + " · " + row.status + " · " + String(format: "%.2f с", row.elapsed)).font(.caption2)
                     Text("Запрошена: " + row.requested).font(.caption2)
                     Text("Ответила: " + (row.actual ?? "не сообщено")).font(.caption2)

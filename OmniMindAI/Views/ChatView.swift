@@ -10,6 +10,7 @@ struct ChatView: View {
     @State private var isShowingQuickMenu = false
     @State private var isShowingModelPicker = false
     @State private var activeDestination: MenuDestination? = nil
+    @State private var showCode = false
     @State private var isShowingAttachmentSheet = false
     @State private var pendingAttachmentAction: AttachmentSheetAction? = nil
     
@@ -37,6 +38,7 @@ struct ChatView: View {
         case camera
         case photoLibrary
         case files
+        case code
         case scanText
     }
     
@@ -106,7 +108,7 @@ struct ChatView: View {
                                     }
                                     
                                     if appState.isSending, appState.streamingSessionID == appState.currentSessionID, let draftID = appState.streamingMessageID, !appState.streamingDraft.isEmpty {
-                                        MarkdownMessageBodyView(rawText: appState.streamingDraft, isUser: false)
+                                        Text(verbatim: appState.streamingDraft)
                                             .font(.body)
                                             .foregroundStyle(.white)
                                             .textSelection(.enabled)
@@ -198,6 +200,16 @@ struct ChatView: View {
                     pendingAttachmentsStrip
                 }
                 
+                if appState.codeChat == appState.currentSessionID {
+                    HStack {
+                        Button { isInputFocused = false; showCode = true } label:{
+                            Label("Omni Code · проект",systemImage:"chevron.left.forwardslash.chevron.right")
+                        }
+                        Spacer()
+                        Button { appState.codeChat = nil } label:{ Image(systemName:"xmark.circle.fill") }
+                            .accessibilityLabel("Выйти из режима кода")
+                    }.font(.caption.bold()).foregroundStyle(OmniTheme.neonCyan).padding(.horizontal,24)
+                }
                 AgentFeedbackBar()
                 // Парящая капсула ввода v2.0
                 ChatFloatingInputCapsule(
@@ -322,19 +334,23 @@ struct ChatView: View {
             .environment(\.locale, appState.appLanguage.locale)
         }
         // Компактная шторка вложений (+)
+        .sheet(isPresented:$showCode) { OmniCodeWorkspace() }
         .sheet(isPresented: $isShowingAttachmentSheet, onDismiss: {
             executePendingAttachmentAction()
         }) {
-            AttachmentToolsSheet(
-                isWebSearchEnabled: $appState.isWebSearchEnabled,
-                tavilySearchDepth: $appState.tavilySearchDepth,
-                isLocalMode: appState.selectedMode == .local,
-                onAction: { action in
-                    pendingAttachmentAction = action
-                    isShowingAttachmentSheet = false
-                }
-            )
-            .presentationDetents([.height(440), .large])
+            ScrollView {
+                AttachmentToolsSheet(
+                    isWebSearchEnabled: $appState.isWebSearchEnabled,
+                    tavilySearchDepth: $appState.tavilySearchDepth,
+                    isLocalMode: appState.selectedMode == .local,
+                    onAction: { action in
+                        pendingAttachmentAction = action
+                        isShowingAttachmentSheet = false
+                    }
+                ).padding(.bottom,16)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .presentationDetents([.height(525), .large])
             .presentationDragIndicator(.visible)
             .presentationBackground(OmniTheme.graphiteCard)
             .preferredColorScheme(.dark)
@@ -398,14 +414,27 @@ struct ChatView: View {
             )
             .environment(\.locale, appState.appLanguage.locale)
         }
-        .alert("Разбор ZIP", isPresented: Binding(get:{ appState.projectChoiceText != nil },set:{ _ in })) {
+        .alert("Разбор ZIP", isPresented: Binding(get:{ appState.projectChoiceText != nil },set:{ visible in
+            if !visible { Task { @MainActor in
+                await Task.yield()
+                if appState.projectChoiceText != nil && appState.projectChoice == nil {
+                    appState.projectChoice = -1
+                    appState.projectChoiceText = nil
+                }
+            } }
+        })) {
             Button("Только первая часть") { appState.projectChoice = 0; appState.projectChoiceText = nil }
             Button("Выборочно по запросу модели") { appState.projectChoice = 1; appState.projectChoiceText = nil }
             Button("Все части") { appState.projectChoice = 2; appState.projectChoiceText = nil }
             Button("Отмена",role:.cancel) { appState.projectChoice = -1; appState.projectChoiceText = nil }
         } message: { Text(appState.projectChoiceText ?? "") }
         .alert("Подтвердить действие с изображением?", isPresented: Binding(
-            get: { appState.imageRequestSummary != nil }, set: { _ in }
+            get: { appState.imageRequestSummary != nil }, set: { visible in
+                if !visible { Task { @MainActor in
+                    await Task.yield()
+                    if appState.imageRequestSummary != nil { appState.resolveImageRequest(false) }
+                } }
+            }
         )) {
             Button("Продолжить") { appState.resolveImageRequest(true) }
             Button("Отмена", role: .cancel) { appState.resolveImageRequest(false) }
@@ -511,6 +540,8 @@ struct ChatView: View {
                     }
                 }
             }
+        case .code:
+            showCode = true
         case .scanText:
             if DocumentTextScannerView.isSupported {
                 isShowingTextScanner = true
@@ -1352,6 +1383,18 @@ private struct AttachmentToolsSheet: View {
                 }
             }
             
+            Button { onAction(.code) } label:{
+                HStack(spacing:12) {
+                    Image(systemName:"chevron.left.forwardslash.chevron.right").foregroundStyle(OmniTheme.neonHorizontalGradient)
+                        .frame(width:34,height:34).background(.cyan.opacity(0.12),in:RoundedRectangle(cornerRadius:10))
+                    VStack(alignment:.leading,spacing:2) {
+                        Text("Omni Code").font(.subheadline.bold())
+                        Text("Исходники, версии и запуск веб-проектов").font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName:"chevron.right").font(.caption)
+                }.padding(12).oledCard(cornerRadius:16,elevated:true)
+            }.buttonStyle(.plain)
             // Строка «Сканировать текст» (Vision OCR)
             Button {
                 HapticSoundService.shared.tap()
@@ -1872,7 +1915,11 @@ struct MessageBubbleView: View {
     @ViewBuilder
     private func attachmentsStack(_ attachments: [ChatAttachment]) -> some View {
         ForEach(attachments) { att in
-            if att.isImage {
+            if att.mimeType == "application/zip" && attachments.contains(where:{ $0.mimeType == OmniCode.changesType }) {
+                EmptyView()
+            } else if OmniCode.isOutput(att) {
+                CodeFileCard(file:att,messageID:message.id)
+            } else if att.isImage {
                 ChatHistoryPhoto(file:att, showsActions:!isUser)
                     .frame(maxWidth: isUser ? 230 : .infinity)
             } else {
@@ -2389,11 +2436,11 @@ struct CodeBlockCardView: View {
             Divider().background(OmniTheme.subtleBorder)
             
             ScrollView(.horizontal, showsIndicators: true) {
-                Text(code)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundColor(.white.opacity(0.92))
-                    .textSelection(.enabled)
-                    .padding(12)
+                CodeText(source:code).padding(12)
+            }
+            if !code.isEmpty {
+                Divider()
+                CodeBlockTools(language:language,code:code)
             }
         }
         .background(OmniTheme.graphiteCard)
