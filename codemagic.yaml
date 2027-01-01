@@ -75,7 +75,7 @@ workflows:
                   CLANG_ENABLE_OBJC_ARC: YES
                   SWIFT_VERSION: "5.0"
                   MARKETING_VERSION: "5.0.0"
-                  CURRENT_PROJECT_VERSION: "27"
+                  CURRENT_PROJECT_VERSION: "28"
                   INFOPLIST_FILE: OmniMindAI/Resources/Info.plist
                   GENERATE_INFOPLIST_FILE: NO
                   ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -108,6 +108,14 @@ workflows:
           rm -rf Payload OmniMindAI.ipa
           mkdir -p Payload
           cp -r build/Build/Products/Release-iphoneos/OmniMindAI.app Payload/
-          zip -r OmniMindAI.ipa Payload
+          set -e
+          ipa="OmniMindAI-5.0.0-28-$(git rev-parse --short HEAD).ipa"
+          rm -f "$ipa"
+          zip -qr "$ipa" Payload
+          unzip -tq "$ipa"
+          shasum -a 256 "$ipa" > "$ipa.sha256"
+          cat "$ipa.sha256"
+          wc -c "$ipa"
     artifacts:
-      - OmniMindAI.ipa
+      - OmniMindAI-5.0.0-28-*.ipa
+      - OmniMindAI-5.0.0-28-*.ipa.sha256
