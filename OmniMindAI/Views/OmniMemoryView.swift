@@ -19,6 +19,7 @@ struct OmniMemoryView: View {
             } footer: {
                 Text("При автозаписи модель, которая отвечает в чате, выделяет важные факты и предлагает уточнения к прошлым записям. Проверяй их здесь. Команда «Запомни, что…» сохраняет запись без обращения к модели. Для передачи сохранённых сведений облачным моделям нужно отдельное разрешение. История чатов и ручной профиль синхронизируются отдельно.")
             }
+            OmniHistorySettings()
             Section {
                 Toggle("Синхронизация через Supabase", isOn: $vm.agent.options.sync)
                     .disabled(!vm.agentCloudReady && !vm.agent.options.sync)
@@ -43,6 +44,7 @@ struct OmniMemoryView: View {
                                     if item.automatic { Text("Авто") }
                                     Text(item.changed, style: .date)
                                 }.font(.caption).foregroundStyle(OmniTheme.neonCyan)
+                                if let topic = item.topic { Text(topic).font(.caption.bold()).foregroundStyle(.secondary) }
                                 Text(item.text).foregroundStyle(.primary)
                             }.padding(.vertical, 4)
                         }
@@ -51,7 +53,7 @@ struct OmniMemoryView: View {
                         }
                     }
                 }
-            } header: { Text("Записи · \(vm.agent.book.visible.count) из 250") }
+            } header: { Text("Записи · \(vm.agent.book.visible.count)") }
             if !vm.agent.book.visible.isEmpty {
                 Button("Очистить записи", role: .destructive) { clear = true }
             }
@@ -102,9 +104,10 @@ private struct OmniFactEditor: View {
                     Picker("Категория", selection: $fact.kind) {
                         ForEach(MemoryKind.allCases, id:\.self) { Text($0.rawValue).tag($0) }
                     }
+                    TextField("Проект или тема",text:Binding(get:{ fact.topic ?? "" },set:{ fact.topic = $0.isEmpty ? nil : $0 }))
                     Toggle("Закрепить", isOn: $fact.pinned)
                 } footer: { Text("До 360 знаков. Закреплённые факты получают приоритет. Через 30 дней незакреплённые планы перестают автоматически попадать в запросы.") }
-                if error { Text("Не удалось сохранить. Проверь текст, длину и лимит записей.").foregroundStyle(.orange) }
+                if error { Text("Не удалось сохранить. Проверь текст и длину.").foregroundStyle(.orange) }
                 if vm.agent.book.visible.contains(where: { $0.id == fact.id }) {
                     Button("Удалить", role:.destructive) { vm.agent.book.remove(fact.id); dismiss() }
                 }
@@ -116,6 +119,7 @@ private struct OmniFactEditor: View {
                     Button("Сохранить") {
                         var edited = fact
                         edited.automatic = false
+                        edited.sourceChats = nil
                         edited.slot = OmniCapture.detect(fact.text, auto: true)?.slot
                         if vm.agent.book.save(edited) && vm.agentWarning.isEmpty { dismiss() }
                         else { error = true }

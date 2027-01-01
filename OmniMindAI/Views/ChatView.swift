@@ -74,7 +74,13 @@ struct ChatView: View {
                     }
                 )
                 
-                if let item = appState.agent.notices.first(where: { $0.unread }) {
+                if appState.isTemporary {
+                    HStack {
+                        Label("Временный чат · без памяти",systemImage:"eye.slash")
+                        Spacer()
+                        Button("Завершить") { appState.createNewChat() }
+                    }.font(.caption).padding(.horizontal)
+                } else if let item = appState.agent.notices.first(where: { $0.unread }) {
                     OmniInboxBanner(item: item)
                 }
                 // Лента сообщений или пустой OLED-экран с дышащим логотипом
@@ -83,7 +89,7 @@ struct ChatView: View {
                         ScrollView {
                             if appState.currentMessages.isEmpty {
                                 ChatEmptyStateView(
-                                    userName: appState.agent.options.personal ? appState.userDisplayName : "",
+                                    userName: !appState.isTemporary && appState.agent.options.personal ? appState.userDisplayName : "",
                                     selectedMode: appState.selectedMode,
                                     loadedLocalModelName: llmService.loadedModelName,
                                     selectedCloudModel: appState.selectedTextModel,
@@ -1454,7 +1460,7 @@ struct ChatHistorySheet: View {
     }
     private var groups: [(name:String, chats:[ChatSession])] {
         let q = keyword.trimmingCharacters(in:.whitespacesAndNewlines)
-        let rows = appState.sessions.filter { session in
+        let rows = appState.persistentSessions.filter { session in
             (archived == (value(session.id,"archive") == "1")) &&
             (folder.isEmpty || folder == value(session.id,"folder")) &&
             (q.isEmpty || session.title.localizedCaseInsensitiveContains(q) ||
@@ -1541,6 +1547,13 @@ struct ChatHistorySheet: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Закрыть", action: onClose)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        appState.createTemporaryChat()
+                        onClose()
+                    } label: { Label("Временный чат",systemImage:"eye.slash") }
+                    .disabled(appState.isSending || appState.isTemporary)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -1735,6 +1748,7 @@ struct MessageBubbleView: View {
                 }
             }
 
+            if message.recalledChats != nil { OmniSourceButton(message:message) }
             if let attachments = message.attachments, !attachments.isEmpty {
                 attachmentsStack(attachments)
             }
