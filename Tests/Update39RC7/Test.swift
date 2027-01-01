@@ -1,6 +1,7 @@
 import Foundation
 @main struct Regression {
     @MainActor static func main() async throws {
+        try testOmniCode()
         let root = URL(fileURLWithPath: CommandLine.arguments[1])
         let catalog = try ReleaseCatalog.fromServer(Data(#"[{"configuration":{"revision":2,"labels":{"m":"Model"},"priceNotes":{},"showPriceNotes":false,"galleryPreviewSize":66}}]"#.utf8))
         let testDefaults = UserDefaults(suiteName:UUID().uuidString)!
@@ -41,8 +42,10 @@ import Foundation
             let target = actual.paths(actual.pageCount-1).last!
             let wanted = actual.search(target,excluding:[0])!
             calls = 0
-            let guided = try await actual.review(full:false,query:"check",editing:false) { text,_ in
+            var inFinal = false
+            let guided = try await actual.review(full:false,query:"check",editing:false,beginSynthesis:{ inFinal = true }) { text,_ in
                 calls += 1
+                precondition(inFinal == (calls == 3))
                 if calls == 1 { return "one\n{\"search\":\"\(target)\"}" }
                 if calls == 2 { precondition(text.contains(actual.page(wanted))); return "two" }
                 precondition(text.contains("one") && text.contains("two"))
@@ -184,6 +187,12 @@ import Foundation
         precondition(vm.inputText == "Черновик" && vm.pendingAttachments.count == 1)
         vm.selectChat(second)
         precondition(vm.inputText == "Второй" && vm.pendingAttachments.isEmpty)
+        vm.drain()
+        // A persisted deletion wins even if the device stopped before rewriting history.
+        let stale = SessionTest()
+        stale.deletedChats[second.id] = Date()
+        stale.loadSessions()
+        precondition(stale.sessions.count == 1 && stale.currentSessionID == first.id)
         vm.streamingSessionID = second.id
         vm.deleteChat(second)
         vm.drain()
