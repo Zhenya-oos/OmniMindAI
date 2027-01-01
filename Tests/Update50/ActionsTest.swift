@@ -18,6 +18,18 @@ enum ActionsTest {
             let data = try! JSONEncoder().encode(OmniProposal(actions:actions))
             return reply + "\n" + OmniWire.marker + String(decoding:data,as:UTF8.self)
         }
+        let sample = "А я вот, кстати, помимо физики, ещё и собственную космическую программу строю. Назвал компанию «Вселенная». Работы, конечно, непочатый край, но мне нравится"
+        let trial = start(sample)
+        var scratch = vm.agent
+        let one = OmniAction(op:"create",quote:"Еще и собственную космическую программу строю",text:"Я строю собственную космическую программу",kind:"project")
+        let two = OmniAction(op:"create",quote:"Назвал компанию \"Вселенная\"",text:"Моя компания называется Вселенная",kind:"project")
+        let attempt = trial.apply(raw([one,two]),to:&scratch)
+        print("RC probe",scratch.book.visible.count,attempt.warning ?? "OK")
+        precondition(scratch.book.visible.count == 2)
+        let before = scratch.book
+        let fake = OmniAction(op:"create",quote:"собственную космическую программу закрыл",text:"Я закрыл проект")
+        let rejected = trial.apply(raw([fake]),to:&scratch)
+        precondition(rejected.warning != nil && scratch.book == before)
         let phrase = "А еще я кстати космическую программу, строю"
         let actual = "А я что-то устал сегодня. Я уже 16 лет бьюсь над загадкой темной энергии. И диплом физика-теоретика, если честно вообще не помогает. Загадка, почему-то до сих пор, не раскрыта. А уже как будто бы и пора"
         let history = OmniAction(op:"create",quote:"Я уже 16 лет бьюсь над загадкой темной энергии",text:"Я изучаю тёмную энергию 16 лет",kind:"interest",importance:0.9)
