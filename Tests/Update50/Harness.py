@@ -67,6 +67,7 @@ struct RouterPricingRegistry {
     var activeAccountID: UUID?
     var cloudEnabled = false, cloudBusy = false
     var sessions: [ChatSession] = []
+    var deletedChats = [UUID:Date]()
     var visited: UUID?
     func selectChat(_ session: ChatSession) { visited = session.id }
     let testRoot = URL(fileURLWithPath:CommandLine.arguments[1])

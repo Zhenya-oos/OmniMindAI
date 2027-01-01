@@ -22,10 +22,16 @@ enum ActionsTest {
         let trial = start(sample)
         var scratch = vm.agent
         let one = OmniAction(op:"create",quote:"Еще и собственную космическую программу строю",text:"Я строю собственную космическую программу",kind:"project")
-        let two = OmniAction(op:"create",quote:"Назвал компанию \"Вселенная\"",text:"Моя компания называется Вселенная",kind:"project")
+        let two = OmniAction(op:"create",quote:"Назвал компанию \"Вселенная\"",text:"Моя компания называется Вселенная",kind:"project",topic:"Вселенная")
         let attempt = trial.apply(raw([one,two]),to:&scratch)
         print("RC probe",scratch.book.visible.count,attempt.warning ?? "OK")
         precondition(scratch.book.visible.count == 2)
+        precondition(scratch.book.visible.allSatisfy { $0.sourceChats == [chat] })
+        precondition(scratch.book.visible.contains { $0.topic == "Вселенная" })
+        var excluded = vm.agent
+        excluded.options.excludedChats = [chat]
+        _ = trial.apply(raw([one,two]),to:&excluded)
+        precondition(excluded.book.visible.isEmpty)
         let before = scratch.book
         let fake = OmniAction(op:"create",quote:"собственную космическую программу закрыл",text:"Я закрыл проект")
         let rejected = trial.apply(raw([fake]),to:&scratch)
