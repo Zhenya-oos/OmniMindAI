@@ -74,8 +74,12 @@ final class FixtureHTTP {
         }
         let plain = json(["choices":[["message":["content":"Какие именно?\n[[OMNI]]" + args],"finish_reason":"stop"]]])
         web.queue = [(400,""),(200,plain)]
-        let fallback = try await service.chat(messages:[message],model:model,key:"fixture",profile:"",search:nil,system:"",streaming:false,onUpdate:update,agentTurn:turn)
+        let status = ChatMessage(content:"internal-status-marker",role:.system)
+        APIRequestJournal.shared.clear()
+        let fallback = try await service.chat(messages:[status,message],model:model,key:"fixture",profile:"",search:nil,system:"",streaming:false,onUpdate:update,agentTurn:turn)
         verify(fallback.text)
+        precondition(APIRequestJournal.shared.snapshot().map(\.status) == ["Успех"])
+        precondition(!json(web.sent.last!).contains("internal-status-marker"))
         precondition(web.sent.last?["tools"] == nil && web.queue.isEmpty)
         let router = OpenRouterService()
         RouterPricingRegistry.shared.replace([["id":"sample/model","supported_parameters":["tools"]]])
@@ -93,12 +97,25 @@ final class FixtureHTTP {
         precondition(web.sent.last?["tools"] != nil && web.queue.isEmpty)
         let generic = "data: " + json(["candidates":[["content":["parts":[["text":"Какие именно?\n[[OMNI]]" + args]]],"finishReason":"STOP"]]])
         web.queue = [(400,""),(200,generic)]
+        APIRequestJournal.shared.clear()
         let same = try await GeminiService.shared.generateChatResponse(messages:[message],model:"fixture",apiKey:"fixture",userProfile:"",agentTurn:turn)
         verify(same)
+        precondition(APIRequestJournal.shared.snapshot().map(\.status) == ["Успех"])
         precondition(web.sent.last?["tools"] == nil && web.queue.isEmpty)
         let odd = json(["data":[["id":"sample/vision","capabilities":["input_modalities":["image"],"tools":"auto"]]]])
         let vision = try AnyModelRoute.decode(Data(odd.utf8)).first
         precondition(vision?.modalities == ["image"] && vision?.supportsTools == nil)
+        let limited = json(["data":[["id":model,"context_length":8192,"capabilities":["input_modalities":["text"]]]]])
+        AnyModelRegistry.shared.replace(try AnyModelRoute.decode(Data(limited.utf8)))
+        precondition(AnyModelRegistry.shared.route(model)?.contextLength == 8192 && AnyModelCatalog.visionSupport(model) == false)
+        var photo = message
+        photo.attachments = [ChatAttachment(mimeType:"image/png",isImage:true,base64Data:"AQID")]
+        let before = web.sent.count
+        do {
+            _ = try await service.chat(messages:[photo],model:model,key:"fixture",profile:"",search:nil,system:"",streaming:false,onUpdate:update)
+            preconditionFailure("Accepted an image on a text-only route")
+        } catch { precondition(web.sent.count == before) }
+        precondition(!RouterPricingRegistry.isFree(["pricing":["prompt":"0","completion":NSNull()]]))
         print("Offline production chat adapters: AnyModel, OpenRouter, Gemini, tool-only replies and unsupported tool fallback passed")
     }
 }
