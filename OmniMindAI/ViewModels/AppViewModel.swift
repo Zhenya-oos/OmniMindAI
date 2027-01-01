@@ -27,12 +27,23 @@ final class AppViewModel: ObservableObject {
     private var displayKey: String { "omni5.name." + (activeAccountID?.uuidString ?? "guest") }
 
     // MARK: - Чаты и история диалогов
+    var historyIndex = OmniHistory()
     @Published var agentToast: AgentToast?
     @Published var agentQuestion: (chat: UUID, line: String)?
     @Published var sessions: [ChatSession] = []
+    @Published private(set) var temporaryID: UUID?
+    var isTemporary: Bool { temporaryID == currentSessionID }
+    var persistentSessions: [ChatSession] { sessions.filter { $0.id != temporaryID } }
     @Published var currentSessionID: UUID = UUID() {
         didSet {
             guard oldValue != currentSessionID else { return }
+            if oldValue == temporaryID {
+                if streamingSessionID == oldValue { cancelGeneration() }
+                sessions.removeAll { $0.id == oldValue }
+                recentSearch = nil
+                lastWebQueries = []
+                temporaryID = nil
+            }
             pendingAnswerExport = nil
             if sessions.contains(where: { $0.id == oldValue }), !inputText.isEmpty || !pendingAttachments.isEmpty {
                 drafts[oldValue] = (inputText, pendingAttachments)
@@ -453,7 +464,7 @@ final class AppViewModel: ObservableObject {
     private var cloudLoop: Task<Void, Never>?
     private var cloudSyncRunning = false
     private var cloudGeneration = 0
-    private var deletedChats: [UUID: Date] = [:]
+    var deletedChats: [UUID: Date] = [:]
     private var cloudPreferences: CloudPreferences?
     private var applyingCloudSettings = false
     private var sessionsFileURL: URL {
@@ -808,7 +819,7 @@ final class AppViewModel: ObservableObject {
 
     func saveSessions() {
         cloudGeneration += 1
-        let snapshot = sessions
+        let snapshot = persistentSessions
         let original = sessionsFileURL
         let targetURL = blockedHistory == original ? original.appendingPathExtension(recoverySuffix) : original
         sessionWriteQueue.async { [weak self] in
@@ -824,8 +835,17 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    func createTemporaryChat() {
+        guard !isSending, !isTemporary else { return }
+        let chat = ChatSession(title:"Временный чат")
+        cloudGeneration += 1
+        temporaryID = chat.id
+        sessions.insert(chat,at:0)
+        currentSessionID = chat.id
+    }
+
     func createNewChat() {
-        if let current = sessions.first(where: { $0.id == currentSessionID }), current.messages.isEmpty,
+        if !isTemporary, let current = sessions.first(where: { $0.id == currentSessionID }), current.messages.isEmpty,
            pendingAttachments.isEmpty && inputText.isEmpty {
             return
         }
@@ -844,6 +864,7 @@ final class AppViewModel: ObservableObject {
         drafts[session.id] = nil
         clearSuggestions(for: session.id)
         deletedChats[session.id] = Date()
+        forgetChat(session.id)
         saveCloudMetadata()
         sessions.removeAll { $0.id == session.id }
         if sessions.isEmpty {
@@ -898,7 +919,7 @@ final class AppViewModel: ObservableObject {
         let next = cloudAccount.session?.user.id
         guard next != activeAccountID else { return }
         let wasGuest = activeAccountID == nil
-        let guestChats = wasGuest ? sessions.filter { !$0.messages.isEmpty } : []
+        let guestChats = wasGuest ? persistentSessions.filter { !$0.messages.isEmpty } : []
         let guestPrefs = wasGuest ? currentCloudPreferences() : [:]
         saveSessions()
         if cloudPreferences == nil { cloudPreferences = CloudPreferences(values: currentCloudPreferences(), updatedAt: Date()) }
@@ -909,6 +930,9 @@ final class AppViewModel: ObservableObject {
         inputText = ""
         pendingAttachments.removeAll()
         blockedHistory = nil
+        sessions = persistentSessions
+        temporaryID = nil
+        historyIndex = OmniHistory()
         activeAccountID = next
         generatedImage = nil; generatedVideoURL = nil; studioHistorySelection = nil; studioPrompt = ""; studioError = nil; studioResultInfo = nil
         studioHistory = studioStore.load(); recentSearch = nil; lastWebQueries = []; lastAPIDiagnostic = nil
@@ -961,7 +985,7 @@ final class AppViewModel: ObservableObject {
         }
     }
     func syncCloudNow() async {
-        guard blockedHistory == nil, cloudEnabled, !cloudSyncRunning, !isSending, let owner = activeAccountID else { return }
+        guard blockedHistory == nil, cloudEnabled, !isTemporary, !cloudSyncRunning, !isSending, let owner = activeAccountID else { return }
         cloudSyncRunning = true
         cloudStatus = "Синхронизация…"
         defer { cloudSyncRunning = false }
@@ -972,7 +996,7 @@ final class AppViewModel: ObservableObject {
             cloudGeneration += 1
         }
         let generation = cloudGeneration
-        let snapshot = CloudSnapshot(sessions: sessions.filter { !$0.messages.isEmpty }, deletedChats: deletedChats, preferences: cloudPreferences)
+        let snapshot = CloudSnapshot(sessions: persistentSessions.filter { !$0.messages.isEmpty }, deletedChats: deletedChats, preferences: cloudPreferences)
         do {
             let token = try await cloudAccount.accessToken()
             for _ in 0..<3 {
@@ -986,6 +1010,8 @@ final class AppViewModel: ObservableObject {
                 let merged = result.snapshot
                 let metadataChanged = deletedChats != merged.deletedChats || cloudPreferences != merged.preferences
                 deletedChats = merged.deletedChats
+                agent.book.forgetSources(Set(deletedChats.keys))
+                if metadataChanged { historyIndex = OmniHistory() }
                 let empty = sessions.filter { $0.messages.isEmpty && deletedChats[$0.id] == nil }
                 var nextSessions = merged.sessions + empty
                 if nextSessions.isEmpty { nextSessions = [ChatSession(title: "Новый диалог")] }
@@ -1381,6 +1407,7 @@ final class AppViewModel: ObservableObject {
     }
     
     func liveContextSnapshot() -> String {
+        guard !isTemporary else { return "" }
         let history = currentMessages.suffix(16).map { "\($0.role == .user ? "Пользователь" : agent.options.display): \(String($0.content.prefix(900)))" }.joined(separator: "\n")
         let manual = agent.options.personal ? String(userProfile.prefix(2500)) : ""
         let extra = agent.options.personal && agent.options.cloudRecall
@@ -1391,7 +1418,7 @@ final class AppViewModel: ObservableObject {
     func saveGoogleLiveTurn(input: String, output: String, model: String) {
         guard !cloudBusy, !isSending, !input.isEmpty, !output.isEmpty else { return }
         let id = currentSessionID
-        if agentReady { agent.observe(input,chat:id) }
+        if agentReady && !isTemporary && !isExcluded(id) { agent.observe(input,chat:id) }
         appendMessage(ChatMessage(role: .user, content: input), to: id)
         appendMessage(ChatMessage(role: .assistant, content: output, agentName: model), to: id)
     }
@@ -1417,10 +1444,11 @@ final class AppViewModel: ObservableObject {
         guard !isSending, !cloudBusy else { return nil }
         
         let targetSessionID = currentSessionID
+        let temporary = isTemporary
         let requestedMode = selectedMode
         var route = selectedTextModel
         let auto = agent.options.automatic && requestedMode == .cloud
-        if attachmentsToSend.isEmpty, overrideText == nil, handleAgentCommand(text, chat:targetSessionID) { return nil }
+        if !temporary, attachmentsToSend.isEmpty, overrideText == nil, handleAgentCommand(text, chat:targetSessionID) { return nil }
         let nativePDF = !auto && requestedMode == .cloud && !isRouterModel(route) && !AnyModelCatalog.isTextRoute(route)
         if !nativePDF, let unreadable = attachmentsToSend.first(where: { $0.isPDF && ($0.textContent ?? "").isEmpty }) {
             chatAlertMessage = "Не удалось извлечь текст из «\(unreadable.fileName)». Выберите Gemini с поддержкой PDF или распознайте текст скана."
@@ -1513,7 +1541,7 @@ final class AppViewModel: ObservableObject {
             }
         }
 
-        let actionsEnabled = agentReady && turnEpoch == agentEpoch && !hasProject && requestedDocFormat == nil && !text.isEmpty
+        let actionsEnabled = !temporary && agentReady && turnEpoch == agentEpoch && !hasProject && requestedDocFormat == nil && !text.isEmpty
         let onUpdate: @MainActor (String) -> Void = { [weak self] raw in
             let value = actionsEnabled ? OmniWire.visible(raw,streaming:true) : raw
             guard !value.isEmpty else { return }
@@ -1694,19 +1722,37 @@ final class AppViewModel: ObservableObject {
                 lastRoute = "Облако · " + ModelBrandFormatter.format(route).shortModelName
             }
         }
-        if agentReady, attachmentsToSend.isEmpty && !hasProject {
+        if !temporary, !isExcluded(targetSessionID), agentReady, attachmentsToSend.isEmpty && !hasProject {
             let last = targetHistory.dropLast().last { $0.role == .user && $0.attachments?.isEmpty != false }
             agent.observe(text, chat: targetSessionID, previous: last?.content)
         }
-        let identity = agent.options.identity
         let cloudTurn = executionMode != .local
         let preferences = agent.options
+        let bookBeforeSearch = agent.book
         let previousUser = targetHistory.dropLast().last { $0.role == .user && $0.attachments?.isEmpty != false }
-        let context = await agent.context(for:text,manual:userProfile,cloud:cloudTurn,editing:actionsEnabled,
+        let context: (profile:String,refs:[OmniFact])
+        if temporary { context = ("",[]) }
+        else {
+            context = await agent.context(for:text,manual:userProfile,cloud:cloudTurn,editing:actionsEnabled,
                                           previous:preferences.learn ? previousUser?.content : nil)
-        guard !Task.isCancelled, archiveOwner == activeAccountID, turnEpoch == agentEpoch,
-              agent.options.cloudRecall == preferences.cloudRecall, agent.options.personal == preferences.personal else { return nil }
+        }
+        var passages = [OmniPassage]()
+        if !temporary, agentReady, !hasProject, preferences.permitsHistory(cloud:cloudTurn), !isExcluded(targetSessionID) {
+            passages = await historyIndex.search(historyCandidates,epoch:turnEpoch,query:text,
+                current:targetSessionID,previous:previousUser?.content)
+        }
+        @MainActor func contextIsCurrent() -> Bool {
+            !Task.isCancelled && archiveOwner == activeAccountID && turnEpoch == agentEpoch &&
+            agent.options == preferences && agent.book == bookBeforeSearch &&
+            sessions.contains(where:{ $0.id == targetSessionID }) &&
+            passages.allSatisfy({ deletedChats[$0.id] == nil })
+        }
+        guard contextIsCurrent() else { return nil }
         let profile = context.profile
+        let historyPayload = OmniPassage.payload(passages,cloud:cloudTurn)
+        let recalled = historyPayload.ids
+        let identity = (temporary ? "Ты — Омни. Временный чат без памяти и напоминаний." : preferences.identity)
+            + historyPayload.text
         let turn = actionsEnabled ? OmniTurn(epoch:turnEpoch,chat:targetSessionID,user:userMsg.id,input:text,
             started:requestedAt,cloud:cloudTurn,options:preferences,references:context.refs,
             previousRequest:agentQuestion?.chat == targetSessionID ? agentQuestion?.line : nil) : nil
@@ -1724,6 +1770,7 @@ final class AppViewModel: ObservableObject {
                     councilStatusText = "🌐 Поиск в Tavily..."
                 }
                 let search = await performOptionalWebSearch(query: project == nil ? text : "", history: historyForContext, depth: tavilySearchDepth)
+                guard contextIsCurrent() else { return nil }
                 try Task.checkCancellation()
                 if let reason = search.failedReason {
                     councilStatusText = "⚠️ Поиск Tavily: \(reason). Ответ без веб-источников."
@@ -1749,7 +1796,7 @@ final class AppViewModel: ObservableObject {
                 try Task.checkCancellation()
                 let reply = try finishAgentReply(localRaw,turn:turn)
                 let miss = LocalLLMService.shared.cacheMiss
-                if agentReady && agent.options.personal && agent.options.proactive && !agent.options.paused {
+                if !temporary && !isExcluded(targetSessionID) && agentReady && agent.options.personal && agent.options.proactive && !agent.options.paused {
                     agent.observeCache(previousCacheMiss, miss)
                     previousCacheMiss = miss
                 } else { previousCacheMiss = nil }
@@ -1763,7 +1810,7 @@ final class AppViewModel: ObservableObject {
                     content: verifiedOutput(reply, documents:generatedDocs) + projectNotice + searchNotice(search.failedReason),
                     agentName: activeLocalModel,
                     sources: citedSources(search.sources, in: reply),
-                    generatedDocuments: generatedDocs
+                    generatedDocuments: generatedDocs, recalledChats: recalled.isEmpty ? nil : recalled
                 ), to: targetSessionID)
                 HapticSoundService.shared.receiveMessage()
                 return reply
@@ -1791,6 +1838,7 @@ final class AppViewModel: ObservableObject {
                     councilStatusText = "🌐 Поиск в Tavily..."
                 }
                 let search = await performOptionalWebSearch(query: project == nil ? text : "", history: historyForContext, depth: tavilySearchDepth)
+                guard contextIsCurrent() else { return nil }
                 try Task.checkCancellation()
                 if let reason = search.failedReason {
                     councilStatusText = "⚠️ Поиск Tavily: \(reason). Ответ без веб-источников."
@@ -1862,7 +1910,7 @@ final class AppViewModel: ObservableObject {
                     content: verifiedOutput(resultText, documents:generatedDocs) + projectNotice + searchNotice(search.failedReason),
                     agentName: actualModel,
                     sources: citedSources(search.sources, in: geminiResult.text),
-                    generatedDocuments: generatedDocs.isEmpty ? nil : generatedDocs
+                    generatedDocuments: generatedDocs.isEmpty ? nil : generatedDocs, recalledChats: recalled.isEmpty ? nil : recalled
                 ), to: targetSessionID)
                 HapticSoundService.shared.receiveMessage()
                 return resultText
@@ -1893,6 +1941,7 @@ final class AppViewModel: ObservableObject {
                 if shouldSearchNow {
                     councilStatusText = "🌐 Поиск в Tavily..."
                     let search = await performOptionalWebSearch(query: project == nil ? text : "", history: historyForContext, depth: tavilySearchDepth)
+                guard contextIsCurrent() else { return nil }
                 try Task.checkCancellation()
                 if let reason = search.failedReason {
                     councilStatusText = "⚠️ Поиск Tavily: \(reason). Ответ без веб-источников."
@@ -1913,6 +1962,7 @@ final class AppViewModel: ObservableObject {
                 searchContextBlock = "\n" + AssistantContext.searchStatus(hasResults: foundSources != nil, attempted: shouldSearchNow) + searchContextBlock
                 let archName = ModelBrandFormatter.format(councilArchitectModel).shortModelName
                 councilStatusText = "🏛 Архитектор (\(archName)) готовит базовое решение..."
+                guard contextIsCurrent() else { return nil }
                 let architectResult = try await runCouncilAgent(
                     profile: profile,
                     roleDisplayName: "Архитектор",
@@ -1928,6 +1978,7 @@ final class AppViewModel: ObservableObject {
                 criticHistory.append(ChatMessage(role: .assistant, content: "Мнение Архитектора:\n\(architectResult.text)"))
                 criticHistory.append(ChatMessage(role: .user, content: "Проанализируй ответ Архитектора выше. Найди слабые места, риски, упущенные детали и предложи улучшения."))
                 
+                guard contextIsCurrent() else { return nil }
                 let criticResult = try await runCouncilAgent(
                     profile: profile,
                     roleDisplayName: "Критик",
@@ -1943,6 +1994,7 @@ final class AppViewModel: ObservableObject {
                 synthHistory.append(ChatMessage(role: .assistant, content: "Архитектор:\n\(architectResult.text)\n\nКритик:\n\(criticResult.text)"))
                 synthHistory.append(ChatMessage(role: .user, content: "Объедини лучшие идеи Архитектора и замечания Критика в единый, выверенный финальный ответ для пользователя, не упоминая внутреннюю кухню агентов без необходимости."))
                 
+                guard contextIsCurrent() else { return nil }
                 let synthesis = try await runCouncilAgent(
                     profile: profile,
                     roleDisplayName: "Синтезатор",
@@ -1975,7 +2027,7 @@ final class AppViewModel: ObservableObject {
                     agentName: finalResult.actualModelUsed,
                     sources: citedSources(foundSources, in: finalResult.text),
                     consiliumThoughts: thoughts,
-                    generatedDocuments: generatedDocs
+                    generatedDocuments: generatedDocs, recalledChats: recalled.isEmpty ? nil : recalled
                 ), to: targetSessionID)
                 HapticSoundService.shared.receiveMessage()
                 return finalResult.text

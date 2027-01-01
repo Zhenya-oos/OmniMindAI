@@ -26,6 +26,7 @@ extension AppViewModel {
         do {
             agent = try OmniStore(owner: owner).load()
             agentReady = true
+            agent.book.forgetSources(Set(deletedChats.keys).union(agent.options.excludedChats ?? []))
         } catch {
             agent = OmniState()
             agentWarning = "Не удалось открыть память. Файл сохранён без изменений. Запись отключена до перезапуска."
@@ -130,7 +131,11 @@ extension AppViewModel {
             try await OmniSync.reconcile(read: {
                 guard self.agentEpoch == epoch, self.agent.options.sync, self.agentCloudReady else { throw CancellationError() }
                 return self.agent.book.rows
-            }, apply: { self.agent.book.rows = $0 }, exchange: { rev, items in
+            }, apply: { rows in
+                var book = OmniNotebook(rows:rows)
+                book.forgetSources(Set(self.deletedChats.keys).union(self.agent.options.excludedChats ?? []))
+                self.agent.book = book
+            }, exchange: { rev, items in
                 guard epoch == self.agentEpoch, self.agent.options.sync, self.agentCloudReady else { throw CancellationError() }
                 struct Call: Encodable { let expected_rev: Int?; let items: [OmniFact]? }
                 let request = try JSONEncoder().encode(Call(expected_rev: rev, items: items))

@@ -85,7 +85,7 @@ extension AppViewModel {
             let facts = OmniCapture.notes(command)
             var book = agent.book
             guard !facts.isEmpty, facts.allSatisfy({ book.save($0) }) else {
-                feedback("Не сохранено. Проверь текст и лимит памяти"); return true
+                feedback("Не сохранено. Проверь длину и содержание записи"); return true
             }
             agent.book = book
             guard agentWarning.isEmpty else { feedback(agentWarning); return true }
