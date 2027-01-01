@@ -77,11 +77,25 @@ struct SearchSource: Identifiable, Codable, Hashable {
         self.searchScore = searchScore
     }
     
+    // Stable UI identity for legacy sources. Never used as an authentication token.
+    private static func stableID(_ value:String) -> UUID {
+        var x:UInt64 = 14695981039346656037, y:UInt64 = 1099511628211
+        for byte in value.utf8 {
+            x = (x ^ UInt64(byte)) &* 1099511628211
+            y = (y &* 131) &+ UInt64(byte)
+        }
+        var b = (0..<16).map { UInt8(truncatingIfNeeded: ($0 < 8 ? x : y) >> (($0 % 8) * 8)) }
+        b[6] = (b[6] & 15) | 128
+        b[8] = (b[8] & 63) | 128
+        return UUID(uuid:(b[0],b[1],b[2],b[3],b[4],b[5],b[6],b[7],b[8],b[9],b[10],b[11],b[12],b[13],b[14],b[15]))
+    }
+
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.id = (try? container.decode(UUID.self, forKey: .id)) ?? UUID()
         self.title = try container.decode(String.self, forKey: .title)
         self.url = try container.decode(String.self, forKey: .url)
+        let rawID = try? container.decode(String.self,forKey:.id)
+        self.id = rawID.flatMap(UUID.init(uuidString:)) ?? Self.stableID(url + "|" + (rawID ?? ""))
         self.snippet = try container.decode(String.self, forKey: .snippet)
         self.citationIndex = try container.decodeIfPresent(Int.self, forKey: .citationIndex)
         self.cited = try container.decodeIfPresent(Bool.self, forKey: .cited)
@@ -96,11 +110,68 @@ enum MessageRole: String, Codable {
     case system
 }
 
+private extension KeyedDecodingContainer {
+    func historyDate(_ key: Key, fallback: @autoclosure () -> Date) throws -> Date {
+        guard contains(key), try !decodeNil(forKey:key) else { return fallback() }
+        do { return try decode(Date.self,forKey:key) }
+        catch {
+            if let value = try? decode(String.self,forKey:key) {
+                let parser = ISO8601DateFormatter()
+                if let result = parser.date(from:value) { return result }
+                parser.formatOptions.insert(.withFractionalSeconds)
+                if let result = parser.date(from:value) { return result }
+            }
+            throw error
+        }
+    }
+}
+
 struct ChatAttachment: Identifiable, Codable, Hashable {
     var id: UUID
     let fileName: String
     let mimeType: String
-    let base64Data: String?
+    private var inlineBinary: String?
+    private var binaryURL: URL?
+    var base64Data: String? { inlineBinary ?? binaryBytes?.base64EncodedString() }
+    var binaryBytes: Data? {
+        if let data = inlineBinary { return Data(base64Encoded:data) }
+        guard let url = binaryURL else { return nil }
+        return try? Data(contentsOf:url,options:.mappedIfSafe)
+    }
+    var hasInlineData: Bool { inlineBinary != nil }
+    var hasBinary: Bool { inlineBinary != nil || binaryURL != nil }
+    var binaryID: String? { binaryURL?.lastPathComponent }
+
+    func hash(into hasher: inout Hasher) { hasher.combine(id); hasher.combine(updatedAt) }
+    static let directoryKey = CodingUserInfoKey(rawValue:"OmniLocalHistory")!
+    func onDisk(in directory:URL) throws -> Self {
+        if binaryURL?.deletingLastPathComponent().standardizedFileURL.path == directory.standardizedFileURL.path { return self }
+        guard hasBinary else { return self }
+        guard let bytes = binaryBytes else { throw CocoaError(.fileReadCorruptFile) }
+        try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
+        var copy = self
+        let url = directory.appendingPathComponent(UUID().uuidString)
+        try bytes.write(to:url,options:.atomic)
+        copy.binaryURL = url
+        copy.inlineBinary = nil
+        return copy
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy:CodingKeys.self)
+        try c.encode(id,forKey:.id)
+        try c.encode(fileName,forKey:.fileName)
+        try c.encode(mimeType,forKey:.mimeType)
+        try c.encode(updatedAt,forKey:.updatedAt)
+        try c.encodeIfPresent(textContent,forKey:.textContent)
+        if let url = binaryURL, let dir = encoder.userInfo[Self.directoryKey] as? URL,
+           url.deletingLastPathComponent().standardizedFileURL.path == dir.standardizedFileURL.path {
+            try c.encode(url.lastPathComponent,forKey:.binaryID)
+        } else if hasBinary {
+            guard let data = base64Data else { throw CocoaError(.fileReadCorruptFile) }
+            try c.encode(data,forKey:.base64Data)
+        }
+    }
     let textContent: String?
     var updatedAt: Date
     
@@ -113,7 +184,7 @@ struct ChatAttachment: Identifiable, Codable, Hashable {
     }
     
     enum CodingKeys: String, CodingKey {
-        case id, fileName, mimeType, base64Data, textContent, updatedAt
+        case id, fileName, mimeType, base64Data, textContent, updatedAt, binaryID
     }
     
     init(
@@ -127,7 +198,7 @@ struct ChatAttachment: Identifiable, Codable, Hashable {
         self.id = id
         self.fileName = fileName
         self.mimeType = mimeType
-        self.base64Data = base64Data
+        self.inlineBinary = base64Data
         self.textContent = textContent
         self.updatedAt = updatedAt
     }
@@ -137,9 +208,14 @@ struct ChatAttachment: Identifiable, Codable, Hashable {
         self.id = (try? container.decode(UUID.self, forKey: .id)) ?? UUID()
         self.fileName = try container.decode(String.self, forKey: .fileName)
         self.mimeType = try container.decode(String.self, forKey: .mimeType)
-        self.base64Data = try container.decodeIfPresent(String.self, forKey: .base64Data)
+        self.inlineBinary = try container.decodeIfPresent(String.self, forKey: .base64Data)
+        if let ref = try container.decodeIfPresent(String.self,forKey:.binaryID) {
+            guard let dir = decoder.userInfo[Self.directoryKey] as? URL, let uuid = UUID(uuidString:ref),
+                  ref == uuid.uuidString, inlineBinary == nil else { throw CocoaError(.fileReadCorruptFile) }
+            binaryURL = dir.appendingPathComponent(ref)
+        }
         self.textContent = try container.decodeIfPresent(String.self, forKey: .textContent)
-        self.updatedAt = (try? container.decode(Date.self, forKey: .updatedAt)) ?? Date()
+        self.updatedAt = try container.historyDate(.updatedAt, fallback: Date())
     }
 }
 
@@ -253,9 +329,9 @@ struct GeneratedDocument: Identifiable, Codable, Hashable {
         self.displayTitle = (try? container.decode(String.self, forKey: .displayTitle)) ?? fileName
         self.format = (try? container.decode(ExportFileFormat.self, forKey: .format)) ?? .pdf
         self.sizeBytes = (try? container.decode(Int64.self, forKey: .sizeBytes)) ?? 0
-        let created = (try? container.decode(Date.self, forKey: .createdAt)) ?? Date()
+        let created = try container.historyDate(.createdAt, fallback: Date())
         self.createdAt = created
-        self.updatedAt = (try? container.decode(Date.self, forKey: .updatedAt)) ?? created
+        self.updatedAt = try container.historyDate(.updatedAt, fallback: created)
     }
 }
 
@@ -291,7 +367,7 @@ struct ConsiliumAgentThought: Identifiable, Codable, Hashable {
         self.roleTitle = try container.decode(String.self, forKey: .roleTitle)
         self.modelId = try container.decode(String.self, forKey: .modelId)
         self.content = try container.decode(String.self, forKey: .content)
-        self.updatedAt = (try? container.decode(Date.self, forKey: .updatedAt)) ?? Date()
+        self.updatedAt = try container.historyDate(.updatedAt, fallback: Date())
     }
 }
 
@@ -346,9 +422,9 @@ struct ChatMessage: Identifiable, Codable, Hashable {
         self.id = (try? container.decode(UUID.self, forKey: .id)) ?? UUID()
         self.role = try container.decode(MessageRole.self, forKey: .role)
         self.content = try container.decode(String.self, forKey: .content)
-        let ts = (try? container.decode(Date.self, forKey: .timestamp)) ?? Date()
+        let ts = try container.historyDate(.timestamp, fallback: Date())
         self.timestamp = ts
-        self.updatedAt = (try? container.decode(Date.self, forKey: .updatedAt)) ?? ts
+        self.updatedAt = try container.historyDate(.updatedAt, fallback: ts)
         self.agentName = try container.decodeIfPresent(String.self, forKey: .agentName)
         self.sources = try container.decodeIfPresent([SearchSource].self, forKey: .sources)
         self.attachments = try container.decodeIfPresent([ChatAttachment].self, forKey: .attachments)
@@ -388,10 +464,49 @@ struct ChatSession: Identifiable, Codable, Hashable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.id = (try? container.decode(UUID.self, forKey: .id)) ?? UUID()
         self.title = (try? container.decode(String.self, forKey: .title)) ?? "Новый диалог"
-        let updated = (try? container.decode(Date.self, forKey: .updatedAt)) ?? Date()
+        let updated = try container.historyDate(.updatedAt, fallback: Date())
         self.updatedAt = updated
-        self.createdAt = (try? container.decode(Date.self, forKey: .createdAt)) ?? updated
+        self.createdAt = try container.historyDate(.createdAt, fallback: updated)
         self.messages = try container.decodeIfPresent([ChatMessage].self, forKey: .messages) ?? []
+    }
+}
+
+// Disk references are private to the history decoder. Cloud and ZIP payloads never select paths.
+enum ChatHistoryFiles {
+    static func folder(_ url:URL) -> URL { url.appendingPathExtension("attachments") }
+    static func read(_ bytes:Data, at url:URL) throws -> [ChatSession] {
+        let decoder = JSONDecoder()
+        decoder.userInfo[ChatAttachment.directoryKey] = folder(url)
+        return try decoder.decode([ChatSession].self,from:bytes)
+    }
+    static func needsMigration(_ sessions:[ChatSession]) -> Bool {
+        sessions.contains { $0.messages.contains { $0.attachments?.contains(where: { $0.hasInlineData }) == true } }
+    }
+    // Called on the serial history queue. Publish JSON only after all binary writes have succeeded.
+    static func write(_ source:[ChatSession], at url:URL) throws -> [ChatSession] {
+        let dir = folder(url)
+        var snapshot = source
+        var live = Set<String>()
+        for i in snapshot.indices {
+            for j in snapshot[i].messages.indices {
+                guard let files = snapshot[i].messages[j].attachments else { continue }
+                let migrated = try files.map { try $0.onDisk(in:dir) }
+                live.formUnion(migrated.compactMap(\.binaryID))
+                if files != migrated { snapshot[i].messages[j].attachments = migrated }
+            }
+        }
+        let encoder = JSONEncoder()
+        encoder.userInfo[ChatAttachment.directoryKey] = dir
+        try encoder.encode(snapshot).write(to:url,options:.atomic)
+        // Grace period for previews, cloud transfers and pending drafts. Never sweep a different account.
+        let fm = FileManager.default
+        if let files = try? fm.contentsOfDirectory(at:dir,includingPropertiesForKeys:[.contentModificationDateKey]) {
+            for file in files where UUID(uuidString:file.lastPathComponent) != nil && !live.contains(file.lastPathComponent) {
+                if let date = try? file.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate,
+                   date.timeIntervalSinceNow < -86400 { try? fm.removeItem(at:file) }
+            }
+        }
+        return snapshot
     }
 }
 
@@ -441,10 +556,7 @@ struct ModelBrandInfo: Hashable {
     let isFreeTier: Bool
     
     var fullDisplayName: String {
-        if vendorName.isEmpty || shortModelName.lowercased().hasPrefix(vendorName.lowercased()) {
-            return shortModelName
-        }
-        return shortModelName
+        shortModelName
     }
 }
 
@@ -661,7 +773,7 @@ enum APIErrorMapper {
         
         if nsError.domain == "AnyModel", ![401, 402, 403, 404, 429].contains(nsError.code) { return nsError.localizedDescription }
         let rawText = error.localizedDescription
-        let httpCode = (nsError.domain == "HTTP" || (400...599).contains(nsError.code)) ? nsError.code : nil
+        let httpCode = (["HTTP","AnyModel"].contains(nsError.domain) && (400...599).contains(nsError.code)) ? nsError.code : nil
         return humanReadable(rawMessage: rawText, statusCode: httpCode)
     }
     
