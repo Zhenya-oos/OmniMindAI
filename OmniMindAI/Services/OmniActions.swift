@@ -79,6 +79,7 @@ extension OmniTurn {
             if a.op == "merge" {
                 guard let other = reference(a.duplicate,book:copy), other.id != target.id,
                       other.kind == target.kind else { return false }
+                item.sourceChats = (item.sourceChats ?? []) + (other.sourceChats ?? [])
                 copy.remove(other.id,now:now)
             } else if !blank(a.duplicate) { return false }
         default: return false
@@ -88,6 +89,11 @@ extension OmniTurn {
         if copy.visible.contains(where:{ $0.id != item.id && OmniCapture.normalized($0.text) == key }) {
             return a.op == "create"
         }
+        if let topic = a.topic?.trimmingCharacters(in:.whitespacesAndNewlines),
+           !topic.isEmpty, topic.count <= 72, OmniCapture.safe(topic), !topic.contains(where:\.isNewline) {
+            item.topic = topic
+        }
+        item.sourceChats = Set((item.sourceChats ?? []) + [chat]).sorted { $0.uuidString < $1.uuidString }
         guard copy.save(item,now:now) else { return false }
         book = copy
         return true
@@ -100,7 +106,7 @@ extension OmniTurn {
         let original = state.book
         var book = original
         var rejection: String?
-        let mayLearn = learn && state.options.learn && state.options.personal
+        let mayLearn = learn && state.options.learn && state.options.personal && state.options.excludedChats?.contains(chat) != true
         let mayEdit = !cloud || state.options.cloudRecall
         let actions = proposal?.actions ?? []
         let reminders = actions.filter { $0.op == "remind" || $0.op == "clarify" }
@@ -115,7 +121,6 @@ extension OmniTurn {
             }
             guard write(a,book:&book,now:now) else {
                 if a.op != "create" { rejection = "Память · не удалось обновить выбранную запись" }
-                else if book.visible.count >= 250 { rejection = "Память · достигнут лимит записей" }
                 else if !(a.ref ?? "").isEmpty || !(a.duplicate ?? "").isEmpty { rejection = "Память · лишняя ссылка в новой записи" }
                 else { rejection = "Память · не прошёл проверку текст факта или цитаты" }
                 continue

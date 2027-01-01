@@ -18,12 +18,16 @@ struct OmniFact: Identifiable, Codable, Equatable, Sendable {
     var deleted = false
     var automatic = false
     var importance: Double? = nil
+    var sourceChats: [UUID]? = nil
+    var topic: String? = nil
 
     mutating func forget(at date: Date) {
         text = ""
         deleted = true
         pinned = false
         importance = nil
+        sourceChats = nil
+        topic = nil
         changed = max(date, changed.addingTimeInterval(0.001))
     }
 }
@@ -78,7 +82,8 @@ struct OmniNotebook: Codable, Equatable, Sendable {
     static func merge(_ a: [OmniFact], _ b: [OmniFact]) -> [OmniFact] {
         var byID: [UUID: OmniFact] = [:]
         for var row in a + b {
-            if row.deleted { row.text = ""; row.pinned = false }
+            if let topic = row.topic, topic.count > 72 || !OmniCapture.safe(topic) || topic.contains(where:\.isNewline) { row.topic = nil }
+            if row.deleted { row.text = ""; row.pinned = false; row.sourceChats = nil; row.topic = nil }
             else if !OmniCapture.safe(row.text) { continue }
             if let old = byID[row.id] {
                 if old.changed > row.changed { continue }
@@ -107,6 +112,7 @@ struct OmniNotebook: Codable, Equatable, Sendable {
         var item = incoming
         item.text = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !item.deleted, OmniCapture.safe(item.text) else { return false }
+        if let topic = item.topic, topic.count > 72 || !OmniCapture.safe(topic) || topic.contains(where:\.isNewline) { return false }
         let existing = rows.first(where: { $0.id == item.id }) ?? visible.first(where: {
             (item.slot != nil && item.slot == $0.slot) || OmniCapture.normalized(item.text) == OmniCapture.normalized($0.text)
         })
@@ -118,11 +124,18 @@ struct OmniNotebook: Codable, Equatable, Sendable {
             }
             item.changed = max(now, old.changed.addingTimeInterval(0.001))
         } else {
-            guard visible.count < 250 else { return false }
             item.changed = now
         }
         rows = Self.merge(rows, [item])
         return true
+    }
+    mutating func forgetSources(_ ids: Set<UUID>, now: Date = Date()) {
+        guard !ids.isEmpty else { return }
+        for i in rows.indices where rows[i].automatic && !rows[i].deleted {
+            if let sources = rows[i].sourceChats, !ids.isDisjoint(with:sources) {
+                rows[i].forget(at:now)
+            }
+        }
     }
     mutating func remove(_ id: UUID, now: Date = Date()) {
         if let i = rows.firstIndex(where: { $0.id == id }) { rows[i].forget(at: now) }
@@ -153,11 +166,18 @@ enum OmniRecall {
         let q = terms(query)
         let recallAll = OmniCapture.normalized(query).range(of: #"что (?:ты )?(?:обо мне (?:знаешь|помнишь)|(?:знаешь|помнишь) обо мне)|what do you (?:know|remember) about me"#, options: .regularExpression) != nil
         let asksProjects = !browsing && OmniCapture.normalized(query).range(of: #"\b(?:мои(?:х|ми)? проект\w*|какие (?:у меня )?проекты|над чем я работаю|что я (?:строю|разрабатываю|создаю)|my projects)\b"#,options:.regularExpression) != nil
+        var related = Set<String>()
+        for item in facts where !item.deleted {
+            guard let topic = item.topic else { continue }
+            let exact = q.intersection(terms(topic + " " + item.text)).contains { !$0.hasPrefix("#") }
+            if exact { related.insert(OmniCapture.normalized(topic)) }
+        }
         var hits: [(Int, OmniFact)] = []
         for fact in facts where !fact.deleted {
             let age = now.timeIntervalSince(fact.changed) / 86400
             if !browsing && !fact.pinned && fact.kind == .plan && age > 30 { continue }
             var score = q.intersection(terms(fact.text)).count * 8
+            if let topic = fact.topic, related.contains(OmniCapture.normalized(topic)) { score += 12 }
             if browsing && normalizedMatch(fact.text, query) { score += 100 }
             if !browsing && fact.pinned { score += 100 }
             if !browsing && (fact.slot == "name" || fact.kind == .preference) { score += 3 }

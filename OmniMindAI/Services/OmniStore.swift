@@ -62,6 +62,12 @@ enum OmniSync {
             let local = try read()
             let merged = OmniNotebook.merge(local, remote.items)
             if local != merged { apply(merged) }
+            // The consumer may tombstone sources that were deleted while offline.
+            let applied = try read()
+            guard applied == merged else {
+                if applied == local { throw CocoaError(.fileWriteUnknown) }
+                continue
+            }
             if remote.items == merged { return }
             remote = try await exchange(remote.rev, merged)
         }

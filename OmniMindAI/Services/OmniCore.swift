@@ -20,6 +20,9 @@ struct OmniOptions: Codable, Equatable, Sendable {
     var personal = true
     var learn = false
     var cloudRecall = false
+    var history: Bool?
+    var cloudHistory: Bool?
+    var excludedChats: [UUID]?
     var sync = false
     var automatic = false
     var preferLocal = true
@@ -144,7 +147,8 @@ struct OmniState: Codable, Equatable, Sendable {
         var budget = cloud ? 1600 : 340
         for match in matches.prefix(cloud ? 7 : 4) {
             let canEdit = editing && options.learn && match.automatic && !match.pinned
-            let line = (canEdit ? "m\(refs.count+1) " : "• ") + match.text
+            let stamp = match.topic.map { "[" + $0 + " · " + match.changed.formatted(date:.numeric,time:.omitted) + "] " } ?? ""
+            let line = (canEdit ? "m\(refs.count+1) " : "• ") + stamp + match.text
             guard line.count + 1 <= budget else { continue }
             if canEdit { refs.append(match) }
             lines.append(line)
