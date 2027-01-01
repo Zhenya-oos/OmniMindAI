@@ -41,6 +41,7 @@ import Foundation
         precondition(format("Сделай новый отчёт в Word о кометах",history) == nil)
         precondition(format("А теперь так же с изображением",history) == nil)
         func test(_ s:String,_ want:AnswerExport.Match) { precondition(AnswerExport.match(s,answers:answers) == want,s) }
+        test("перенеси ответ сюда",.choose)
         test(follow,.exact(0))
         test("Перенеси свой последний ответ в ворд",.exact(1))
         test("Перенеси первый ответ в ворд",.exact(0))
