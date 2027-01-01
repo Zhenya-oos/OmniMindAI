@@ -14,18 +14,36 @@ extension OmniTurn {
     // All write paths require evidence from this user turn. Never accept model-provided IDs.
     private func evidence(_ quote: String, reminder: Bool = false) -> Bool {
         let q = quote.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !q.isEmpty, q.count <= 720, input.contains(q),
+        guard !q.isEmpty, q.count <= 720,
               !q.contains("[[OMNI]]"), q.contains(where: { $0.isLetter || $0.isNumber }) else { return false }
         let refusal = reminder
             ? #"(?i)не (?:надо )?(?:напомина|ставь напомин)|(?:do not|don't) remind|\bнапомни(?: мне)?[, ]+\s*(?:кто|как|где|почему|что такое|когда)\b"#
             : #"(?i)не (?:надо )?(?:запомина|сохраня)|(?<!не )\bзабудь\b|(?:do not|don't) (?:remember|save)"#
         guard input.range(of:refusal,options:.regularExpression) == nil,
               input.range(of:#"(?i)\b(?:шучу|шутка|допустим|представь|если бы|цитата|pretend|hypothetically)\b"#,options:.regularExpression) == nil else { return false }
-        let masked = input.replacingOccurrences(of:#"(?s)\x60{3}.*?\x60{3}|«[^»]*»|“[^”]*”|"[^"]*"|\x60[^\x60]*\x60"#,with:"\u{fffc}",options:.regularExpression)
-        if masked.contains(q) { return true }
-        // A project title in quotes is fine if the statement itself is outside them.
-        let lead = q.prefix { !"«“\"\u{60}".contains($0) }
-        return lead.filter(\.isLetter).count >= 5 && masked.contains(String(lead) + "\u{fffc}")
+        // Preserve word order and boundaries. Punctuation, spacing, case and ё/е
+        // can differ across model tokenizers. Never use a quoted statement alone.
+        let words = OmniCapture.normalized(q)
+        guard !words.isEmpty else { return false }
+        let source = input.replacingOccurrences(of:#"(?s)\x60{3}.*?\x60{3}|\x60[^\x60]*\x60"#,with:" OMITTEDCODEBLOCK ",options:.regularExpression)
+        let quoted = #"«[^»]*»|“[^”]*”|"[^"]*""#
+        let masked = source.replacingOccurrences(of:quoted,with:" OMITTEDQUOTE ",options:.regularExpression)
+        func containsWords(_ text:String, _ phrase:String) -> Bool {
+            (" " + OmniCapture.normalized(text) + " ").contains(" " + phrase + " ")
+        }
+        if containsWords(masked, words) { return true }
+        guard containsWords(source,words), let regex = try? NSRegularExpression(pattern:quoted) else { return false }
+        for match in regex.matches(in:source,range:NSRange(source.startIndex...,in:source)) {
+            guard let r = Range(match.range,in:source) else { continue }
+            let title = OmniCapture.normalized(String(source[r]))
+            guard !title.isEmpty, title.split(separator:" ").count <= 8,
+                  let quotedPart = (" " + words + " ").range(of:" " + title + " ") else { continue }
+            let padded = " " + words + " "
+            let lead = padded[..<quotedPart.lowerBound].trimmingCharacters(in:.whitespaces)
+            guard lead.filter(\.isLetter).count >= 5 else { continue }
+            if (" " + OmniCapture.normalized(String(source[..<r.lowerBound]))).hasSuffix(" " + lead) { return true }
+        }
+        return false
     }
 
     private func reference(_ name: String?, book: OmniNotebook) -> OmniFact? {
@@ -38,27 +56,31 @@ extension OmniTurn {
         let kinds: [String:MemoryKind] = ["person":.person,"interest":.interest,"plan":.plan,
                                           "project":.project,"preference":.preference,"fact":.fact]
         let t = (a.text ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
-        let weight = a.importance ?? 0.6
+        let weight = min(1,max(0,a.importance ?? 0.6))
         guard (0...1).contains(weight), OmniCapture.safe(t), !t.contains("\n"), !t.contains("\r"),
               !t.contains("?"), !t.contains("[[OMNI]]"), !a.quote.contains("?"),
               a.quote.components(separatedBy:.newlines).allSatisfy({ $0.isEmpty || OmniCapture.safe($0) }),
-              let kind = kinds[a.kind ?? "fact"] else { return false }
+              !t.isEmpty else { return false }
+        let kind = kinds[(a.kind ?? "").lowercased()] ?? .fact
+        func blank(_ value:String?) -> Bool {
+            (value ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
+        }
         var copy = book
         var item = OmniFact(text:t,kind:kind,automatic:true,importance:weight)
         switch a.op {
         case "create":
-            guard a.ref == nil, a.duplicate == nil else { return false }
+            guard blank(a.ref), blank(a.duplicate) else { return false }
         case "update","merge":
             guard let target = reference(a.ref,book:copy) else { return false }
             item = target
             item.text = t
-            item.importance = a.importance ?? target.importance
-            if a.kind != nil { item.kind = kind }
+            item.importance = a.importance == nil ? target.importance : weight
+            if let label = a.kind, let known = kinds[label.lowercased()] { item.kind = known }
             if a.op == "merge" {
                 guard let other = reference(a.duplicate,book:copy), other.id != target.id,
                       other.kind == target.kind else { return false }
                 copy.remove(other.id,now:now)
-            } else if a.duplicate != nil { return false }
+            } else if !blank(a.duplicate) { return false }
         default: return false
         }
         let key = OmniCapture.normalized(t)
@@ -77,20 +99,29 @@ extension OmniTurn {
         effects.text = reply
         let original = state.book
         var book = original
-        var invalidMemory = false
+        var rejection: String?
         let mayLearn = learn && state.options.learn && state.options.personal
         let mayEdit = !cloud || state.options.cloudRecall
         let actions = proposal?.actions ?? []
         let reminders = actions.filter { $0.op == "remind" || $0.op == "clarify" }
         for a in actions where ["create","update","merge"].contains(a.op) && mayLearn {
-            guard evidence(a.quote), (mayEdit || a.op == "create"), write(a,book:&book,now:now) else {
-                invalidMemory = true
+            guard evidence(a.quote) else {
+                rejection = "Память · не подтверждена цитата из сообщения"
+                continue
+            }
+            guard mayEdit || a.op == "create" else {
+                rejection = "Память · доступ к прежней записи отключён"
+                continue
+            }
+            guard write(a,book:&book,now:now) else {
+                if a.op != "create" { rejection = "Память · не удалось обновить выбранную запись" }
+                else if book.visible.count >= 250 { rejection = "Память · достигнут лимит записей" }
+                else if !(a.ref ?? "").isEmpty || !(a.duplicate ?? "").isEmpty { rejection = "Память · лишняя ссылка в новой записи" }
+                else { rejection = "Память · не прошёл проверку текст факта или цитаты" }
                 continue
             }
         }
-        if invalidMemory {
-            effects.warning = book != original ? "Часть фактов не сохранена" : "Не удалось проверить записи памяти"
-        }
+        effects.warning = rejection
         if book != original {
             state.book = book
             effects.memory = true
