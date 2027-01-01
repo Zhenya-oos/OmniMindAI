@@ -306,10 +306,11 @@ struct ChatMessage: Identifiable, Codable, Hashable {
     var attachments: [ChatAttachment]?
     var consiliumThoughts: [ConsiliumAgentThought]?
     var generatedDocuments: [GeneratedDocument]?
+    var recalledChats: [UUID]?
     var imageGenerationPrompt: String?
     
     enum CodingKeys: String, CodingKey {
-        case id, role, content, timestamp, updatedAt, agentName, sources, attachments, consiliumThoughts, generatedDocuments, imageGenerationPrompt
+        case id, role, content, timestamp, updatedAt, agentName, sources, attachments, consiliumThoughts, generatedDocuments, imageGenerationPrompt, recalledChats
     }
     
     init(
@@ -323,6 +324,7 @@ struct ChatMessage: Identifiable, Codable, Hashable {
         attachments: [ChatAttachment]? = nil,
         consiliumThoughts: [ConsiliumAgentThought]? = nil,
         generatedDocuments: [GeneratedDocument]? = nil,
+        recalledChats: [UUID]? = nil,
         imageGenerationPrompt: String? = nil
     ) {
         self.id = id
@@ -335,6 +337,7 @@ struct ChatMessage: Identifiable, Codable, Hashable {
         self.attachments = attachments
         self.consiliumThoughts = consiliumThoughts
         self.generatedDocuments = generatedDocuments
+        self.recalledChats = recalledChats
         self.imageGenerationPrompt = imageGenerationPrompt
     }
     
@@ -351,6 +354,7 @@ struct ChatMessage: Identifiable, Codable, Hashable {
         self.attachments = try container.decodeIfPresent([ChatAttachment].self, forKey: .attachments)
         self.consiliumThoughts = try container.decodeIfPresent([ConsiliumAgentThought].self, forKey: .consiliumThoughts)
         self.generatedDocuments = try container.decodeIfPresent([GeneratedDocument].self, forKey: .generatedDocuments)
+        self.recalledChats = try container.decodeIfPresent([UUID].self, forKey:.recalledChats)
         self.imageGenerationPrompt = try container.decodeIfPresent(String.self, forKey: .imageGenerationPrompt)
     }
 }
