@@ -40,7 +40,14 @@ extension AppViewModel {
                 return
             }
             Task {
-                while (self.remoteBusy || self.cloudBusy) && self.agent.options.push && self.agentEpoch == epoch { try? await Task.sleep(nanoseconds: 300_000_000) }
+                let deadline = ProcessInfo.processInfo.systemUptime + 45
+                while (self.remoteBusy || self.cloudBusy) && self.agent.options.push && self.agentEpoch == epoch {
+                    if ProcessInfo.processInfo.systemUptime > deadline {
+                        self.pushStatus = "Регистрация на сервере не подтверждена"
+                        return
+                    }
+                    do { try await Task.sleep(nanoseconds:300_000_000) } catch { return }
+                }
                 guard epoch == self.agentEpoch, self.agent.options.push, self.agent.options.remote else { return }
                 let ok = await self.remoteCommand("device", token: token)
                 if self.agentEpoch == epoch { self.pushStatus = ok ? "Устройство зарегистрировано" : "Регистрация на сервере не подтверждена" }
