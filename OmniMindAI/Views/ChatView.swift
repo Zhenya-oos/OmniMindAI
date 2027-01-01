@@ -398,6 +398,12 @@ struct ChatView: View {
             )
             .environment(\.locale, appState.appLanguage.locale)
         }
+        .alert("Разбор ZIP", isPresented: Binding(get:{ appState.projectChoiceText != nil },set:{ _ in })) {
+            Button("Только первая часть") { appState.projectChoice = 0; appState.projectChoiceText = nil }
+            Button("Выборочно по запросу модели") { appState.projectChoice = 1; appState.projectChoiceText = nil }
+            Button("Все части") { appState.projectChoice = 2; appState.projectChoiceText = nil }
+            Button("Отмена",role:.cancel) { appState.projectChoice = -1; appState.projectChoiceText = nil }
+        } message: { Text(appState.projectChoiceText ?? "") }
         .alert("Подтвердить действие с изображением?", isPresented: Binding(
             get: { appState.imageRequestSummary != nil }, set: { _ in }
         )) {
@@ -1866,10 +1872,8 @@ struct MessageBubbleView: View {
     @ViewBuilder
     private func attachmentsStack(_ attachments: [ChatAttachment]) -> some View {
         ForEach(attachments) { att in
-            if att.isImage, let base64 = att.base64Data,
-               let data = Data(base64Encoded: base64),
-               let uiImage = UIImage(data: data) {
-                ChatImagePreview(data: data, image: uiImage, fileName: att.fileName, showsActions: !isUser)
+            if att.isImage {
+                ChatHistoryPhoto(file:att, showsActions:!isUser)
                     .frame(maxWidth: isUser ? 230 : .infinity)
             } else {
                 HStack(spacing: 6) {

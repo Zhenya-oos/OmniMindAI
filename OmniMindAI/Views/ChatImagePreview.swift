@@ -1,6 +1,38 @@
 import SwiftUI
 import UIKit
 import Photos
+import ImageIO
+
+struct ChatHistoryPhoto: View {
+    let file: ChatAttachment
+    let showsActions: Bool
+    @State private var bytes: Data?
+    @State private var preview: UIImage?
+    @State private var missing = false
+    var body: some View {
+        Group {
+            if let bytes, let preview {
+                ChatImagePreview(data:bytes,image:preview,fileName:file.fileName,showsActions:showsActions)
+            } else if missing { Label("Фото недоступно",systemImage:"photo") }
+            else { ProgressView().frame(height:100) }
+        }.task(id:file) {
+            missing = false
+            let source = file
+            let result = await Task.detached(priority:.utility) { () -> (Data,UIImage)? in
+                guard let data = source.binaryBytes, let ref = CGImageSourceCreateWithData(data as CFData,nil) else { return nil }
+                let options: [CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,
+                    kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:900]
+                guard let image = CGImageSourceCreateThumbnailAtIndex(ref,0,options as CFDictionary) else { return nil }
+                return (data,UIImage(cgImage:image))
+            }.value
+            guard !Task.isCancelled else { return }
+            bytes = result?.0
+            preview = result?.1
+            missing = result == nil
+        }
+    }
+}
+
 
 struct ChatImagePreview: View {
     let data: Data
@@ -24,12 +56,12 @@ struct ChatImagePreview: View {
                 Button { fullscreen = true } label: { Label("На весь экран", systemImage: "arrow.up.left.and.arrow.down.right") }
                 Button { Task { await save() } } label: { Label("Сохранить в Фото", systemImage: "square.and.arrow.down") }
                 Button { share() } label: { Label("Поделиться", systemImage: "square.and.arrow.up") }
-                Button { UIPasteboard.general.image = image } label: { Label("Копировать", systemImage: "doc.on.doc") }
+                Button { UIPasteboard.general.image = UIImage(data:data) ?? image } label: { Label("Копировать", systemImage: "doc.on.doc") }
             }
             .fullScreenCover(isPresented: $fullscreen) {
                 ZStack(alignment: .top) {
                     Color.black.ignoresSafeArea()
-                    ZoomablePhoto(image: image).ignoresSafeArea(edges: .bottom)
+                    ZoomablePhoto(image: UIImage(data:data) ?? image).ignoresSafeArea(edges: .bottom)
                     HStack {
                         Button { fullscreen = false } label: { actionIcon("xmark") }.accessibilityLabel("Закрыть")
                         Spacer()
@@ -49,7 +81,7 @@ struct ChatImagePreview: View {
                 .disabled(isSaving).accessibilityLabel("Сохранить в Фото")
             Button { share() } label: { actionIcon("square.and.arrow.up") }.accessibilityLabel("Поделиться")
             Menu {
-                Button { UIPasteboard.general.image = image } label: { Label("Копировать", systemImage: "doc.on.doc") }
+                Button { UIPasteboard.general.image = UIImage(data:data) ?? image } label: { Label("Копировать", systemImage: "doc.on.doc") }
                 Button { fullscreen = true } label: { Label("На весь экран", systemImage: "arrow.up.left.and.arrow.down.right") }
             } label: { actionIcon("ellipsis") }.accessibilityLabel("Дополнительные действия")
         }.padding(3).background(.ultraThinMaterial, in: Capsule())
