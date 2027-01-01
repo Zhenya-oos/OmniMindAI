@@ -2,7 +2,7 @@ name: Build Unsigned IPA for iOS
 
 on:
   push:
-    branches: [ main, update-3.4, update-3.5, update-3.6, update-3.8, update-3.9, update-4.0, update-5.0 ]
+    branches: [ main, update-3.4, update-3.5, update-3.6, update-3.8, update-3.9, update-4.0, update-5.0, update-5.1 ]
   workflow_dispatch:
 
 jobs:
@@ -56,6 +56,7 @@ jobs:
           bash Tests/CloudSync/run.sh
           bash Tests/Update39RC7/run.sh
           bash Tests/Update50/run.sh
+          bash Tests/Update51/run.sh
 
       - name: Generate project.yml & Xcode Project
         run: |
@@ -92,8 +93,8 @@ jobs:
                   CLANG_CXX_LANGUAGE_STANDARD: "c++17"
                   CLANG_ENABLE_OBJC_ARC: YES
                   SWIFT_VERSION: "5.0"
-                  MARKETING_VERSION: "5.0.0"
-                  CURRENT_PROJECT_VERSION: "28"
+                  MARKETING_VERSION: "5.1.0"
+                  CURRENT_PROJECT_VERSION: "29"
                   INFOPLIST_FILE: OmniMindAI/Resources/Info.plist
                   GENERATE_INFOPLIST_FILE: NO
                   ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -126,7 +127,7 @@ jobs:
           mkdir -p Payload
           cp -r build/Build/Products/Release-iphoneos/OmniMindAI.app Payload/
           set -e
-          ipa="OmniMindAI-5.0.0-28-${{ matrix.os }}-$(git rev-parse --short HEAD).ipa"
+          ipa="OmniMindAI-5.1.0-29-${{ matrix.os }}-$(git rev-parse --short HEAD).ipa"
           rm -f "$ipa"
           zip -qr "$ipa" Payload
           unzip -tq "$ipa"
@@ -139,5 +140,5 @@ jobs:
         with:
           name: OmniMindAI-iOS-IPA-${{ matrix.os }}
           path: |
-            OmniMindAI-5.0.0-28-*.ipa
-            OmniMindAI-5.0.0-28-*.ipa.sha256
+            OmniMindAI-5.1.0-29-*.ipa
+            OmniMindAI-5.1.0-29-*.ipa.sha256
