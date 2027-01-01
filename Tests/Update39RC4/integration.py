@@ -6,7 +6,7 @@ settings=(r/'Views/SettingsView.swift').read_text()
 media=(r/'Views/MediaStudioView.swift').read_text()
 chat=(r/'Views/ChatView.swift').read_text()
 assert 'Для фото выберите визуальный маршрут' not in anyservice
-assert 'currentHasImage ||' in anyservice
+assert 'currentHasImage && vision == false' in anyservice and 'vision == true || currentHasImage' in anyservice
 assert 'visionCandidates' not in (r/'Services/AnyModelCatalog.swift').read_text()
 assert '"перенеси", "перенести"' in (r/'Services/DocumentExportService.swift').read_text()
 assert vm.index('AnswerExport.format(for: text, explicit: requestedDocFormat') < vm.index('let historyForContext =')
@@ -20,8 +20,8 @@ assert 'restoreParsedSpaces(attributed, source: processedLines)' in chat
 assert 'isPrimaryCandidate' in (r/'Services/TavilyService.swift').read_text()
 assert 'videoEnabled = false' in (r/'Services/MediaGenerationPolicy.swift').read_text()
 for file in ['project.yml','.github/workflows/build-ipa.yml','codemagic.yaml']:
-    assert 'CURRENT_PROJECT_VERSION: "29"' in Path(file).read_text()
-assert '<key>CFBundleVersion</key>\n\t<string>29</string>' in (r/'Resources/Info.plist').read_text()
+    assert 'CURRENT_PROJECT_VERSION: "30"' in Path(file).read_text()
+assert '<key>CFBundleVersion</key>\n\t<string>30</string>' in (r/'Resources/Info.plist').read_text()
 print('RC4 integration: 16 static checks passed')
 
 vision = (r/'Native/LocalVisionBridge.mm').read_text()
