@@ -269,14 +269,14 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
         onUpdate: (@MainActor (String) -> Void)? = nil,
         mode: String = "Консилиум / OpenRouter",
         onModel: (@MainActor (String) -> Void)? = nil,
-        purpose: String = "Чат", agentTurn: OmniTurn? = nil, nativeAllowed: Bool = true
+        purpose: String = "Чат", agentTurn: OmniTurn? = nil, nativeAllowed: Bool = true, retryTrace: APIRequestTrace? = nil
     ) async throws -> String {
         guard !apiKey.isEmpty else {
             throw NSError(domain: "OpenRouter", code: 401, userInfo: [NSLocalizedDescriptionKey: "Не задан OpenRouter API Key."])
         }
         
-        let trace = APIRequestTrace(provider: "OpenRouter", purpose: purpose, model: model)
-        defer { trace.finish() }
+        let trace = retryTrace ?? APIRequestTrace(provider: "OpenRouter", purpose: purpose, model: model)
+        defer { if retryTrace == nil { trace.finish() } }
         let url = URL(string: "https://openrouter.ai/api/v1/chat/completions")!
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -301,11 +301,17 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
             ["role": "system", "content": systemPrompt]
         ]
         
-        for msg in messages.suffix(10) {
+        let supportsImages = RouterPricingRegistry.shared.vision(model)
+        for msg in messages.suffix(10) where msg.role != .system {
             let role = msg.role == .user ? "user" : "assistant"
             var parts: [[String: Any]] = [["type": "text", "text": msg.content]]
             for attachment in msg.attachments ?? [] {
-                if attachment.isImage, let data = attachment.base64Data {
+                if attachment.isImage {
+                    if supportsImages == false || (supportsImages == nil && msg.id != messages.last?.id) {
+                        if msg.id == messages.last?.id { throw DocumentInput.problem("Модель принимает только текст. Выберите модель с поддержкой фото.") }
+                        continue
+                    }
+                    guard let data = attachment.base64Data else { throw DocumentInput.problem("Не удалось прочитать изображение.") }
                     parts.append(["type": "image_url", "image_url": ["url": "data:\(attachment.mimeType);base64,\(data)"]])
                 } else if let text = attachment.textContent {
                     parts.append(["type": "text", "text": "\(attachment.fileName):\n\(text)"])
@@ -339,7 +345,7 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
                 try Task.checkCancellation()
                 return try await generateChatResponse(messages:messages,model:model,apiKey:apiKey,userProfile:userProfile,
                     extraSystemPrompt:extraSystemPrompt,onUpdate:onUpdate,mode:mode,onModel:onModel,purpose:purpose,
-                    agentTurn:agentTurn,nativeAllowed:false)
+                    agentTurn:agentTurn,nativeAllowed:false,retryTrace:trace)
             }
             guard (200...299).contains(http.statusCode) else {
                 throw NSError(domain: "HTTP", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "OpenRouter HTTP \(http.statusCode)"])
@@ -391,7 +397,7 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
                 try Task.checkCancellation()
                 return try await generateChatResponse(messages:messages,model:model,apiKey:apiKey,userProfile:userProfile,
                     extraSystemPrompt:extraSystemPrompt,onUpdate:onUpdate,mode:mode,onModel:onModel,purpose:purpose,
-                    agentTurn:agentTurn,nativeAllowed:false)
+                    agentTurn:agentTurn,nativeAllowed:false,retryTrace:trace)
             }
             if http.statusCode == 402 {
                 throw NSError(domain: "HTTP", code: 402, userInfo: [NSLocalizedDescriptionKey: "Недостаточно средств на балансе OpenRouter для модели \(model). Выбери бесплатную модель с суффиксом :free в Настройках."])

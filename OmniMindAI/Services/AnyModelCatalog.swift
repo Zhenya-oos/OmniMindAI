@@ -90,6 +90,7 @@ struct AnyModelRoute: Codable, Equatable {
     var displayName: String? = nil
     var scales: [String: [String: Double]]? = nil
     var supportsTools: Bool? = nil
+    var contextLength: Int? = nil
     var id: String { (AnyModelCatalog.text.contains(raw) || MediaGenerationPolicy.images.contains(raw)) ? raw : "anymodel:" + raw }
     var isChat: Bool { kind == nil || kind == "imageToText" }
     var knownPrice: Bool {
@@ -141,10 +142,15 @@ struct AnyModelRoute: Codable, Equatable {
                 let id: String; let kind: String?; let billing: Billing?; let name: String?
                 let capabilities: Modalities?; let architecture: Modalities?
                 let supported: [String]?
-                enum CodingKeys: String, CodingKey { case id, kind, billing, name, capabilities, architecture, supported_parameters }
+                let window: Int?
+                enum CodingKeys: String, CodingKey { case id, kind, billing, name, capabilities, architecture, supported_parameters, context_length, context_window, max_context_length }
                 init(from decoder: Decoder) throws {
                     let c = try decoder.container(keyedBy: CodingKeys.self)
                     id = try c.decode(String.self, forKey: .id)
+                    window = [.context_length,.context_window,.max_context_length].compactMap { (key:CodingKeys) -> Int? in
+                        if let n = try? c.decode(Int.self,forKey:key) { return n }
+                        return (try? c.decode(String.self,forKey:key)).flatMap(Int.init)
+                    }.first
                     supported = try? c.decodeIfPresent([String].self, forKey:.supported_parameters)
                     kind = try c.decodeIfPresent(String.self, forKey: .kind)
                     billing = try? c.decodeIfPresent(Billing.self, forKey: .billing)
@@ -160,7 +166,7 @@ struct AnyModelRoute: Codable, Equatable {
         let result = rows.compactMap { row -> Self? in
             guard row.id.range(of: #"^[a-zA-Z0-9._:/-]{1,200}$"#, options: .regularExpression) != nil,
                   row.id.contains("/"), !row.id.hasPrefix("anymodel:"), seen.insert(row.id).inserted else { return nil }
-            return Self(raw: row.id, kind: row.kind, unit: row.billing?.unit, input: row.billing?.coefficient?.input, output: row.billing?.coefficient?.output, base: row.billing?.base_tokens, modalities: row.capabilities?.input_modalities ?? row.architecture?.input_modalities, displayName: row.name, scales: row.billing?.scales, supportsTools: row.capabilities?.tools ?? row.capabilities?.function_calling ?? row.supported?.contains("tools"))
+            return Self(raw: row.id, kind: row.kind, unit: row.billing?.unit, input: row.billing?.coefficient?.input, output: row.billing?.coefficient?.output, base: row.billing?.base_tokens, modalities: row.capabilities?.input_modalities ?? row.architecture?.input_modalities, displayName: row.name, scales: row.billing?.scales, supportsTools: row.capabilities?.tools ?? row.capabilities?.function_calling ?? row.supported?.contains("tools"), contextLength:row.window)
         }
         guard !result.isEmpty else { throw NSError(domain: "AnyModelCatalog", code: 502, userInfo: [NSLocalizedDescriptionKey: "Пустой каталог AnyModel"]) }
         return result
@@ -184,6 +190,8 @@ final class RouterPricingRegistry {
     private var confirmed = false
     private var variableIDs = Set<String>()
     private var toolIDs = Set<String>()
+    private var contextWindows = [String:Int]()
+    func window(_ id:String) -> Int? { lock.lock(); defer { lock.unlock() }; return contextWindows[id] }
     func supportsTools(_ id: String) -> Bool { lock.lock(); defer { lock.unlock() }; return toolIDs.contains(id) }
     static func isFree(_ item: [String: Any]) -> Bool {
         guard let pricing = item["pricing"] as? [String: Any], pricing["prompt"] != nil, pricing["completion"] != nil else { return false }
@@ -195,6 +203,10 @@ final class RouterPricingRegistry {
             return (id, Self.isFree(row))
         }
         lock.lock(); defer { lock.unlock() }
+        contextWindows = [:]
+        for row in rows {
+            if let id = row["id"] as? String, let n = row["context_length"] as? Int, n > 0 { contextWindows[id] = n }
+        }
         prices = Dictionary(values, uniquingKeysWith: { $0 && $1 }); confirmed = true
         tokenPrices = Dictionary(rows.compactMap { row -> (String, [Double])? in
             guard let id = row["id"] as? String, let p = row["pricing"] as? [String: Any],

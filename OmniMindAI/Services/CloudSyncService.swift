@@ -187,8 +187,8 @@ final class CloudSyncService {
         if let attachments = message.attachments {
             stripped.attachments = try attachments.map { attachment in
                 let id = attachment.id.uuidString.lowercased()
-                if let b64 = attachment.base64Data {
-                    guard let bytes = Data(base64Encoded: b64) else { throw CloudFailure(message: "Повреждено вложение \(attachment.fileName)") }
+                if attachment.hasBinary {
+                    guard let bytes = attachment.binaryBytes else { throw CloudFailure(message: "Повреждено вложение \(attachment.fileName)") }
                     add(bytes, key: "binary:\(id)")
                 }
                 if let text = attachment.textContent { add(Data(text.utf8), key: "text:\(id)") }
@@ -220,9 +220,13 @@ final class CloudSyncService {
                 var binary = attachment.base64Data
                 var text = attachment.textContent
                 if let hash = refs["binary:\(id)"] {
-                    let existingData = existing?.base64Data
-                    let matches = await Task.detached(priority: .utility) { existingData.flatMap { Data(base64Encoded: $0) }.map { Self.digest($0) == hash } ?? false }.value
-                    if matches { binary = existingData }
+                    let matches = await Task.detached(priority: .utility) { existing?.binaryBytes.map { Self.digest($0) == hash } ?? false }.value
+                    if matches, let existing, existing.textContent == nil, refs["text:\(id)"] == nil,
+                       existing.updatedAt == attachment.updatedAt, existing.fileName == attachment.fileName, existing.mimeType == attachment.mimeType {
+                        restored.append(existing)
+                        continue
+                    }
+                    if matches { binary = existing?.base64Data }
                     else { binary = try await download(hash, owner: owner, token: token).base64EncodedString() }
                 }
                 if let hash = refs["text:\(id)"] {

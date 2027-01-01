@@ -92,7 +92,7 @@ final class GeminiService {
         enableFileTool: Bool = true,
         forceFileTool: Bool = false,
         onUpdate: (@MainActor (String) -> Void)? = nil,
-        agentTurn: OmniTurn? = nil, nativeAllowed: Bool = true
+        agentTurn: OmniTurn? = nil, nativeAllowed: Bool = true, retryTrace: APIRequestTrace? = nil
     ) async throws -> GeminiChatResponse {
         guard !apiKey.isEmpty else {
             throw NSError(domain: "GeminiService", code: 401, userInfo: [NSLocalizedDescriptionKey: "Добавьте Gemini API Key во вкладке Настройки."])
@@ -103,8 +103,8 @@ final class GeminiService {
             throw URLError(.badURL)
         }
         
-        let trace = APIRequestTrace(provider: "Google", purpose: "Чат / инструменты", model: cleanModel)
-        defer { trace.finish() }
+        let trace = retryTrace ?? APIRequestTrace(provider: "Google", purpose: "Чат / инструменты", model: cleanModel)
+        defer { if retryTrace == nil { trace.finish() } }
         var systemParts: [String] = [AssistantContext.instruction(model: cleanModel, mode: "Облачный / Gemini")]
         let trimmedProfile = userProfile.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedProfile.isEmpty {
@@ -147,7 +147,7 @@ final class GeminiService {
                 try Task.checkCancellation()
                 return try await generateChatResponseWithTools(messages:messages,model:model,apiKey:apiKey,
                     userProfile:userProfile,searchContext:searchContext,extraSystemPrompt:extraSystemPrompt,
-                    enableFileTool:false,onUpdate:onUpdate,agentTurn:agentTurn,nativeAllowed:false)
+                    enableFileTool:false,onUpdate:onUpdate,agentTurn:agentTurn,nativeAllowed:false,retryTrace:trace)
             }
         }
         do {

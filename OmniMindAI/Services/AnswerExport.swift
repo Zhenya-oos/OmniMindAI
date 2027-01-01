@@ -91,7 +91,7 @@ struct AnswerExport: Identifiable {
         let words = [["первый","первое","first"],["второй","второе","second"],["третий","третье","third"],
                      ["четвертый","четвертое","fourth"],["пятый","пятое","fifth"],["шестой","шестое","sixth"],
                      ["седьмой","седьмое","seventh"],["восьмой","восьмое","eighth"],["девятый","девятое","ninth"],["десятый","десятое","tenth"]]
-        if let n = number.map({ Int($0) ?? 0 }) ?? words.firstIndex(where: { $0.contains(ordinal ?? "") }).map({ $0 + 1 }) {
+        if let n = number.map({ Int($0) ?? 0 }) ?? ordinal.flatMap({ word in words.firstIndex(where: { $0.contains(word) }) }).map({ $0 + 1 }) {
             guard n > 0 else { return .missing }
             return at(t.contains("с конца") || t.contains("from last") ? answers.count - n : n - 1)
         }

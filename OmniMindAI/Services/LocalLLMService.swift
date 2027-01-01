@@ -234,6 +234,9 @@ final class LocalLLMService: NSObject, ObservableObject, URLSessionDownloadDeleg
     @Published var economy = UserDefaults.standard.bool(forKey:"omni.local.eco") {
         didSet { UserDefaults.standard.set(economy, forKey:"omni.local.eco") }
     }
+    var projectBudget: Int {
+        (reduceLoad ? 2500 : (GGUFFilePolicy.bonsai2(loadedModelName ?? "") ? 5500 : 2800)) - 120
+    }
     private var reduceLoad: Bool {
         let p = ProcessInfo.processInfo
         return economy || p.isLowPowerModeEnabled || p.thermalState == .serious || p.thermalState == .critical
