@@ -13,6 +13,7 @@ struct OmniMindAIApp: App {
             ContentView()
                 .environmentObject(appState)
                 .preferredColorScheme(.dark)
+                .onChange(of:scenePhase) { _, value in APIRequestJournal.shared.phase(value == .background ? "Фон" : value == .active ? "Активно" : "Пауза") }
                 .task(id: "\(appState.agentEpoch)-\(scenePhase == .active)") {
                     if scenePhase == .active { await appState.runAgentLoop() }
                 }
