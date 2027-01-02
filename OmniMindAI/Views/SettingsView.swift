@@ -752,6 +752,9 @@ private struct APIJournalSection: View {
             ForEach(entries) { row in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(row.provider + " · " + row.purpose).font(.caption.bold())
+                    if let t = row.headersTime { Text(String(format:"Заголовки %.2f с",t)) }
+                    if let t = row.lineTime { Text(String(format:"Первая строка %.2f с",t)) }
+                    if !row.transitions.isEmpty { Text(row.transitions.joined(separator:" · ")) }
                     if let first = row.firstText {
                         Text(String(format:"Первый текст · %.2f с  ·  обновлений потока %d",first,row.textUpdates)).font(.caption2)
                     }

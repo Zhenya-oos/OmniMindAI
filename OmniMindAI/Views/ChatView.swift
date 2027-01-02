@@ -200,16 +200,6 @@ struct ChatView: View {
                     pendingAttachmentsStrip
                 }
                 
-                if appState.codeChat == appState.currentSessionID {
-                    HStack {
-                        Button { isInputFocused = false; showCode = true } label:{
-                            Label("Omni Code · проект",systemImage:"chevron.left.forwardslash.chevron.right")
-                        }
-                        Spacer()
-                        Button { appState.codeChat = nil } label:{ Image(systemName:"xmark.circle.fill") }
-                            .accessibilityLabel("Выйти из режима кода")
-                    }.font(.caption.bold()).foregroundStyle(OmniTheme.neonCyan).padding(.horizontal,24)
-                }
                 AgentFeedbackBar()
                 // Парящая капсула ввода v2.0
                 ChatFloatingInputCapsule(
@@ -2252,7 +2242,9 @@ struct MarkdownMessageBodyView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     
                 case .code(_, let language, let code):
-                    CodeBlockCardView(language: language, code: code)
+                    if !isUser && ["plot","omni-plot","chart"].contains(language.lowercased()) {
+                        ScienceCard(spec:code)
+                    } else { CodeBlockCardView(language: language, code: code) }
                     
                 case .table(_, let headers, let rows):
                     MarkdownTableView(

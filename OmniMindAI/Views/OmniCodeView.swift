@@ -1,12 +1,12 @@
 import SwiftUI
 import UIKit
 
-private struct CodeShareItem: Identifiable {
+struct CodeShareItem: Identifiable {
     let id = UUID()
     let url:URL
 }
 
-private struct CodeActivities: UIViewControllerRepresentable {
+struct CodeActivities: UIViewControllerRepresentable {
     let url:URL
     func makeUIViewController(context:Context) -> UIActivityViewController {
         UIActivityViewController(activityItems:[url],applicationActivities:nil)
@@ -151,7 +151,8 @@ struct OmniCodeWorkspace:View {
     @State private var restore = false
 
     private var latest:Bool { selection == versions.first?.id }
-    private var enabled:Bool { app.codeChat == app.currentSessionID }
+    @State private var project:UUID?
+    private var heads:[CodeRevision] { CodeIntent.heads(app.currentMessages) }
     private var name:String {
         guard let i = versions.firstIndex(where:{ $0.id == selection }) else { return "Новый проект" }
         return "Версия \(versions.count-i)"
@@ -160,15 +161,23 @@ struct OmniCodeWorkspace:View {
         NavigationStack {
             List {
                 Section {
-                    Toggle(isOn:Binding(get:{enabled},set:{ app.codeChat = $0 ? app.currentSessionID : nil })) {
-                        Label("Режим кода",systemImage:"chevron.left.forwardslash.chevron.right").font(.headline)
-                    }.disabled(app.isSending)
-                    if enabled {
-                        Button("Продолжить в чате") { dismiss() }
+                    if !heads.isEmpty {
+                        Picker("Проект",selection:$project) {
+                            ForEach(heads.indices,id:\.self) { i in
+                                Text("№\(i+1) · \(heads[i].name)").tag(Optional(heads[i].projectID))
+                            }
+                            Text("Новый проект").tag(nil as UUID?)
+                        }.onChange(of:project) { _,_ in
+                            if versions.first?.projectID != project { reload(nil) }
+                        }
+                        if let i = heads.firstIndex(where:{ $0.projectID == project }) {
+                            Button("Упомянуть в чате") {
+                                app.inputText += (app.inputText.isEmpty ? "" : " ") + "Проект №\(i+1) — "
+                                dismiss()
+                            }
+                        }
                     }
-                } footer:{
-                    Text(enabled ? "Модель получает актуальные исходники при отправке запроса. Для отдельного проекта создай новый чат." : "Включи режим и опиши задачу в чате. Чтобы добавить исходники, нажми «+» и выбери «Файлы».")
-                }
+                } footer:{ Text("Пиши в обычном чате. Для правки укажи имя файла или номер проекта. Просмотр здесь не отправляет исходники модели.") }
                 if !versions.isEmpty {
                     Section {
                         Picker("История",selection:$selection) {
@@ -189,7 +198,6 @@ struct OmniCodeWorkspace:View {
                             Label("Создать файл",systemImage:"doc.badge.plus")
                         }
                         Button("Пример запроса для игры") {
-                            app.codeChat = app.currentSessionID
                             app.inputText = "Создай браузерную игру с сенсорным управлением в одном файле index.html."
                             dismiss()
                         }.disabled(!app.inputText.isEmpty || app.isSending)
@@ -206,6 +214,7 @@ struct OmniCodeWorkspace:View {
             .onAppear {
                 if owner == nil {
                     owner = app.currentSessionID
+                    project = heads.last?.projectID
                     reload(initial)
                 }
             }
@@ -226,11 +235,15 @@ struct OmniCodeWorkspace:View {
 
     private func reload(_ id:UUID?) {
         let messages = app.currentMessages
-        versions = messages.reversed().compactMap(CodeRevision.init)
-        // Copies and change exports refer to the revision at their position in history.
+        var target = project
+        var item:CodeRevision?
         if let id, let index = messages.firstIndex(where:{ $0.id == id }) {
-            selection = messages[...index].reversed().lazy.compactMap(CodeRevision.init).first?.id
-        } else { selection = versions.first?.id }
+            item = messages[...index].reversed().lazy.compactMap(CodeRevision.init).first
+            target = messages[index].projectID ?? item?.projectID
+        }
+        project = target
+        versions = messages.reversed().compactMap(CodeRevision.init).filter { $0.projectID == target }
+        selection = versions.first(where:{ $0.id == item?.id })?.id ?? versions.first?.id
     }
     @MainActor private func load() async {
         snapshot = nil
@@ -295,9 +308,9 @@ struct OmniCodeWorkspace:View {
                     return try OmniCode.artifact(items)
                 }.value
                 let summary = path.map { (text == nil ? "Удалён файл " : "Сохранён файл ") + $0 } ?? "Восстановлена версия проекта."
-                try app.commitCode(file,summary:summary,chat:owner,base:base)
+                try app.commitCode(file,summary:summary,chat:owner,base:base,group:project)
                 query = ""
-                reload(nil)
+                reload(app.currentMessages.last?.id)
             } catch { failure = error.localizedDescription }
         }
     }
