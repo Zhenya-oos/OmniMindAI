@@ -98,6 +98,10 @@ enum ActionsTest {
         precondition(!vm.agent.book.visible.contains(where:{$0.text == unknown}))
         precondition(start(unknown).tools == .reminders)
         vm.agent.options.learn = true
+        let searchNow = "А поищи ты в сети. Может найдёшь такое приложение"
+        let bogus = OmniAction(op:"remind",quote:searchNow,text:"Проверить поиск",afterMinutes:12,cadence:"once")
+        _ = try vm.finishAgentReply(raw([bogus]),turn:start(searchNow))
+        precondition(vm.agent.reminders.isEmpty)
         let request = "Не дай мне забыть через полчаса проверить чайник"
         let act = OmniAction(op:"remind",quote:request,text:"Проверить чайник",afterMinutes:30,cadence:"once")
         let t = start(request)
