@@ -2,6 +2,19 @@ import Foundation
 
 @main struct Update33Tests {
     static func main() {
+        let original = "А поищи ты в сети. Мне прямо интересно стало. Может найдешь такое приложение, в котором все это работает из коробки"
+        let retry = "Попробуй еще раз"
+        let more = "Я включил поиск. Иди в сеть. Поищи"
+        let prior = "OmniMind AI для iOS, локальные модели, память, графики, DOCX"
+        let resolved = SearchQueryPolicy.contextual(original,previous:[],featureContext:prior)
+        precondition(resolved.contains("charts") && resolved.contains("ios") && SearchIntentPolicy.needsSearch(resolved))
+        precondition(SearchQueryPolicy.contextual(retry,previous:[original],featureContext:prior)==resolved)
+        precondition(SearchQueryPolicy.contextual(more,previous:[original,retry],featureContext:prior)==resolved)
+        precondition(SearchQueryPolicy.contextual(more,previous:["Спасибо"]).isEmpty)
+        precondition(SearchQueryPolicy.retry(retry) && SearchQueryPolicy.retry(more))
+        precondition(SearchQueryPolicy.officialDomain(resolved)==nil)
+        precondition(SearchQueryPolicy.relevance(query:resolved,title:"SOS или Нет сети на iOS",url:"https://support.apple.com",snippet:"Перезагрузка iOS")==0)
+        precondition(SearchQueryPolicy.relevance(query:resolved,title:"AI chat apps for iOS",url:"https://example.org",snippet:"local models and memory")>0)
         let query = "Сравни iPhone 16 pm и 17 pm"
         precondition(SearchQueryPolicy.phoneModels(query) == ["iPhone 16 Pro Max", "iPhone 17 Pro Max"])
         precondition(SearchQueryPolicy.officialDomain(query) == "apple.com")
