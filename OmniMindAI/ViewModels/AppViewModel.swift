@@ -1275,7 +1275,11 @@ final class AppViewModel: ObservableObject {
         // Explicit local-only requests and transformations must not inherit stale search intent.
         let lower = currentQuery.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         if ["без ", "не ищи", "переведи", "перепиши", "напиши", "реши", "посчитай", "translate", "rewrite", "don't search"].contains(where: { lower.hasPrefix($0) }) { return currentQuery }
-        return SearchQueryPolicy.contextual(currentQuery, previous: Array(history.filter { $0.role == .user }.dropLast().map(\.content)))
+        let turns = history.dropLast()
+        let anchor = turns.lastIndex { $0.role == .user && !SearchQueryPolicy.navigation($0.content) }
+        let scope = SearchQueryPolicy.navigation(currentQuery) ? turns.prefix(upTo:anchor ?? turns.startIndex) : turns
+        let context = scope.suffix(8).filter { $0.role == .assistant }.map { String($0.content.prefix(1800)) }.joined(separator:" ")
+        return SearchQueryPolicy.contextual(currentQuery, previous: turns.filter { $0.role == .user }.map(\.content),featureContext:context)
     }
     
     private func performOptionalWebSearch(
@@ -1295,7 +1299,7 @@ final class AppViewModel: ObservableObject {
         let contextualQuery = buildContextualSearchQuery(currentQuery: query, history: history)
         let session = streamingSessionID ?? currentSessionID
         let cacheQuery = SearchQueryPolicy.dated(contextualQuery)
-        if let cached = recentSearch, cached.session == session, cached.query == cacheQuery, cached.depth == depth, Date().timeIntervalSince(cached.time) < 60, !query.lowercased().contains("заново"), !query.lowercased().contains("again"), !query.lowercased().contains("проверь"), !query.lowercased().contains("перепроверь") {
+        if !SearchQueryPolicy.retry(query), let cached = recentSearch, cached.session == session, cached.query == cacheQuery, cached.depth == depth, Date().timeIntervalSince(cached.time) < 60, !query.lowercased().contains("заново"), !query.lowercased().contains("again"), !query.lowercased().contains("проверь"), !query.lowercased().contains("перепроверь") {
             return (cached.context, cached.sources, nil)
         }
         do {
@@ -1879,7 +1883,9 @@ final class AppViewModel: ObservableObject {
         let dateInstruction = identity + "\n" + currentDateSystemInstruction()
         let docHint = science && !editingProject ? OmniScience.prompt : hasProject ? code.instruction : (requestedDocFormat.map { "\n\n" + DocumentExportService.systemPromptHint(for: $0) } ?? "")
         let combinedSystemInstruction = dateInstruction + docHint
-        let shouldSearchNow = !hasProject && isWebSearchEnabled
+        let explicitLookup = text.range(of:#"(?i)\b(?:поищи|найди в сети|найди в интернете|погугли|search for|look up)\b"#,options:.regularExpression) != nil
+        let allowLookup = !hasProject || (science && !code.active && explicitLookup)
+        let shouldSearchNow = allowLookup && isWebSearchEnabled
             && !text.isEmpty
             && !TavilyService.shared.shouldSkipSearch(for: buildContextualSearchQuery(currentQuery: text, history: historyForContext))
         
@@ -1889,7 +1895,7 @@ final class AppViewModel: ObservableObject {
                 if shouldSearchNow {
                     councilStatusText = "🌐 Поиск в Tavily..."
                 }
-                let search = await performOptionalWebSearch(query: hasProject ? "" : text, history: historyForContext, depth: tavilySearchDepth)
+                let search = await performOptionalWebSearch(query: allowLookup ? text : "", history: historyForContext, depth: tavilySearchDepth)
                 guard contextIsCurrent() else { return nil }
                 try Task.checkCancellation()
                 if let reason = search.failedReason {
@@ -1957,7 +1963,7 @@ final class AppViewModel: ObservableObject {
                 if shouldSearchNow {
                     councilStatusText = "🌐 Поиск в Tavily..."
                 }
-                let search = await performOptionalWebSearch(query: hasProject ? "" : text, history: historyForContext, depth: tavilySearchDepth)
+                let search = await performOptionalWebSearch(query: allowLookup ? text : "", history: historyForContext, depth: tavilySearchDepth)
                 guard contextIsCurrent() else { return nil }
                 try Task.checkCancellation()
                 if let reason = search.failedReason {
@@ -2062,7 +2068,7 @@ final class AppViewModel: ObservableObject {
                 var searchFailure: String? = nil
                 if shouldSearchNow {
                     councilStatusText = "🌐 Поиск в Tavily..."
-                    let search = await performOptionalWebSearch(query: hasProject ? "" : text, history: historyForContext, depth: tavilySearchDepth)
+                    let search = await performOptionalWebSearch(query: allowLookup ? text : "", history: historyForContext, depth: tavilySearchDepth)
                 guard contextIsCurrent() else { return nil }
                 try Task.checkCancellation()
                 if let reason = search.failedReason {
