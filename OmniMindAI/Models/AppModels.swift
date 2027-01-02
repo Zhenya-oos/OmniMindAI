@@ -382,11 +382,12 @@ struct ChatMessage: Identifiable, Codable, Hashable {
     var attachments: [ChatAttachment]?
     var consiliumThoughts: [ConsiliumAgentThought]?
     var generatedDocuments: [GeneratedDocument]?
+    var projectID: UUID?
     var recalledChats: [UUID]?
     var imageGenerationPrompt: String?
     
     enum CodingKeys: String, CodingKey {
-        case id, role, content, timestamp, updatedAt, agentName, sources, attachments, consiliumThoughts, generatedDocuments, imageGenerationPrompt, recalledChats
+        case id, role, content, timestamp, updatedAt, agentName, sources, attachments, consiliumThoughts, generatedDocuments, imageGenerationPrompt, recalledChats, projectID
     }
     
     init(
@@ -430,6 +431,7 @@ struct ChatMessage: Identifiable, Codable, Hashable {
         self.attachments = try container.decodeIfPresent([ChatAttachment].self, forKey: .attachments)
         self.consiliumThoughts = try container.decodeIfPresent([ConsiliumAgentThought].self, forKey: .consiliumThoughts)
         self.generatedDocuments = try container.decodeIfPresent([GeneratedDocument].self, forKey: .generatedDocuments)
+        self.projectID = try container.decodeIfPresent(UUID.self,forKey:.projectID)
         self.recalledChats = try container.decodeIfPresent([UUID].self, forKey:.recalledChats)
         self.imageGenerationPrompt = try container.decodeIfPresent(String.self, forKey: .imageGenerationPrompt)
     }
@@ -760,7 +762,11 @@ enum APIErrorMapper {
         
         if nsError.domain == NSURLErrorDomain {
             switch nsError.code {
-            case NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorDataNotAllowed:
+            case NSURLErrorNetworkConnectionLost:
+                return "Связь с сервером прервалась (−1005). Провайдер мог принять запрос. Проверьте расход перед повтором."
+            case NSURLErrorDataNotAllowed:
+                return "Передача данных для приложения запрещена (−1020). Проверьте настройки сотовой связи."
+            case NSURLErrorNotConnectedToInternet:
                 return "Нет подключения к интернету. Проверьте Wi-Fi или мобильную сеть."
             case NSURLErrorTimedOut:
                 return "Нейросеть отвечает слишком долго (таймаут). Попробуйте повторить запрос."
