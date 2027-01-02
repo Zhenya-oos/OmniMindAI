@@ -53,7 +53,7 @@ python3 Tests/Update39RC7/Engine.py "$work"
 if [[ "$(uname -s)" == Linux ]]; then
  echo 'module CZlib [system] { header "/usr/include/zlib.h" link "z" export * }' > "$work/module.modulemap"
 fi
-swiftc OmniMindAI/Services/{OmniCode,CodeSite}.swift Tests/Update52/Code.swift -swift-version 5 -I "$work" OmniMindAI/Services/{LocalPerformance,ReleaseCatalog,DocumentInput,ProjectArchive,LocalTurnPolicy,SearchIntentPolicy,ChatToolPolicy,ChatMediaCommand,MarkdownTextPolicy,MathMarkup,GGUFFilePolicy,MediaHistoryStore,CitationMarkup,PptxTemplate,VoiceTurnPolicy}.swift "$work"/*.swift Tests/Update39RC7/Test.swift -o "$work/test"
+swiftc OmniMindAI/Services/{OmniCode,CodeSite,OmniScience}.swift Tests/Update52/Code.swift -swift-version 5 -I "$work" OmniMindAI/Services/{LocalPerformance,ReleaseCatalog,DocumentInput,ProjectArchive,LocalTurnPolicy,SearchIntentPolicy,ChatToolPolicy,ChatMediaCommand,MarkdownTextPolicy,MathMarkup,GGUFFilePolicy,MediaHistoryStore,CitationMarkup,PptxTemplate,VoiceTurnPolicy}.swift "$work"/*.swift Tests/Update39RC7/Test.swift -o "$work/test"
 "$work/test" "$work"
 python3 - "$work" <<'PY'
 from pathlib import Path
