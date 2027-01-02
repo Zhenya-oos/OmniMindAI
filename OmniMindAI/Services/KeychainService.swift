@@ -337,6 +337,7 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
             request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
             request.setValue("identity", forHTTPHeaderField:"Accept-Encoding")
         let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        trace.responseHeaders()
             guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
             if native, [400,404,422].contains(http.statusCode) {
                 try Task.checkCancellation()
@@ -352,6 +353,7 @@ final class OpenRouterService: NSObject, ASWebAuthenticationPresentationContextP
             var lastUpdate = Date.distantPast
             do {
                 for try await line in bytes.lines {
+                trace.receivedLine()
                 try Task.checkCancellation()
                 guard let payload = StreamPayload.data(from: line), !payload.isEmpty else { continue }
                 if payload == "[DONE]" { finished = true; break }

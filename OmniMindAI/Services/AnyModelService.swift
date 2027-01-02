@@ -127,6 +127,7 @@ final class AnyModelService {
         r.setValue("identity", forHTTPHeaderField:"Accept-Encoding")
         r.setValue("text/event-stream, application/json", forHTTPHeaderField: "Accept")
         let (bytes, response) = try await URLSession.shared.bytes(for: r)
+        trace.responseHeaders()
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             if native, let h = response as? HTTPURLResponse, [400,422].contains(h.statusCode) {
                 try Task.checkCancellation()
@@ -142,6 +143,7 @@ final class AnyModelService {
         var answer = "", rawJSON = "", finished = false, lastUpdate = Date.distantPast
         do {
             for try await line in bytes.lines {
+                trace.receivedLine()
                 try Task.checkCancellation()
                 guard let payload = StreamPayload.data(from: line) else {
                     if response.mimeType == "application/json" { rawJSON += line + "\n" }; continue

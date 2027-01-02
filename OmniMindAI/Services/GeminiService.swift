@@ -215,6 +215,7 @@ final class GeminiService {
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         request.setValue("identity", forHTTPHeaderField:"Accept-Encoding")
         let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        trace.responseHeaders()
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard (200...299).contains(http.statusCode) else {
             throw NSError(domain: "HTTP", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Gemini HTTP \(http.statusCode)"])
@@ -225,6 +226,7 @@ final class GeminiService {
         var lastUpdate = Date.distantPast
         do {
             for try await line in bytes.lines {
+                trace.receivedLine()
             try Task.checkCancellation()
             guard let payload = StreamPayload.data(from: line), !payload.isEmpty else { continue }
             guard let object = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any] else { continue }

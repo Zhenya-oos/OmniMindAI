@@ -4,6 +4,7 @@ import Foundation
 // global "latest" file. Binary attachments follow the existing history policy.
 struct CodeRevision: Identifiable {
     let id: UUID
+    let projectID: UUID
     let time: Date
     let name: String
     let files: [ChatAttachment]
@@ -16,6 +17,7 @@ struct CodeRevision: Identifiable {
         let inputs = items.filter(OmniCode.isSource)
         guard doc != nil || archive != nil || !inputs.isEmpty else { return nil }
         id = message.id
+        projectID = message.projectID ?? message.id
         time = message.timestamp
         legacy = doc
         files = (archive.map { [$0] } ?? []) + inputs
@@ -62,9 +64,9 @@ enum OmniCode {
         let ext = (name as NSString).pathExtension.lowercased()
         return !["txt","md","csv","tsv","log","srt","vtt","mdx"].contains(ext) && ProjectArchive.source(name)
     }
-    static func inputSource(_ data:Data, name:String, mode:Bool) -> ChatAttachment? {
+    static func inputSource(_ data:Data, name:String) -> ChatAttachment? {
         // Source files use the same paged reader as projects, not the document excerpt limit.
-        guard (mode ? ProjectArchive.source(name) : isCodePath(name)),
+        guard isCodePath(name),
               !data.contains(0), String(data:data,encoding:.utf8) != nil else { return nil }
         return file(name,sourceType,data)
     }
@@ -275,35 +277,65 @@ struct CodeIntent {
         if creating { return OmniCode.instruction }
         return ""
     }
-    init(query:String, mode:Bool, inputs:[ChatAttachment], history:[ChatMessage]) {
+    var listing = false
+    var candidates = [String]()
+    var selectedGroup: UUID? { revision?.projectID }
+    static func heads(_ history:[ChatMessage]) -> [CodeRevision] {
+        var latest = [UUID:CodeRevision](), order = [UUID]()
+        for rev in history.compactMap(CodeRevision.init) {
+            if latest.updateValue(rev,forKey:rev.projectID) == nil { order.append(rev.projectID) }
+        }
+        return order.compactMap { latest[$0] }
+    }
+    static func number(_ query:String) -> Int? {
+        guard let r = query.range(of:#"(?i)(?:проект(?:а|е|у)?|project)\s*№?\s*[0-9]+"#,options:.regularExpression) else { return nil }
+        return Int(query[r].filter(\.isNumber)) ?? 0
+    }
+    init(query:String, inputs:[ChatAttachment], history:[ChatMessage]) {
         self.query = query
+        let hit = OmniCode.matches
         let wants = OmniCode.wantsCode(query)
-        let hasZIP = inputs.contains { $0.mimeType == "application/zip" }
         let incoming = CodeRevision(ChatMessage(role:.user,content:query,attachments:inputs))
         let reading = OmniCode.readOnly(query)
-        if hasZIP || incoming != nil {
+        let change = hit(query,#"\b(?:исправ\w*|поправ\w*|переделай|добавь|реализуй|обнови|измени|замени|убери|допиши|отредактируй|внеси|почини|перепиши|переименуй|оптимизируй|перекрась|fix|edit|modify|refactor|update|add|patch|change)\b"#) || OmniCode.deletes(query)
+        let inspect = hit(query,#"\b(?:объясни|проверь|оцени|изучи|покажи|проанализируй|разбери|посмотри|найди|прочитай|проверка|аудит|анализ|review|explain|check|inspect|read)\b"#)
+        let list = hit(query,#"(?i)(список файлов|какие файлы|что (?:внутри |в )(?:zip|архив|проект)|list files)"#)
+        let transfer = OmniCode.transfer(query) && (OmniCode.refers(query) || wants || OmniCode.changesOnly(query) || hit(query,#"файлом|в файле|as a file"#))
+        let n = Self.number(query)
+        let capability = hit(query,#"(?i)что (?:теперь )?(?:тебе )?(?:доступно|умеешь|ты умеешь|ты можешь)|(?:твои|твоих|какие|свои).{0,30}(?:возможност|инструмент)|умеешь ли|можешь ли ты работать|what can you do"#)
+        if capability { return }
+        if let incoming {
             revision = incoming
-        } else if (inputs.isEmpty || mode) && !OmniCode.newProject(query) {
-            let recent = history.reversed().lazy.compactMap(CodeRevision.init).first
-            let last = history.last(where:{ $0.role != .user })
-            let followUp = last.flatMap(CodeRevision.init) != nil &&
-                OmniCode.matches(query,#"\b(?:исправ\w*|поправ\w*|добавь|почини|замени|убери|измени|переделай|перепиши|fix|edit|modify|refactor)\b"#)
-            let fileRequest = OmniCode.transfer(query) && (mode || OmniCode.refers(query) || wants ||
-                OmniCode.changesOnly(query) || OmniCode.matches(query,#"файлом|в файле|as a file"#))
-            if inputs.isEmpty && fileRequest && (recent != nil || last?.content.contains("```") == true) {
-                exporting = true
-                // A code snippet in the most recent answer takes precedence for “this code”.
-                if !zipped && !OmniCode.changesOnly(query), last?.content.contains("```") == true,
-                   last.flatMap(CodeRevision.init) == nil { return }
-                revision = recent
-                return
+        } else if !OmniCode.newProject(query) {
+            let last = history.last(where:{ $0.role == .assistant })
+            let follow = last.flatMap(CodeRevision.init) != nil && change && (inputs.contains(where: { $0.isImage }) || hit(query,#"строк|ошибк|скриншот|кнопк|цвет|интерфейс|функци|этот|здесь|туда|в н[её]м|в ней|измен[её]нн"#)) && !hit(query,#"напомин|памят|календар|будильник|remind"#) && !OmniScience.requested(query)
+            let target = OmniCode.refers(query) || n != nil || hit(query,#"\b(?:игру|программу|код|файл|сайт|скрипт)\b"#)
+            if transfer && inputs.isEmpty && n == nil && !zipped && !OmniCode.changesOnly(query),
+               last?.content.contains("```") == true, last.flatMap(CodeRevision.init) == nil {
+                exporting = true; return
             }
-            if mode || followUp || (OmniCode.refers(query) && (reading || ProjectArchive.wantsEdits(query) || OmniCode.deletes(query))) { revision = recent }
+            if transfer || list || follow || (target && (inspect || change)) {
+                let heads = Self.heads(history)
+                let named = heads.filter { query.localizedCaseInsensitiveContains($0.name) }
+                if let n, n > 0, n <= heads.count { revision = heads[n-1] }
+                else if n == nil && named.count == 1 { revision = named[0] }
+                else if n == nil && heads.count == 1 { revision = heads[0] }
+                else if n != nil || !heads.isEmpty {
+                    candidates = heads.enumerated().map { "Проект №\($0.offset+1) · \($0.element.name)" }
+                    if candidates.isEmpty { candidates = ["Прикрепи исходники к сообщению."] }
+                    return
+                }
+            }
         }
-        let change = ProjectArchive.wantsEdits(query) || OmniCode.deletes(query) ||
-            OmniCode.matches(query,#"\b(?:почини|перепиши|refactor|переименуй|оптимизируй|измени|создай|перекрась)\b"#)
-        editing = revision != nil && !reading && !query.isEmpty && (change || mode && !query.contains("?"))
-        creating = revision == nil && (mode || wants) && !reading
+        listing = revision != nil && list && !change
+        exporting = revision != nil && transfer && !change && incoming == nil
+        editing = revision != nil && !reading && !exporting && !listing && change
+        creating = revision == nil && wants && !reading && !OmniScience.requested(query)
+    }
+    func handles(_ text:String) -> Bool {
+        if editing { return true }
+        if OmniCode.matches(text,#"(?m)^\s*(?:`{3}|~~~)(?:plot|chart|omni-plot)\s*$"#) { return false }
+        return creating || OmniCode.matches(text,#"(?m)^[ \t]*(?:`{3}|~~~)[\w#+.-]*[ \t]+path=\S+"#)
     }
     func deliver(_ reply:String, project:ProjectArchive?) throws -> CodeDelivery? {
         if editing, let project {
@@ -317,7 +349,7 @@ struct CodeIntent {
             }
             return CodeDelivery(summary:summary,files:files)
         }
-        guard creating, let output = try OmniCode.parse(reply) else { return nil }
+        guard handles(reply), let output = try OmniCode.parse(reply) else { return nil }
         let file = try OmniCode.artifact(output.entries,forceZIP:zipped)
         return CodeDelivery(summary:output.summary.isEmpty ? "Исходники готовы." : output.summary,files:[file])
     }
@@ -330,15 +362,19 @@ struct CodeIntent {
     func export(history:[ChatMessage]) throws -> CodeDelivery {
         if let revision {
             let project = try revision.load()
+            if listing {
+                let paths = project.members.filter { !$0.path.hasSuffix("/") }.map(\.path)
+                return CodeDelivery(summary:"Файлов · \(paths.count)\n" + paths.prefix(250).joined(separator:"\n") + (paths.count > 250 ? "\nОстальные пути доступны в Omni Code." : ""),files:[])
+            }
             if OmniCode.changesOnly(query) {
-                guard let prior = history.reversed().lazy.compactMap(CodeRevision.init).dropFirst().first else {
+                guard let prior = history.reversed().lazy.compactMap(CodeRevision.init).first(where:{ $0.projectID == revision.projectID && $0.id != revision.id }) else {
                     throw DocumentInput.problem("Для архива изменений нужны две версии проекта.")
                 }
                 return try CodeDelivery(summary:"Изменения относительно предыдущей версии.",files:[Self.changes(prior.load(),project)])
             }
             let file = try OmniCode.artifact(project.members,forceZIP:zipped)
             let copy = ChatAttachment(fileName:file.fileName,mimeType:OmniCode.copyType,base64Data:file.base64Data,textContent:nil)
-            return CodeDelivery(summary:"Последняя версия из этого чата, без новых правок.",files:[copy])
+            return CodeDelivery(summary:"Выбранная версия проекта, без новых правок.",files:[copy])
         }
         guard let answer = history.last(where:{ $0.role == .assistant }), let output = try OmniCode.parse(answer.content) else {
             throw DocumentInput.problem("В предыдущем ответе нет готового кода.")

@@ -12,6 +12,9 @@ struct APIJournalEntry: Identifiable {
     var costUSD: Double? = nil
     var status = "Не завершён / ошибка"
     var firstText: TimeInterval?
+    var headersTime:TimeInterval?
+    var lineTime:TimeInterval?
+    var transitions = [String]()
     var textUpdates = 0
     var elapsed: TimeInterval = 0
 }
@@ -19,9 +22,17 @@ final class APIRequestJournal {
     static let shared = APIRequestJournal()
     private let lock = NSLock()
     private var rows: [APIJournalEntry] = []
+    private var events = [(Date,String)]()
+    func phase(_ name:String) {
+        lock.lock(); defer { lock.unlock() }
+        events.append((Date(),name))
+        if events.count > 30 { events.removeFirst() }
+    }
     func snapshot() -> [APIJournalEntry] { lock.lock(); defer { lock.unlock() }; return rows.reversed() }
     func clear() { lock.lock(); defer { lock.unlock() }; rows.removeAll() }
-    func append(_ item: APIJournalEntry) { lock.lock(); defer { lock.unlock() }; rows.append(item); if rows.count > 200 { rows.removeFirst(rows.count - 200) } }
+    func append(_ item: APIJournalEntry) { lock.lock(); defer { lock.unlock() }; var row = item
+        row.transitions = events.filter { $0.0 >= item.started }.map { "\($0.1) +\(Int($0.0.timeIntervalSince(item.started)))с" }
+        rows.append(row); if rows.count > 200 { rows.removeFirst(rows.count - 200) } }
 }
 final class APIRequestTrace {
     private var entry: APIJournalEntry
@@ -43,6 +54,12 @@ final class APIRequestTrace {
             if let cost = usage["cost"] as? Double, cost.isFinite, cost >= 0, entry.provider == "OpenRouter" { entry.costUSD = cost }
         }
         return changed
+    }
+    func responseHeaders() {
+        if entry.headersTime == nil { entry.headersTime = Date().timeIntervalSince(entry.started) }
+    }
+    func receivedLine() {
+        if entry.lineTime == nil { entry.lineTime = Date().timeIntervalSince(entry.started) }
     }
     func textUpdate() {
         if entry.firstText == nil { entry.firstText = Date().timeIntervalSince(entry.started) }
