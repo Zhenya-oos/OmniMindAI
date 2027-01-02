@@ -109,7 +109,9 @@ extension OmniTurn {
         let mayLearn = learn && state.options.learn && state.options.personal && state.options.excludedChats?.contains(chat) != true
         let mayEdit = !cloud || state.options.cloudRecall
         let actions = proposal?.actions ?? []
-        let reminders = actions.filter { $0.op == "remind" || $0.op == "clarify" }
+        let immediateSearch = input.range(of:#"(?i)\b(?:поищи|найди|погугли|иди в сеть|поиск|попробуй ещ[её] раз|search|look up)\b"#,options:.regularExpression) != nil
+            && input.range(of:#"(?i)\b(?:напомн\w*|запланируй|таймер|будильник|позже|через \d+|кажд\w+|по утрам|remind\w*|schedule|every)\b"#,options:.regularExpression) == nil
+        let reminders = immediateSearch ? [] : actions.filter { $0.op == "remind" || $0.op == "clarify" }
         for a in actions where ["create","update","merge"].contains(a.op) && mayLearn {
             guard evidence(a.quote) else {
                 rejection = "Память · не подтверждена цитата из сообщения"

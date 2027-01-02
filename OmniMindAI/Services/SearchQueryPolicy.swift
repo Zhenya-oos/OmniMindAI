@@ -1,9 +1,38 @@
 import Foundation
 
 enum SearchQueryPolicy {
-    static func contextual(_ query: String, previous: [String]) -> String {
+    static func retry(_ text:String) -> Bool {
+        let q = text.lowercased().replacingOccurrences(of:"ё",with:"е")
+        return navigation(q) || q.range(of:#"\b(?:еще раз|повтор[иь]|заново|перепроверь|проверь|again|retry|я включил[а]? поиск)\b"#,options:.regularExpression) != nil
+    }
+    static func navigation(_ text:String) -> Bool {
+        let q = text.lowercased().replacingOccurrences(of:"ё",with:"е")
+        let rest = q.replacingOccurrences(of:#"\b(?:я включил[а]? (?:веб[- ]?)?поиск|иди в (?:сеть|интернет)|в сети|в интернете|поищи|погугли|попробуй|повтори|поиск|заново|еще раз|давай|снова|пожалуйста|try again|search again|retry)\b"#,with:"",options:.regularExpression)
+        return rest != q && rest.trimmingCharacters(in:.whitespacesAndNewlines.union(.punctuationCharacters)).isEmpty
+    }
+    private static func alternatives(_ text:String) -> Bool {
+        text.range(of:#"(?i)\b(?:такое|подобное|аналогичное|похожее) приложение\b|\bприложени[еяй]\b.{0,65}(?:из коробки|такими же функциями)"#,options:.regularExpression) != nil
+    }
+    static func contextual(_ query: String, previous: [String], featureContext:String = "") -> String {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = q.lowercased()
+        if navigation(q) {
+            guard let index = previous.indices.suffix(6).reversed().first(where:{ !navigation(previous[$0]) }) else { return "" }
+            let subject = previous[index]
+            guard needsTopic(subject) || alternatives(subject) else { return "" }
+            return contextual(subject,previous:Array(previous.prefix(index)),featureContext:featureContext)
+        }
+        if (alternatives(q) || lower.contains("приложени") && lower.contains("omnimind")), SearchIntentPolicy.needsSearch(q) {
+            // Only known feature labels may be inherited from assistant turns.
+            let evidence = (previous.suffix(3)+[q,featureContext]).joined(separator:" ").lowercased()
+            let labels = ["ios","macos","android","windows","docx","xlsx","pptx","pdf","llm","html","webgl","swift","python"]
+            var tags = labels.filter { evidence.range(of:"\\b"+$0+"\\b",options:.regularExpression) != nil }
+            let features = [("график","charts"),("памят","memory"),("локальн","local models"),("экспорт","export"),("кодинг","coding"),("напоминан","reminders"),("изображен","image generation")]
+            for (key,value) in features where evidence.contains(key) { tags.append(value) }
+            if evidence.contains("omnimind") || evidence.contains("ai chat") || evidence.contains("чат-бот") || evidence.contains("ии-приложен") || evidence.contains("ии-чат") || tags.contains("llm") || evidence.contains("нейросет") {
+                return "Поищи AI chat apps alternatives " + tags.joined(separator:" ")
+            }
+        }
         let presentation = #"^(?:давай\s+)?(?:прямо\s+)?(?:здесь|в чате|без файла|in chat|right here|no file)(?:[, .!?]+(?:в чате|здесь))?[ .!?]*$"#
         let reference = #"^(?:а\s+)?(?:подробнее|уточни|проверь|поищи|найди источники|перепроверь|more detail|verify|search again)(?:\s+(?:это|его|её|их|заново|ещё раз|пожалуйста|this|it|again))*[ .!?]*$"#
         let dateFollow = #"^(?:а\s+)?(?:на какую дату|на какой год|когда это было|когда вышла|когда вышел|when was that)[ .!?]*$"#
@@ -99,7 +128,7 @@ enum SearchQueryPolicy {
         return result
     }
     static func researchQuery(_ query: String) -> String {
-        let q = normalized(query)
+        let q = normalized(query).replacingOccurrences(of:"Поищи AI chat apps alternatives",with:"AI chat apps alternatives")
         let lower = q.lowercased()
         if lower.range(of: #"\bios\b"#, options: .regularExpression) != nil,
            ["последн", "актуальн", "сейчас", "latest", "current"].contains(where: { lower.contains($0) }),
@@ -109,7 +138,7 @@ enum SearchQueryPolicy {
         return q
     }
     static func phoneModels(_ query: String) -> [String] {
-        let q = normalized(query)
+        let q = normalized(query).replacingOccurrences(of:"Поищи AI chat apps alternatives",with:"AI chat apps alternatives")
         let regex = try! NSRegularExpression(pattern: #"(?i)\biPhone\s+(\d{2})(?:\s+(?:Pro Max|Pro|Plus|Air))?\b"#)
         var seen = Set<String>()
         return regex.matches(in: q, range: NSRange(q.startIndex..., in: q)).compactMap { match in
@@ -124,6 +153,7 @@ enum SearchQueryPolicy {
             let raw = String(q[match]).replacingOccurrences(of: "site:", with: "").replacingOccurrences(of: "https://", with: "").replacingOccurrences(of: "http://", with: "")
             if !raw.isEmpty { return raw }
         }
+        if q.contains("ai chat apps alternatives") { return nil }
         if q.contains("samsung") || q.contains("самсунг") || q.contains("galaxy") { return "samsung.com" }
         if q.contains("iphone") || q.contains("apple") || q.contains("macbook") || q.contains("ipad") || q.range(of: #"\b(?:ios|ipados|macos|watchos|tvos|visionos)\b"#, options: .regularExpression) != nil { return "apple.com" }
         if q.range(of: #"\bdesi\b"#, options: .regularExpression) != nil { return "desi.lbl.gov" }
@@ -182,6 +212,8 @@ enum SearchQueryPolicy {
             guard numbers.contains(where: { n in all.range(of: "(?<![0-9])" + n + "(?![0-9])", options: .regularExpression) != nil }) else { return 0 }
         }
         let combined = heading.union(body)
+        if query.lowercased().contains("ai chat apps alternatives"),
+           (title+" "+snippet).range(of:#"(?i)\b(?:ai|ии|llms?|gpt\w*|chatgpt|чат\w*|нейросет\w*|claude|chatbots?|assistant|gemini)\b"#,options:.regularExpression) == nil { return 0 }
         // A manufacturer alone is not evidence about the requested subject.
         let dimensions = anchors.intersection(["version", "update"])
         if !dimensions.isEmpty && dimensions.isDisjoint(with: combined) { return 0 }
